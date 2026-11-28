@@ -91,6 +91,8 @@ jobs:
           TITLE="Dudufix Cockpit ${{ steps.meta.outputs.version_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --clobber
+            gh release edit "$TAG" --draft=false --latest --title "$TITLE"
           else
-            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --title "$TITLE" --notes "FYT 7862S Freeform PIP & OBD Coolant OTA (${{ steps.meta.outputs.version_name }})"
+            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --latest --title "$TITLE" --notes "FYT 7862S Freeform PIP & OBD Coolant OTA (${{ steps.meta.outputs.version_name }})"
           fi
+          gh release view "$TAG" --json url,isDraft,tagName
