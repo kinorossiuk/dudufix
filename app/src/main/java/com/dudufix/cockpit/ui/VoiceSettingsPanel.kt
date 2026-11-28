@@ -1,0 +1,273 @@
+package com.dudufix.cockpit.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.domain.voice.HomeCoordinates
+import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
+import com.dudufix.cockpit.domain.voice.VoiceCommand
+import com.dudufix.cockpit.domain.voice.VoiceCommandExecutor
+import com.dudufix.cockpit.domain.voice.VoiceMap
+import com.dudufix.cockpit.service.VoiceWakeService
+import com.dudufix.cockpit.service.playReadyTone
+import com.dudufix.cockpit.ui.theme.LocalDsTokens
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
+    var expanded by remember { mutableStateOf(false) }
+    val tokens = LocalDsTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
+        OutlinedButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.heightIn(min = tokens.controlMd),
+            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+        ) {
+            Text(if (expanded) "음성 제어 닫기" else "음성 제어", color = tokens.textPrimary)
+        }
+        if (expanded) VoiceControls(prefs)
+    }
+}
+
+@Composable
+private fun VoiceControls(prefs: CockpitPreferences) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val tokens = LocalDsTokens.current
+    val recognizer = remember(context) { KoreanVoiceRecognizer(context.assets) }
+    val executor = remember(context, prefs) { VoiceCommandExecutor(context, prefs) }
+    var coordinates by remember(prefs) { mutableStateOf(prefs.loadHomeCoordinates()) }
+    var homeStatus by remember { mutableStateOf("") }
+    var response by remember { mutableStateOf("마이크를 누르고 말씀한 뒤 ‘말하기 완료’를 누르세요.") }
+    var capture by remember { mutableStateOf<Job?>(null) }
+    var finishRecording by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+    val wake by VoiceWakeService.status.collectAsStateWithLifecycle()
+    var enableWakeWhenGranted by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) capture?.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(recognizer) {
+        onDispose {
+            CoroutineScope(Dispatchers.IO).launch { recognizer.close() }
+        }
+    }
+
+    val startListening: () -> Unit = {
+        if (capture == null) {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                suspend fun listen(prompt: String): String? {
+                    val completion = CompletableDeferred<Unit>()
+                    return recognizer.listen(
+                        isComplete = { completion.isCompleted },
+                        onListening = {
+                            finishRecording = completion
+                            response = prompt
+                        },
+                        onDecoding = {
+                            finishRecording = null
+                            response = "명령을 인식하는 중입니다."
+                        }
+                    )
+                }
+                try {
+                    response = "마이크를 여는 중입니다."
+                    var transcript = listen("지금 말씀하세요.")
+                    if (transcript?.let { VoiceCommand.parse(it) } == VoiceCommand.Wake) {
+                        response = "네, 말씀하세요."
+                        playReadyTone()
+                        delay(60L)
+                        transcript = listen("지금 말씀하세요.")
+                    }
+                    val command = transcript?.let { VoiceCommand.parse(it) }
+                    response = when {
+                        transcript == null -> "음성 입력 시간이 끝났습니다. 다시 말한 뒤 ‘말하기 완료’를 눌러 주세요."
+                        transcript.isBlank() -> "음성을 듣지 못했습니다. 마이크를 다시 눌러 주세요."
+                        command == null -> "‘$transcript’ 명령을 인식하지 못했습니다."
+                        else -> executor.execute(command)
+                    }
+                } catch (cancelled: CancellationException) {
+                    response = "음성 입력을 취소했습니다."
+                    throw cancelled
+                } catch (_: SecurityException) {
+                    response = "마이크 권한을 허용해 주세요."
+                } catch (_: LinkageError) {
+                    response = "이 기기에서 음성 인식 라이브러리를 열 수 없습니다."
+                } catch (_: Exception) {
+                    response = "음성 인식을 시작할 수 없습니다. 마이크 연결을 확인해 주세요."
+                } finally {
+                    finishRecording = null
+                    capture = null
+                }
+            }
+            capture = job
+            job.start()
+        }
+    }
+
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed && enableWakeWhenGranted) VoiceWakeService.setEnabled(context, true)
+        else if (allowed) startListening()
+        else response = "마이크 권한을 허용해 주세요."
+        enableWakeWhenGranted = false
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("재미나이 호출 대기", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+        Switch(
+            modifier = Modifier.semantics { contentDescription = "재미나이 호출 대기" },
+            checked = wake.enabled,
+            enabled = capture == null,
+            onCheckedChange = { enabled ->
+                if (!enabled || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    VoiceWakeService.setEnabled(context, enabled)
+                } else {
+                    enableWakeWhenGranted = true
+                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        )
+    }
+    if (wake.enabled) {
+        Text(wake.message, color = tokens.textPrimary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Text("‘재미나이’라고 부르고 안내음이 나면 명령을 말하세요.", color = tokens.textSecondary)
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(tokens.space2)) {
+            val completion = finishRecording
+            val primaryBtnColors = ButtonDefaults.buttonColors(
+                containerColor = tokens.actionPrimary,
+                contentColor = tokens.textOnAction
+            )
+            when {
+                completion != null -> Button(
+                    onClick = { completion.complete(Unit) },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    colors = primaryBtnColors
+                ) { Text("말하기 완료") }
+                capture == null -> Button(
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            startListening()
+                        } else {
+                            enableWakeWhenGranted = false
+                            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    colors = primaryBtnColors
+                ) { Text("마이크 테스트") }
+            }
+            if (capture != null) {
+                OutlinedButton(
+                    onClick = { capture?.cancel() },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("취소", color = tokens.textPrimary)
+                }
+            }
+        }
+        if (wake.message != "호출어 대기 꺼짐") {
+            Text(
+                wake.message,
+                color = tokens.errorText,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+        Text(
+            response.take(180),
+            color = tokens.textSecondary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = coordinates,
+            onValueChange = { coordinates = it; homeStatus = "" },
+            label = { Text("집 좌표") },
+            placeholder = { Text("위도, 경도") },
+            modifier = Modifier.weight(1f),
+            singleLine = true
+        )
+        OutlinedButton(
+            onClick = {
+                val home = HomeCoordinates.parse(coordinates)
+                val map = VoiceMap.from(prefs.load())
+                homeStatus = when {
+                    coordinates.isNotBlank() && home == null -> "위도와 경도를 쉼표로 구분해 입력해 주세요."
+                    home != null && map?.supports(home) == false -> "네이버지도가 지원하는 범위의 집 좌표를 저장해 주세요."
+                    !prefs.setHomeCoordinates(coordinates) -> "집 좌표를 저장하지 못했습니다. 다시 시도해 주세요."
+                    coordinates.isBlank() -> "저장한 집 좌표를 지웠습니다."
+                    else -> "집 좌표를 저장했습니다."
+                }
+            },
+            modifier = Modifier.heightIn(min = tokens.controlMd),
+            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+        ) {
+            Text("저장", color = tokens.textPrimary)
+        }
+    }
+    if (homeStatus.isNotEmpty()) {
+        Text(
+            homeStatus,
+            color = tokens.textSecondary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
+    }
+}

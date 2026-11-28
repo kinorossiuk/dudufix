@@ -1,0 +1,26 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Varied border radius and hairline width tokens.",
+  "radius": {
+    "none": { "$type": "dimension", "$value": "0px" },
+    "sm":   { "$type": "dimension", "$value": "4px" },
+    "md":   { "$type": "dimension", "$value": "6px" },
+    "lg":   { "$type": "dimension", "$value": "8px" },
+    "xl":   { "$type": "dimension", "$value": "12px" },
+    "full": { "$type": "dimension", "$value": "9999px" }
+  },
+  "radius-semantic": {
+    "button": { "$type": "dimension", "$value": "{radius.md}" },
+    "input":  { "$type": "dimension", "$value": "{radius.md}" },
+    "card":   { "$type": "dimension", "$value": "{radius.lg}" },
+    "stage":  { "$type": "dimension", "$value": "{radius.xl}" },
+    "modal":  { "$type": "dimension", "$value": "{radius.xl}" },
+    "badge":  { "$type": "dimension", "$value": "{radius.full}" },
+    "chip":   { "$type": "dimension", "$value": "{radius.sm}" }
+  },
+  "width": {
+    "none":   { "$type": "dimension", "$value": "0px" },
+    "thin":   { "$type": "dimension", "$value": "1px" },
+    "medium": { "$type": "dimension", "$value": "2px" }
+  }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DudufixCockpit" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cockpit_page_dark</item>
+        <item name="android:statusBarColor">@color/cockpit_page_dark</item>
+        <item name="android:navigationBarColor">@color/cockpit_page_dark</item>
+    </style>
+</resources>

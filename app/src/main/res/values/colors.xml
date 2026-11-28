@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cockpit_page_dark">#030712</color>
+    <color name="cockpit_action_primary">#2563EB</color>
+    <color name="cockpit_text_on_action">#FFFFFF</color>
+    <color name="cockpit_card_dark">#111827</color>
+</resources>

@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dudufix Cockpit for FYT 7862S</title>
+  <link rel="stylesheet" href="./theme.css?v=13" />
+</head>
+<body>
+  <div class="cockpit-shell">
+    <header class="telemetry-header cockpit-topbar" id="cockpit-telemetry">
+      <button type="button" class="btn btn-secondary telemetry-settings" id="diagnostics-toggle-btn" aria-expanded="false" aria-controls="diagnostics-panel">설정</button>
+      <div class="telemetry-values" id="telemetry-values" role="group" aria-label="콕핏 시계와 온도">
+        <time class="display-clock" id="hud-clock">19:50</time>
+        <span id="hud-weather-temp" title="외기 온도">--°C</span>
+        <span class="coolant-reading" id="hud-coolant" data-thermal="disconnected" title="냉각수 온도 · 미연결">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0Z" />
+            <path d="M12 10v8m5-12h3m-3 4h3" />
+          </svg>
+          <span id="hud-coolant-temp">--°C</span>
+          <span id="hud-coolant-test" hidden>테스트</span>
+        </span>
+      </div>
+    </header>
+
+    <main>
+      <section class="pip-stage" id="pip-stage" data-ratio="50-50" data-swapped="false" aria-label="듀얼 PIP 스테이지">
+        <article class="pip-pane pip-pane-media" id="left-pane">
+          <div class="pane-header">
+            <div class="pane-title-wrap">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+              <h2 class="pane-title" id="left-pane-title">좌측 PIP · YouTube Music</h2>
+            </div>
+            <span class="status-badge" id="media-play-badge">재생 중</span>
+          </div>
+
+          <div class="track-card">
+            <h3 class="track-title" id="track-title">Night Drive Telemetry</h3>
+            <p class="track-artist" id="track-artist">FYT 7862S MediaSession 연동</p>
+            <div class="progress-track" aria-hidden="true">
+              <div class="progress-fill" id="track-progress"></div>
+            </div>
+          </div>
+
+          <div class="transport-row">
+            <button type="button" class="btn btn-secondary btn-lg" id="prev-track-btn" aria-label="이전 곡">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="19 20 9 12 19 4 19 20" />
+                <line x1="5" y1="19" x2="5" y2="5" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn-primary btn-lg" id="play-pause-btn" aria-pressed="true" aria-label="일시정지">
+              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path id="play-pause-shape" d="M6 4h4v16H6zM14 4h4v16h-4z" />
+              </svg>
+              <span id="play-pause-text">일시정지</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg" id="next-track-btn" aria-label="다음 곡">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="5 4 15 12 5 20 5 4" />
+                <line x1="19" y1="5" x2="19" y2="19" />
+              </svg>
+            </button>
+          </div>
+        </article>
+
+        <article class="pip-pane pip-pane-nav" id="right-pane">
+          <div class="pane-header">
+            <div class="pane-title-wrap">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="3 11 22 2 13 21 11 13 3 11" />
+              </svg>
+              <h2 class="pane-title" id="right-pane-title">우측 PIP · 네이버지도</h2>
+            </div>
+          </div>
+
+          <div class="map-canvas-box">
+            <div class="nav-maneuver">
+              <h3 class="nav-maneuver-title">강변북로 방면 우측 도로 합류</h3>
+              <p class="nav-maneuver-sub" id="launch-status-text" role="status">
+                듀얼 PIP 실행으로 주행 화면을 열 수 있습니다.
+              </p>
+            </div>
+            <svg class="map-route-svg" viewBox="0 0 400 120" fill="none" aria-hidden="true">
+              <line x1="0" y1="30" x2="400" y2="30" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
+              <line x1="0" y1="90" x2="400" y2="90" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" />
+              <path d="M32 102 L135 66 L245 52 L356 20" stroke="var(--action-primary)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="32" cy="102" r="7" fill="var(--success-icon)" />
+              <circle cx="356" cy="20" r="6" fill="var(--action-primary)" />
+            </svg>
+          </div>
+
+          <div class="nav-cta-row">
+            <button type="button" class="btn btn-primary btn-lg" id="launch-dual-pip-btn">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2" />
+                <line x1="10" y1="5" x2="10" y2="19" />
+              </svg>
+              듀얼 PIP 실행
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg" id="launch-nav-only-btn">
+              네이버지도 단독 실행
+            </button>
+          </div>
+        </article>
+      </section>
+
+      <section class="driving-sim-stage" id="driving-sim-stage" data-ratio="50-50" data-swapped="false" hidden aria-label="실주행 듀얼 PIP 분할 화면 미리보기">
+        <article class="driving-window driving-window-music">
+          <h2 class="pane-title">YouTube Music</h2>
+          <figure class="music-cover">
+            <img src="./night-drive-cover.webp?v=3" alt="" />
+            <figcaption>
+              <h3 id="sim-track-title">Night Drive Telemetry</h3>
+              <p id="sim-track-artist">FYT 7862S MediaSession 연동</p>
+            </figcaption>
+          </figure>
+
+          <div class="music-timeline">
+            <progress id="sim-track-progress" max="248" value="134" aria-label="재생 진행"></progress>
+            <div><span id="sim-track-elapsed">02:14</span><span id="sim-track-duration">04:08</span></div>
+          </div>
+          <div class="transport-row">
+            <button type="button" class="btn btn-secondary btn-lg" id="sim-prev-track-btn" aria-label="이전 곡">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <polygon points="19 20 9 12 19 4 19 20" /><line x1="5" y1="4" x2="5" y2="20" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn-primary btn-lg" id="sim-play-pause-btn" aria-label="일시정지">일시정지</button>
+            <button type="button" class="btn btn-secondary btn-lg" id="sim-next-track-btn" aria-label="다음 곡">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <polygon points="5 4 15 12 5 20 5 4" /><line x1="19" y1="4" x2="19" y2="20" />
+              </svg>
+            </button>
+          </div>
+
+          <ul class="ytm-queue" id="sim-track-queue" aria-label="다음 재생 곡"></ul>
+        </article>
+
+        <article class="driving-window driving-window-nav">
+          <div class="nav-tbt-card">
+            <div class="speed-limit-sign" aria-label="제한속도 80">80</div>
+            <div class="chip-meta">
+              <span class="chip-value">350m 앞 강변북로 우측 합류</span>
+              <span class="chip-label">다음 동작대교 분기점 1.8km · 현재 74 km/h</span>
+            </div>
+          </div>
+
+          <div class="nav-sim-map-frame">
+            <svg class="nav-sim-svg" viewBox="0 0 832 684" preserveAspectRatio="none" fill="none" aria-hidden="true">
+              <defs>
+                <pattern id="local-streets" width="188" height="155" patternUnits="userSpaceOnUse" patternTransform="rotate(-9)">
+                  <path d="M0 35H188M0 105H188M42 0V155M113 0V105M155 35V155" stroke="var(--map-road)" stroke-width="2" stroke-opacity=".45" />
+                </pattern>
+              </defs>
+              <rect width="832" height="684" fill="url(#local-streets)" />
+              <path d="M0 398C186 303 360 468 550 420C703 382 775 286 832 266V382C739 417 705 494 551 530C345 575 169 422 0 512Z" fill="var(--map-water)" />
+              <g stroke="var(--map-road)" stroke-width="7" stroke-linecap="round">
+                <path d="M-20 234L158 212L366 246L558 172L852 126M26 618L202 577L359 611L515 587L728 525L852 501" />
+                <path d="M147 -15L170 142L158 212L243 329L234 573L288 706M555 -15L565 83L509 236L525 405L493 548L515 587L600 706M795 -15L737 149L743 236L682 418L728 525L731 706" />
+              </g>
+              <path d="M94 607L211 531L315 400L445 376L560 374L675 305L743 236L773 103" stroke="var(--surface-card)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M94 607L211 531L315 400L445 376L560 374L675 305L743 236L773 103" stroke="var(--action-primary)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+              <polygon points="312,382 330,411 315,406 299,414" fill="var(--success-icon)" stroke="var(--surface-card)" stroke-width="2" />
+              <circle cx="773" cy="103" r="9" fill="var(--action-destructive)" stroke="var(--surface-card)" stroke-width="2" />
+            </svg>
+          </div>
+
+          <div class="nav-eta-bar">
+            <strong><span id="sim-map-app-name">네이버지도</span> · <span id="sim-map-destination">목적지까지 14.2km</span></strong>
+            <span id="sim-map-route-status">도착 예정 20:18 (28분 소요)</span>
+          </div>
+        </article>
+      </section>
+
+      <section class="settings-panel" id="diagnostics-panel" hidden aria-labelledby="settings-title">
+        <div class="pane-header">
+          <h2 class="pane-title" id="settings-title">콕핏 설정</h2>
+          <button type="button" class="btn btn-primary" id="close-diagnostics-btn">완료</button>
+        </div>
+
+        <div class="settings-list">
+          <div class="settings-row">
+            <h3 class="setting-heading">주행 HUD</h3>
+            <button type="button" class="btn btn-secondary" id="hud-toggle-btn" aria-label="주행 HUD" aria-pressed="true" aria-controls="telemetry-values">켜짐</button>
+          </div>
+
+          <div class="settings-row settings-weather">
+            <div>
+              <h3 class="setting-heading">외기 온도</h3>
+              <p class="settings-hint" id="weather-location-status" role="status"></p>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="btn btn-secondary" id="weather-refresh-btn" aria-describedby="weather-location-note">기온 새로고침</button>
+              <div class="listbox-wrap">
+                <button type="button" class="btn btn-secondary" id="city-listbox-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="city-listbox">대체 도시 서울</button>
+                <ul class="listbox-menu" id="city-listbox" role="listbox" aria-label="날씨 기준 도시 선택" hidden>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="true" data-city="서울" data-latitude="37.5665" data-longitude="126.9780">서울</button></li>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="false" data-city="인천" data-latitude="37.4563" data-longitude="126.7052">인천</button></li>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="false" data-city="부산" data-latitude="35.1796" data-longitude="129.0756">부산</button></li>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="false" data-city="대구" data-latitude="35.8714" data-longitude="128.6014">대구</button></li>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="false" data-city="대전" data-latitude="36.3504" data-longitude="127.3845">대전</button></li>
+                  <li><button type="button" class="listbox-option" role="option" aria-selected="false" data-city="제주" data-latitude="33.4996" data-longitude="126.5312">제주</button></li>
+                </ul>
+              </div>
+            </div>
+            <p class="settings-hint settings-weather-note" id="weather-location-note">현위치 조회는 위치를 Open-Meteo에 보내 기온을 확인합니다.</p>
+          </div>
+
+          <details class="settings-disclosure" id="obd-settings">
+            <summary class="settings-row setting-heading"><span>OBD 블루투스</span><span class="setting-value" id="obd-connection-state">미연결</span></summary>
+            <div class="setting-block">
+              <div class="chip-row">
+                <button type="button" class="btn btn-primary" id="obd-scan-btn" aria-controls="obd-device-list">기기 검색</button>
+                <button type="button" class="btn btn-destructive" id="open-disconnect-modal-btn" hidden>연결 해제</button>
+              </div>
+              <p class="settings-hint" id="obd-scan-status" role="status"></p>
+              <p class="settings-hint" id="obd-connected-device" role="status"></p>
+              <ul class="obd-device-list" id="obd-device-list" aria-label="검색된 예시 OBD 기기" hidden>
+                <li class="settings-row">
+                  <div><strong>DUDU OBD</strong><p class="settings-hint">BLE GATT</p></div>
+                  <button type="button" class="btn btn-secondary obd-connect-btn" data-name="DUDU OBD" data-protocol="BLE GATT" aria-label="DUDU OBD 연결">연결</button>
+                </li>
+                <li class="settings-row">
+                  <div><strong>ELM327</strong><p class="settings-hint">클래식 SPP · 등록된 기기</p></div>
+                  <button type="button" class="btn btn-secondary obd-connect-btn" data-name="ELM327" data-protocol="클래식 SPP" aria-label="ELM327 연결">연결</button>
+                </li>
+              </ul>
+              <p class="settings-hint">미리보기에서는 예시 기기로 연결을 체험합니다.</p>
+            </div>
+          </details>
+
+          <details class="settings-disclosure" id="voice-preview">
+            <summary class="settings-row setting-heading"><span>음성 제어</span><span class="setting-value">재미나이</span></summary>
+            <div class="settings-row">
+              <span class="field-label">재미나이 호출 대기</span>
+              <button type="button" class="btn btn-secondary" id="voice-wake-toggle" role="switch" aria-label="재미나이 호출 대기" aria-checked="false">꺼짐</button>
+            </div>
+            <form class="setting-block" id="wake-word-form">
+              <p class="settings-hint">호출 대기를 켜고 ‘재미나이’를 부른 뒤 안내음이 나면 명령을 말합니다. 미리보기에서는 문장을 입력합니다.</p>
+              <label class="field-label" for="wake-word-input">호출어 또는 명령</label>
+              <div class="chip-row">
+                <input class="text-input" id="wake-word-input" type="text" placeholder="볼륨 삼십" autocomplete="off" required />
+                <button type="submit" class="btn btn-secondary">보내기</button>
+              </div>
+              <p class="settings-hint" id="wake-word-response" role="status"></p>
+            </form>
+            <form class="setting-block" id="voice-home-form">
+              <label class="field-label" for="voice-home-coordinates">집 좌표</label>
+              <div class="chip-row">
+                <input class="text-input" id="voice-home-coordinates" type="text" placeholder="위도, 경도" autocomplete="off" />
+                <button type="submit" class="btn btn-secondary">저장</button>
+              </div>
+              <p class="settings-hint" id="voice-home-status" role="status">집으로 안내를 시험하려면 예시 좌표를 저장해 주세요.</p>
+            </form>
+          </details>
+
+          <details class="settings-disclosure" id="advanced-settings">
+            <summary class="settings-row setting-heading">고급 설정</summary>
+            <div class="settings-grid">
+              <div class="setting-block">
+                <h3 class="setting-heading">화면 미리보기</h3>
+                <div class="chip-row">
+                  <button type="button" class="btn btn-secondary" id="driving-view-toggle-btn">주행 미리보기</button>
+                  <button type="button" class="btn btn-secondary" id="headlight-sim-btn" aria-pressed="true">미등 켜짐 (야간)</button>
+                  <button type="button" class="btn btn-secondary" id="ratio-toggle-btn" aria-pressed="true">비율 50:50</button>
+                  <button type="button" class="btn btn-secondary" id="swap-panes-btn" aria-pressed="false">좌우 전환</button>
+                </div>
+                <p class="field-error settings-hint" id="split-settings-status" role="status"></p>
+              </div>
+              <div class="setting-block">
+                <h3 class="setting-heading">OBD 수온 테스트</h3>
+                <div class="chip-row">
+                  <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="48" aria-pressed="false">냉간</button>
+                  <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="88" aria-pressed="false">정상</button>
+                  <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="108" aria-pressed="false">과열</button>
+                </div>
+                <p class="settings-hint">선택한 상태를 한 번 더 누르면 테스트를 종료합니다.</p>
+              </div>
+              <div class="setting-block">
+                <h3 class="setting-heading">분할 앱</h3>
+                <div class="field-row">
+                  <label class="field-label" for="left-pkg-input">음악 앱 패키지</label>
+                  <input class="text-input" id="left-pkg-input" type="text" value="com.google.android.apps.youtube.music" aria-invalid="false" />
+                  <span class="field-error" id="left-pkg-error" hidden>올바른 음악 앱 패키지명을 입력해 주세요.</span>
+                </div>
+                <fieldset class="map-app-picker">
+                  <legend class="field-label">지도 앱</legend>
+                  <div class="chip-row">
+                    <label class="btn btn-secondary map-app-choice">
+                      <input type="radio" name="map-app" value="com.nhn.android.nmap" data-app-name="네이버지도" checked />
+                      네이버지도
+                    </label>
+                    <label class="btn btn-secondary map-app-choice">
+                      <input type="radio" name="map-app" value="com.google.android.apps.maps" data-app-name="Google 지도" />
+                      Google 지도
+                    </label>
+                    <label class="btn btn-secondary map-app-choice">
+                      <input type="radio" name="map-app" value="custom" data-app-name="사용자 지정 지도" />
+                      직접 입력
+                    </label>
+                  </div>
+                </fieldset>
+                <div class="field-row" id="custom-map-package" hidden>
+                  <label class="field-label" for="right-pkg-input">지도 앱 패키지명</label>
+                  <input class="text-input" id="right-pkg-input" type="text" value="com.nhn.android.nmap" aria-invalid="false" aria-describedby="right-pkg-error" />
+                  <span class="field-error" id="right-pkg-error" hidden>올바른 지도 앱 패키지명을 입력해 주세요.</span>
+                </div>
+              </div>
+              <div class="setting-block">
+                <h3 class="setting-heading">자동 실행</h3>
+                <div class="chip-row">
+                  <button type="button" class="btn btn-secondary" id="auto-boot-toggle-btn" aria-pressed="true">부팅 시 켜짐</button>
+                  <button type="button" class="btn btn-secondary" id="auto-wake-toggle-btn" aria-pressed="true">슬립 복귀 시 켜짐</button>
+                </div>
+                <p class="settings-hint">ADB 자가 복구 권한(WRITE_SECURE_SETTINGS)을 부여하면 절전·재부팅 후 접근성 설정을 복구합니다.</p>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer class="preview-tools" id="preview-tools">
+      <a class="btn btn-secondary btn-link" href="./gallery.html" id="gallery-link">예상 화면 갤러리</a>
+    </footer>
+  </div>
+
+  <div class="modal-backdrop" id="disconnect-modal" role="dialog" aria-modal="true" aria-labelledby="disconnect-modal-title" hidden>
+    <div class="modal-card">
+      <h2 class="modal-title" id="disconnect-modal-title">OBD 연결을 해제하시겠습니까?</h2>
+      <p class="modal-body">해제하면 상단 냉각수 온도가 미연결 상태로 표시됩니다.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" id="cancel-disconnect-btn">유지하기</button>
+        <button type="button" class="btn btn-destructive" id="confirm-disconnect-btn">OBD 연결 해제 확인</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=16"></script>
+</body>
+</html>

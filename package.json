@@ -1,0 +1,13 @@
+{
+  "name": "dudufix",
+  "version": "1.0.0",
+  "description": "FYT 7862S 안드로이드 올인원(DUDU OS 260210 펌웨어 포함)에서 업데이트 중단과 무관하게 **듀얼 PIP 분할 실행(좌: 유튜브 뮤직 / 우: 네이버지도)** 과 **우측 상단 실시간 HUD(현재 시간, 날씨 온도, DUDU OBD 수온)** 를 사용할 수 있도록 새로 개발한 Android 앱입니다.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs"
+}

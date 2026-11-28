@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+node_modules/
+.qa-scripts/
+*.iml
+.idea/
+local.properties
+package-lock.json
+dist/

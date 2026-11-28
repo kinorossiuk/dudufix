@@ -1,0 +1,79 @@
+name: Release OTA
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore shared Android signing keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Prepare dist artifacts and version manifest
+        id: meta
+        shell: bash
+        run: |
+          VERSION_CODE=$(grep -E "versionCode\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/dudufix-fyt7862s.apk
+          APK_SIZE=$(stat -c%s dist/dudufix-fyt7862s.apk)
+          APK_SHA256=$(sha256sum dist/dudufix-fyt7862s.apk | awk '{print $1}')
+          python3 - <<PY
+          import json
+          data = {
+              "versionCode": int("${VERSION_CODE}"),
+              "versionName": "${VERSION_NAME}",
+              "apkFile": "dudufix-fyt7862s.apk",
+              "apkSizeBytes": int("${APK_SIZE}"),
+              "sha256": "${APK_SHA256}",
+              "notes": f"Dudufix Cockpit ${VERSION_NAME} (GitHub Actions Release)"
+          }
+          with open("dist/version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$TAG_NAME" ]; then
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="Dudufix Cockpit ${{ steps.meta.outputs.version_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --clobber
+          else
+            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --title "$TITLE" --notes "FYT 7862S Freeform PIP & OBD Coolant OTA (${{ steps.meta.outputs.version_name }})"
+          fi

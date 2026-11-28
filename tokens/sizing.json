@@ -1,0 +1,22 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Control and icon sizing tokens for automotive touch targets.",
+  "control": {
+    "sm": { "$type": "dimension", "$value": "36px" },
+    "md": { "$type": "dimension", "$value": "44px" },
+    "lg": { "$type": "dimension", "$value": "52px" }
+  },
+  "icon": {
+    "sm": { "$type": "dimension", "$value": "16px" },
+    "md": { "$type": "dimension", "$value": "20px" },
+    "lg": { "$type": "dimension", "$value": "24px" },
+    "xl": { "$type": "dimension", "$value": "32px" }
+  },
+  "screen": {
+    "media-max-block": { "$type": "dimension", "$value": "60vh" },
+    "media-max-inline": { "$type": "dimension", "$value": "100%" },
+    "box-max-viewport-share": { "$type": "number", "$value": 0.65 },
+    "box-min-content-density": { "$type": "number", "$value": 0.25 },
+    "image-bytes-budget": { "$type": "number", "$value": 500000 }
+  }
+}

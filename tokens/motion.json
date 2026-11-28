@@ -1,0 +1,14 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Motion durations and reduced-motion fallbacks.",
+  "duration": {
+    "instant":  { "$type": "duration", "$value": "0ms" },
+    "fast":     { "$type": "duration", "$value": "120ms" },
+    "base":     { "$type": "duration", "$value": "200ms" },
+    "moderate": { "$type": "duration", "$value": "280ms" }
+  },
+  "easing": {
+    "ease-out": { "$type": "cubicBezier", "$value": [0, 0, 0.2, 1] },
+    "linear":   { "$type": "cubicBezier", "$value": [0, 0, 1, 1] }
+  }
+}

@@ -1,0 +1,73 @@
+package com.dudufix.cockpit.receiver
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.domain.obd.ObdCoolantManager
+import com.dudufix.cockpit.service.AccessibilitySelfHealer
+import com.dudufix.cockpit.service.DudufixHudOverlayService
+import com.dudufix.cockpit.service.SplitScreenOrchestrator
+import com.dudufix.cockpit.service.VoiceWakeService
+
+/**
+ * Restores the top-right telemetry HUD, reconnects DUDU OBD, and optionally launches
+ * the YouTube Music + Naver Map dual split-screen on ignition boot or FYT sleep wake.
+ */
+class BootAndWakeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        val ctx = context?.applicationContext ?: return
+        val action = intent?.action ?: return
+
+        val isBoot = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == ACTION_QUICKBOOT_POWERON
+        val isWake = action == Intent.ACTION_USER_PRESENT ||
+            action == ACTION_FYT_WAKEUP ||
+            action == ACTION_FYT_ACCON
+
+        if (isBoot || isWake) restoreCockpit(ctx, isBoot, restoreHud = true)
+    }
+
+    class FytStaticWakeReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val ctx = context?.applicationContext ?: return
+            val action = intent?.action ?: return
+            if (action == ACTION_QUICKBOOT_POWERON || action == ACTION_FYT_WAKEUP || action == ACTION_FYT_ACCON) {
+                restoreCockpit(ctx, isBoot = action == ACTION_QUICKBOOT_POWERON, restoreHud = true)
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+        const val ACTION_FYT_WAKEUP = "com.syu.ms.action.WAKEUP"
+        const val ACTION_FYT_ACCON = "com.fyt.boot.ACCON"
+
+        internal fun onScreenWake(context: Context) {
+            restoreCockpit(context.applicationContext, isBoot = false, restoreHud = false)
+        }
+
+        internal fun onFytWake(context: Context) {
+            restoreCockpit(context.applicationContext, isBoot = false, restoreHud = true)
+        }
+
+        private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
+            val cfg = CockpitPreferences(context).load()
+            AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
+
+            if (restoreHud && cfg.hudEnabled && Settings.canDrawOverlays(context)) {
+                runCatching { DudufixHudOverlayService.startOrUpdate(context) }
+            }
+            ObdCoolantManager.reconnectIfNeeded(context, cfg)
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) VoiceWakeService.startIfEnabled(context)
+
+            val autoLaunch = if (isBoot) cfg.autoLaunchOnBoot else cfg.autoLaunchOnWake
+            if (autoLaunch) {
+                SplitScreenOrchestrator.launchDualSplit(context, waitForBootBinding = isBoot, automatic = true)
+            }
+        }
+    }
+}

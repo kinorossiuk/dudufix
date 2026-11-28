@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dudufix Cockpit</string>
+    <string name="accessibility_service_label">Dudufix 듀얼 PIP 분할 실행 서비스</string>
+    <string name="accessibility_service_description">FYT 7862S 기기에서 좌/우 선택 앱을 분할 화면 또는 자유창(Freeform) PIP 레이아웃으로 배치하고 창 경계 복원 및 재정렬을 수행합니다. 화면 내용을 수집하지 않습니다.</string>
+    <string name="media_listener_label">Dudufix 미디어 세션 연동</string>
+    <string name="hud_action_settings">설정</string>
+    <string name="hud_action_relayout_pip">PIP 재정렬</string>
+</resources>

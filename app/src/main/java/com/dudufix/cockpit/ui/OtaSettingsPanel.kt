@@ -1,0 +1,387 @@
+package com.dudufix.cockpit.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.dudufix.cockpit.data.CockpitConfig
+import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.domain.ota.OtaInstallOutcome
+import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
+import com.dudufix.cockpit.domain.ota.OtaUpdater
+import com.dudufix.cockpit.ui.icons.CockpitVectors
+import com.dudufix.cockpit.ui.theme.LocalDsTokens
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.io.File
+
+private enum class OtaStatusTone {
+    INFO,
+    SUCCESS,
+    WARNING,
+    ERROR
+}
+
+@Composable
+internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
+    var expanded by remember { mutableStateOf(false) }
+    val tokens = LocalDsTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
+        OutlinedButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.heightIn(min = tokens.controlMd),
+            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+        ) {
+            Text(if (expanded) "OTA 업데이트 닫기" else "OTA 업데이트", color = tokens.textPrimary)
+        }
+        if (expanded) OtaControls(prefs)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OtaControls(prefs: CockpitPreferences) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val tokens = LocalDsTokens.current
+
+    val (currentCode, currentName) = remember(context) { OtaUpdater.installedVersionInfo(context) }
+    var otaUrlInput by remember(prefs) { mutableStateOf(prefs.loadOtaUrl()) }
+    var urlError by remember { mutableStateOf(false) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var cachedApkFile by remember { mutableStateOf<File?>(null) }
+    var statusMessage by remember {
+        mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
+    }
+    var statusTone by remember { mutableStateOf(OtaStatusTone.INFO) }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                activeJob?.cancel()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    val saveValidUrl: () -> String? = {
+        val valid = OtaUpdater.validateOtaUrl(otaUrlInput)
+        if (valid == null) {
+            urlError = true
+            statusTone = OtaStatusTone.ERROR
+            statusMessage = "http 또는 https 로 시작하는 올바른 OTA 서버 주소를 입력해 주세요."
+            null
+        } else {
+            urlError = false
+            otaUrlInput = valid
+            prefs.setOtaUrl(valid)
+            valid
+        }
+    }
+
+    val launchInstaller: (File) -> Unit = { apkFile ->
+        when (OtaUpdater.requestInstallApk(context, apkFile)) {
+            OtaInstallOutcome.LAUNCHED_INSTALLER -> {
+                statusTone = OtaStatusTone.SUCCESS
+                statusMessage = "설치 화면을 열었습니다. 안내에 따라 업데이트를 완료하세요."
+            }
+            OtaInstallOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                statusTone = OtaStatusTone.WARNING
+                statusMessage = "출처를 알 수 없는 앱 설치 허용 후 뒤로 돌아와 '내려받은 APK 설치하기'를 누르세요."
+            }
+            OtaInstallOutcome.ERROR -> {
+                statusTone = OtaStatusTone.ERROR
+                statusMessage = "패키지 설치기를 열 수 없습니다. 다시 시도해 주세요."
+            }
+        }
+    }
+
+    val startCheckOnly: () -> Unit = {
+        val url = saveValidUrl()
+        if (url != null && activeJob == null) {
+            isChecking = true
+            statusTone = OtaStatusTone.INFO
+            statusMessage = "업데이트 정보를 확인하는 중입니다..."
+            val job = scope.launch {
+                try {
+                    val release = OtaUpdater.fetchReleaseInfo(url, currentCode)
+                    availableRelease = release
+                    if (release.versionCode > currentCode) {
+                        statusTone = OtaStatusTone.SUCCESS
+                        val sizeText = formatMegabytes(release.apkSizeBytes)
+                        val notePart = if (release.notes.isNotBlank()) " - ${release.notes}" else ""
+                        statusMessage = "새 버전 ${release.versionName} (빌드 ${release.versionCode}$sizeText) 사용 가능$notePart"
+                    } else {
+                        statusTone = OtaStatusTone.INFO
+                        statusMessage = "현재 최신 버전(${currentName.ifBlank { currentCode.toString() }})을 사용 중입니다."
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    statusTone = OtaStatusTone.ERROR
+                    statusMessage = "업데이트 확인 실패: ${err.message ?: "서버에 연결할 수 없습니다."}"
+                } finally {
+                    isChecking = false
+                    activeJob = null
+                }
+            }
+            activeJob = job
+        }
+    }
+
+    val startDownloadAndInstall: (OtaReleaseInfo?) -> Unit = { knownRelease ->
+        val url = saveValidUrl()
+        if (url != null && activeJob == null) {
+            isDownloading = true
+            statusTone = OtaStatusTone.INFO
+            statusMessage = "업데이트 파일을 준비하는 중입니다..."
+            val job = scope.launch {
+                try {
+                    val release = knownRelease ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
+                    availableRelease = release
+                    val apkFile = OtaUpdater.downloadApk(context, release) { downloaded, total ->
+                        val mbDown = formatBytesAsMb(downloaded)
+                        val progressMsg = if (total > 0L) {
+                            val pct = ((downloaded * 100L) / total).coerceIn(0L, 100L)
+                            val mbTotal = formatBytesAsMb(total)
+                            "다운로드 중... $pct% ($mbDown / $mbTotal MB)"
+                        } else {
+                            "다운로드 중... $mbDown MB"
+                        }
+                        scope.launch { statusMessage = progressMsg }
+                    }
+                    cachedApkFile = apkFile
+                    launchInstaller(apkFile)
+                } catch (cancelled: CancellationException) {
+                    statusTone = OtaStatusTone.WARNING
+                    statusMessage = "OTA 다운로드를 취소했습니다."
+                    throw cancelled
+                } catch (err: Exception) {
+                    statusTone = OtaStatusTone.ERROR
+                    statusMessage = "OTA 업데이트 실패: ${err.message ?: "알 수 없는 오류"}"
+                } finally {
+                    isDownloading = false
+                    activeJob = null
+                }
+            }
+            activeJob = job
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.surfaceRaised, RoundedCornerShape(tokens.radiusCard))
+            .border(tokens.borderThin, tokens.borderDefault, RoundedCornerShape(tokens.radiusCard))
+            .padding(tokens.space3),
+        verticalArrangement = Arrangement.spacedBy(tokens.space3)
+    ) {
+        Text(
+            text = "현재 설치 버전: ${currentName.ifBlank { "-" }} (빌드 $currentCode)",
+            style = MaterialTheme.typography.titleMedium,
+            color = tokens.textPrimary
+        )
+
+        OutlinedTextField(
+            value = otaUrlInput,
+            onValueChange = {
+                otaUrlInput = it
+                urlError = false
+            },
+            label = { Text("OTA 서버 주소 (version.json 또는 APK URL)") },
+            isError = urlError,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+            verticalArrangement = Arrangement.spacedBy(tokens.space2)
+        ) {
+            OutlinedButton(
+                onClick = { saveValidUrl() },
+                enabled = !isChecking && !isDownloading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+            ) {
+                Text("주소 저장", color = tokens.textPrimary)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    otaUrlInput = CockpitConfig.DEFAULT_OTA_URL
+                    urlError = false
+                    prefs.setOtaUrl(CockpitConfig.DEFAULT_OTA_URL)
+                    statusTone = OtaStatusTone.INFO
+                    statusMessage = "기본 OTA 주소로 복원했습니다."
+                },
+                enabled = !isChecking && !isDownloading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+            ) {
+                Text("기본값 복원", color = tokens.textPrimary)
+            }
+
+            OutlinedButton(
+                onClick = startCheckOnly,
+                enabled = !isChecking && !isDownloading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        color = tokens.textPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(tokens.iconSm)
+                    )
+                    Spacer(modifier = Modifier.width(tokens.space2))
+                    Text("확인 중...", color = tokens.textPrimary)
+                } else {
+                    Text("업데이트 확인", color = tokens.textPrimary)
+                }
+            }
+
+            val release = availableRelease
+            val installButtonLabel = when {
+                isDownloading -> "다운로드 중..."
+                release == null -> "바로 다운로드 및 설치"
+                release.versionCode > currentCode -> "다운로드 및 설치 (${release.versionName})"
+                else -> "최신 버전 다시 설치"
+            }
+
+            Button(
+                onClick = { startDownloadAndInstall(release) },
+                enabled = !isChecking && !isDownloading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.actionPrimary,
+                    contentColor = tokens.textOnAction,
+                    disabledContainerColor = tokens.surfaceDisabled,
+                    disabledContentColor = tokens.textDisabled
+                )
+            ) {
+                if (isDownloading) {
+                    CircularProgressIndicator(
+                        color = tokens.textOnAction,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(tokens.iconSm)
+                    )
+                    Spacer(modifier = Modifier.width(tokens.space2))
+                }
+                Text(installButtonLabel)
+            }
+
+            if (isDownloading) {
+                OutlinedButton(
+                    onClick = { activeJob?.cancel() },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("다운로드 취소", color = tokens.textPrimary)
+                }
+            }
+
+            val readyApk = cachedApkFile?.takeIf { it.exists() }
+            if (readyApk != null && !isDownloading) {
+                Button(
+                    onClick = { launchInstaller(readyApk) },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.actionPrimary,
+                        contentColor = tokens.textOnAction
+                    )
+                ) {
+                    Text("내려받은 APK 설치하기")
+                }
+            }
+        }
+
+        val (cardBg, cardBorder, cardIconTint, cardTextColor) = when (statusTone) {
+            OtaStatusTone.INFO -> listOf(tokens.infoBg, tokens.infoBorder, tokens.infoIcon, tokens.infoText)
+            OtaStatusTone.SUCCESS -> listOf(tokens.successBg, tokens.successBorder, tokens.successIcon, tokens.successText)
+            OtaStatusTone.WARNING -> listOf(tokens.warningBg, tokens.warningBorder, tokens.warningIcon, tokens.warningText)
+            OtaStatusTone.ERROR -> listOf(tokens.errorBg, tokens.errorBorder, tokens.errorIcon, tokens.errorText)
+        }
+        val statusIcon = if (statusTone == OtaStatusTone.WARNING || statusTone == OtaStatusTone.ERROR) {
+            CockpitVectors.AlertTriangle
+        } else {
+            CockpitVectors.Refresh
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBg, RoundedCornerShape(tokens.radiusCard))
+                .border(tokens.borderThin, cardBorder, RoundedCornerShape(tokens.radiusCard))
+                .padding(tokens.space3)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = cardIconTint,
+                modifier = Modifier.size(tokens.iconMd)
+            )
+            Text(
+                text = statusMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cardTextColor
+            )
+        }
+    }
+}
+
+private fun formatMegabytes(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    return ", ${formatBytesAsMb(bytes)} MB"
+}
+
+private fun formatBytesAsMb(bytes: Long): String {
+    val tenths = (bytes * 10L) / (1024L * 1024L)
+    return "${tenths / 10L}.${tenths % 10L}"
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="@color/cockpit_card_dark"
+        android:pathData="M8,4 L40,4 A4,4 0 0,1 44,8 L44,40 A4,4 0 0,1 40,44 L8,44 A4,4 0 0,1 4,40 L4,8 A4,4 0 0,1 8,4 Z" />
+    <path
+        android:fillColor="@color/cockpit_action_primary"
+        android:pathData="M10,12 L21,12 A2,2 0 0,1 23,14 L23,34 A2,2 0 0,1 21,36 L10,36 A2,2 0 0,1 8,34 L8,14 A2,2 0 0,1 10,12 Z" />
+    <path
+        android:fillColor="@color/cockpit_text_on_action"
+        android:pathData="M27,12 L38,12 A2,2 0 0,1 40,14 L40,34 A2,2 0 0,1 38,36 L27,36 A2,2 0 0,1 25,34 L25,14 A2,2 0 0,1 27,12 Z" />
+</vector>
