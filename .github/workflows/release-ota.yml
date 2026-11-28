@@ -23,12 +23,15 @@ jobs:
           java-version: "17"
 
       - name: Restore shared Android signing keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          mkdir -p "$HOME/.android"
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+          fi
 
       - name: Build release APK
         run: |
