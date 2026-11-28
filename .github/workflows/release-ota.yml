@@ -29,8 +29,22 @@ jobs:
         run: |
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             mkdir -p "$HOME/.android"
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$HOME/.android/debug.keystore"
-            chmod 600 "$HOME/.android/debug.keystore"
+            python3 - <<'PY'
+          import base64, os, sys
+          raw = os.environ["ANDROID_KEYSTORE_BASE64"]
+          cleaned = "".join(ch for ch in raw if not ch.isspace() and ch not in ('"', "'"))
+          try:
+              data = base64.b64decode(cleaned, validate=True)
+          except Exception as exc:
+              print(f"Invalid ANDROID_KEYSTORE_BASE64 (cleaned length={len(cleaned)}): {exc}", file=sys.stderr)
+              sys.exit(1)
+          out = os.path.expanduser("~/.android/debug.keystore")
+          with open(out, "wb") as f:
+              f.write(data)
+          os.chmod(out, 0o600)
+          print(f"Restored debug.keystore ({len(data)} bytes)")
+          PY
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android >/dev/null
           fi
 
       - name: Build release APK
