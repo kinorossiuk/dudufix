@@ -25,44 +25,30 @@ jobs:
       - name: Restore shared Android signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DUDUFIX_OTA_KEYSTORE: ${{ runner.temp }}/dudufix-ota.keystore
         shell: bash
         run: |
           if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
             echo "::error::ANDROID_KEYSTORE_BASE64 is required for OTA-compatible signing."
             exit 1
           fi
-          mkdir -p "$HOME/.android"
+          umask 077
           python3 - <<'PY'
-          import base64, os, sys
+          import base64, os
+          from pathlib import Path
+
           raw = os.environ["ANDROID_KEYSTORE_BASE64"]
           cleaned = "".join(ch for ch in raw if not ch.isspace() and ch not in ('"', "'"))
-          try:
-              data = base64.b64decode(cleaned, validate=True)
-          except Exception as exc:
-              print(f"Invalid ANDROID_KEYSTORE_BASE64 (cleaned length={len(cleaned)}): {exc}", file=sys.stderr)
-              sys.exit(1)
-          out = os.path.expanduser("~/.android/debug.keystore")
-          with open(out, "wb") as f:
-              f.write(data)
-          os.chmod(out, 0o600)
-          print(f"Restored debug.keystore ({len(data)} bytes)")
+          Path(os.environ["DUDUFIX_OTA_KEYSTORE"]).write_bytes(base64.b64decode(cleaned, validate=True))
           PY
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android >/dev/null
+          keytool -list -alias androiddebugkey -keystore "$DUDUFIX_OTA_KEYSTORE" -storepass android >/dev/null
+          echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
       - name: Test and build release APK
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease
 
-      - name: Verify APK signer matches the published OTA release
-        shell: bash
-        run: |
-          # Public certificate fingerprint from the original v1.0.6-fyt7862s GitHub APK.
-          EXPECTED_SIGNER=3d8eaa60f35326fbc9b698747941e8c893fe91363f578b416e8a4bc3eb05122d
-          REPORT=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 28 --print-certs app/build/outputs/apk/release/app-release.apk)
-          SIGNER=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' <<< "$REPORT")
-          if [ "$SIGNER" != "$EXPECTED_SIGNER" ]; then
-            echo "::error::The APK signing certificate does not match the published 1.0.6 OTA release."
-            exit 1
-          fi
+      - name: Verify APK signer matches the fixed OTA certificate
+        run: bash scripts/verify-ota-signer.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Prepare dist artifacts and version manifest
         id: meta
@@ -81,14 +67,18 @@ jobs:
           APK_SHA256=$(sha256sum dist/dudufix-fyt7862s.apk | awk '{print $1}')
           python3 - <<PY
           import json
+          version_name = "${VERSION_NAME}"
+          notes = f"Dudufix Cockpit {version_name} (GitHub Actions Release)"
+          if version_name == "1.0.7-fyt7862s":
+              notes = "GitHub에서 받은 1.0.6을 사용 중이면 기존 앱을 제거한 뒤 1.0.7을 한 번 설치해야 합니다. 앱 설정은 초기화됩니다."
           data = {
               "versionCode": int("${VERSION_CODE}"),
-              "versionName": "${VERSION_NAME}",
+              "versionName": version_name,
               "apkFile": "dudufix-fyt7862s.apk",
               "apkUrl": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/dudufix-fyt7862s.apk",
               "apkSizeBytes": int("${APK_SIZE}"),
               "sha256": "${APK_SHA256}",
-              "notes": f"Dudufix Cockpit ${VERSION_NAME} (GitHub Actions Release)"
+              "notes": notes
           }
           with open("dist/version.json", "w", encoding="utf-8") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)

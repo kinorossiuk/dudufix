@@ -50,7 +50,8 @@ FYT 7862S 안드로이드 올인원(DUDU OS 260210 펌웨어 포함)에서 업�
 
 - 1.0.5 버전부터 `설정 -> OTA 업데이트`에서 `version.json` 매니페스트 또는 직접 지정 `.apk` 주소를 입력해 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
 - 기본 OTA 매니페스트 주소는 `https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json`이며, 리다이렉트 처리와 SHA-256 검증 후 `FileProvider`를 통해 Android 패키지 설치 화면을 엽니다.
-- 공식 OTA는 `v<versionName>` 태그를 GitHub에 푸시하면 Actions에서 빌드합니다. 기존 배포본과 서명이 일치하는 APK를 확인한 뒤 `dudufix-fyt7862s.apk`와 `version.json`을 GitHub Releases에 공개합니다.
+- 공식 OTA는 `v<versionName>` 태그를 GitHub에 푸시하면 Actions에서 빌드합니다. `ANDROID_KEYSTORE_BASE64`에 저장한 키로 서명하고 1.0.7부터 사용하는 배포 인증서가 일치할 때 `dudufix-fyt7862s.apk`와 `version.json`을 공개합니다.
+- GitHub에서 받은 1.0.6을 설치한 기기에서는 기존 앱을 제거하고 1.0.7을 한 번 설치해야 합니다. 이때 앱 설정이 초기화됩니다. 1.0.7 이후에는 같은 배포 키로 설정을 유지하며 OTA를 이어갑니다.
 
 ## 기기 내 음성 제어
 

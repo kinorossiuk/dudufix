@@ -45,6 +45,9 @@ if [ ! -f "$RELEASE_APK" ]; then
   echo "Release APK not found at $RELEASE_APK" >&2
   exit 1
 fi
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  bash scripts/verify-ota-signer.sh "$RELEASE_APK"
+fi
 
 mkdir -p dist
 TARGET_APK="dist/dudufix-fyt7862s.apk"
