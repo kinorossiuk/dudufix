@@ -97,6 +97,14 @@ jobs:
             gh release upload "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --clobber
             gh release edit "$TAG" --draft=false --latest --title "$TITLE"
           else
-            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag --latest --title "$TITLE" --notes-from-tag
+            NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
+            TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")
+            if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
+              TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
+              gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
+            else
+              git log -1 --format=%B > "$NOTES_FILE"
+            fi
+            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag --latest --title "$TITLE" --notes-file "$NOTES_FILE"
           fi
           gh release view "$TAG" --json url,isDraft,tagName
