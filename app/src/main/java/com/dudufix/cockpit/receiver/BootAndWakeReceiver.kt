@@ -9,6 +9,7 @@ import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
 import com.dudufix.cockpit.service.DudufixHudOverlayService
+import com.dudufix.cockpit.service.HeadlightNightMonitor
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
 
@@ -57,6 +58,7 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
             val cfg = CockpitPreferences(context).load()
             AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
+            if (cfg.syncSystemNightOnBrightness) HeadlightNightMonitor.init(context)
 
             if (restoreHud && cfg.hudEnabled && Settings.canDrawOverlays(context)) {
                 runCatching { DudufixHudOverlayService.startOrUpdate(context) }

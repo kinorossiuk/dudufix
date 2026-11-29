@@ -56,17 +56,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
-    var expanded by remember { mutableStateOf(false) }
-    val tokens = LocalDsTokens.current
-    Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
-        OutlinedButton(
-            onClick = { expanded = !expanded },
-            modifier = Modifier.heightIn(min = tokens.controlMd),
-            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-        ) {
-            Text(if (expanded) "음성 제어 닫기" else "음성 제어", color = tokens.textPrimary)
-        }
-        if (expanded) VoiceControls(prefs)
+    SettingsDisclosure("음성 제어") {
+        VoiceControls(prefs)
     }
 }
 

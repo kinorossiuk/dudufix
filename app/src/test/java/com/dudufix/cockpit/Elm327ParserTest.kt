@@ -1,7 +1,6 @@
 package com.dudufix.cockpit
 
 import com.dudufix.cockpit.domain.obd.Elm327Parser
-import com.dudufix.cockpit.domain.obd.ThermalState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -43,15 +42,13 @@ class Elm327ParserTest {
     fun parsesBatteryVoltage() {
         val v = Elm327Parser.parseBatteryVoltage("14.2V\r>")
         assertEquals(14.2, v ?: 0.0, 0.01)
+        assertEquals(13.96, Elm327Parser.parseBatteryVoltage("ATRV\r13.96 V>") ?: 0.0, 0.01)
     }
 
     @Test
-    fun classifiesThermalStatesCorrectly() {
-        assertEquals(ThermalState.DISCONNECTED, Elm327Parser.classifyThermalState(null))
-        assertEquals(ThermalState.COLD, Elm327Parser.classifyThermalState(48))
-        assertEquals(ThermalState.NORMAL, Elm327Parser.classifyThermalState(60))
-        assertEquals(ThermalState.NORMAL, Elm327Parser.classifyThermalState(88))
-        assertEquals(ThermalState.OVERHEAT, Elm327Parser.classifyThermalState(105))
-        assertEquals(ThermalState.OVERHEAT, Elm327Parser.classifyThermalState(108))
+    fun rejectsMissingOrInvalidAdapterVoltage() {
+        assertNull(Elm327Parser.parseBatteryVoltage("ATRV\r?\r>"))
+        assertNull(Elm327Parser.parseBatteryVoltage("0.0V\r>"))
+        assertNull(Elm327Parser.parseBatteryVoltage("113.5V\r>"))
     }
 }

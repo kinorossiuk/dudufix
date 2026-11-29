@@ -31,7 +31,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,7 +67,6 @@ enum class ObdConnectionStatus(val labelKo: String) {
 data class ObdTelemetryState(
     val coolantTempC: Int? = null,
     val batteryVoltage: Double? = null,
-    val thermalState: ThermalState = ThermalState.DISCONNECTED,
     val status: ObdConnectionStatus = ObdConnectionStatus.IDLE,
     val deviceName: String = "",
     val deviceAddress: String = "",
@@ -79,6 +80,13 @@ data class ObdTelemetryState(
             val reading = coolantTempC?.let { "${it}°C" } ?: "--°C"
             return if (isSimulated) "$reading 테스트" else reading
         }
+
+    val voltageDisplayText: String
+        get() = batteryVoltage?.let { String.format(Locale.US, "%.1f V", it) } ?: "-- V"
+
+    internal val supportsDiagnosis: Boolean
+        get() = status == ObdConnectionStatus.CONNECTED &&
+            (transportLabel == "BLE GATT" || transportLabel == "RFCOMM SPP")
 }
 
 internal const val COOLANT_FRESHNESS_MILLIS = 10_000L
@@ -98,7 +106,6 @@ internal fun ObdTelemetryState.expireCoolant(now: Long): ObdTelemetryState {
     return copy(
         coolantTempC = null,
         batteryVoltage = null,
-        thermalState = ThermalState.DISCONNECTED,
         errorMessage = errorMessage ?: "수온 응답을 받지 못했습니다."
     )
 }
@@ -106,9 +113,21 @@ internal fun ObdTelemetryState.expireCoolant(now: Long): ObdTelemetryState {
 internal fun ObdTelemetryState.withTestCoolant(tempC: Int?): ObdTelemetryState =
     if (tempC == null) this else copy(
         coolantTempC = tempC,
-        thermalState = Elm327Parser.classifyThermalState(tempC),
         isSimulated = true
     )
+
+internal fun ObdTelemetryState.withLiveReadings(
+    tempC: Int,
+    voltage: Double?,
+    voltageQueried: Boolean,
+    now: Long
+): ObdTelemetryState = copy(
+    coolantTempC = tempC,
+    batteryVoltage = if (voltageQueried) voltage else batteryVoltage,
+    status = ObdConnectionStatus.CONNECTED,
+    lastUpdatedMillis = now,
+    errorMessage = null
+)
 
 internal fun shouldSkipReconnect(
     live: ObdTelemetryState,
@@ -168,6 +187,12 @@ object ObdCoolantManager {
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredObdDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<DiscoveredObdDevice>> = _discoveredDevices.asStateFlow()
 
+    private class DiagnosticRequest(val connection: Long, val clearResult: ObdDiagnosticState.Result?)
+
+    private val _diagnosis = MutableStateFlow<ObdDiagnosticState>(ObdDiagnosticState.Idle)
+    internal val diagnosis = _diagnosis.asStateFlow()
+    private var pendingDiagnosis: DiagnosticRequest? = null
+
     private val initialized = AtomicBoolean(false)
     private val connectionId = AtomicLong(0)
     private var appContext: Context? = null
@@ -218,7 +243,6 @@ object ObdCoolantManager {
                                 it.copy(
                                     coolantTempC = null,
                                     batteryVoltage = null,
-                                    thermalState = ThermalState.DISCONNECTED,
                                     status = ObdConnectionStatus.ERROR,
                                     errorMessage = "기기의 블루투스가 꺼져 있습니다."
                                 )
@@ -245,11 +269,10 @@ object ObdCoolantManager {
             if (!intent.hasExtra(EXTRA_TEMP_C)) return
             val tempC = intent.getIntExtra(EXTRA_TEMP_C, Int.MIN_VALUE)
             if (tempC !in -40..215) return
-            val voltage = if (intent.hasExtra(EXTRA_VOLTAGE)) intent.getDoubleExtra(EXTRA_VOLTAGE, 0.0) else null
+            val voltage = intent.getDoubleExtra(EXTRA_VOLTAGE, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
             _telemetry.value = ObdTelemetryState(
                 coolantTempC = tempC,
                 batteryVoltage = voltage,
-                thermalState = Elm327Parser.classifyThermalState(tempC),
                 status = ObdConnectionStatus.CONNECTED,
                 deviceName = "Broadcast Bridge",
                 deviceAddress = "INTENT",
@@ -261,8 +284,10 @@ object ObdCoolantManager {
         }
     }
 
+    @Synchronized
     fun updateConfig(config: CockpitConfig) {
         cachedConfig = config
+        if (config.obdMode == ObdConnectionMode.SIMULATION) resetDiagnosis()
     }
 
     fun init(context: Context) {
@@ -480,7 +505,6 @@ object ObdCoolantManager {
 
         _telemetry.value = ObdTelemetryState(
             coolantTempC = null,
-            thermalState = ThermalState.DISCONNECTED,
             status = ObdConnectionStatus.CONNECTING,
             deviceName = name.ifBlank { address },
             deviceAddress = address,
@@ -500,6 +524,52 @@ object ObdCoolantManager {
 
     fun simulateCoolant(tempC: Int?) {
         testCoolantTemp.value = tempC
+    }
+
+    @Synchronized
+    internal fun requestDiagnosis(clearResult: ObdDiagnosticState.Result? = null) {
+        if (pendingDiagnosis != null) return
+        // A clear confirmation is valid only for the scan that opened the dialog.
+        if (clearResult != null && (_diagnosis.value !== clearResult || clearResult.codes.isEmpty())) return
+        if (!_telemetry.value.supportsDiagnosis || cachedConfig?.obdMode == ObdConnectionMode.SIMULATION) {
+            _diagnosis.value = ObdDiagnosticState.Message("차량 OBD에 연결한 뒤 다시 조회하세요.")
+            return
+        }
+        pendingDiagnosis = DiagnosticRequest(connectionId.get(), clearResult)
+        _diagnosis.value = if (clearResult == null) ObdDiagnosticState.Reading else ObdDiagnosticState.Clearing
+    }
+
+    // The active polling loop owns the adapter command stream for both transports.
+    private suspend fun runPendingDiagnosis(id: Long, send: suspend (String) -> String?) {
+        val request = synchronized(this) { pendingDiagnosis?.takeIf { it.connection == id } } ?: return
+        val sendIfCurrent: suspend (String) -> String? = { command ->
+            currentCoroutineContext().ensureActive()
+            val current = synchronized(this) {
+                connectionId.get() == id && pendingDiagnosis === request &&
+                    _telemetry.value.supportsDiagnosis && cachedConfig?.obdMode != ObdConnectionMode.SIMULATION
+            }
+            if (current) send(command) else null
+        }
+        val result = if (request.clearResult == null) {
+            Elm327Diagnostics.read(sendIfCurrent)
+        } else {
+            Elm327Diagnostics.clear(request.clearResult.usesCan, sendIfCurrent)
+        }
+        synchronized(this) {
+            if (connectionId.get() != id || pendingDiagnosis !== request) return
+            pendingDiagnosis = null
+            _diagnosis.value = result
+        }
+    }
+
+    private fun resetDiagnosis() {
+        val wasClearing = pendingDiagnosis?.clearResult != null
+        pendingDiagnosis = null
+        _diagnosis.value = if (wasClearing) {
+            ObdDiagnosticState.Message("소거 결과를 확인하지 못했습니다. 다시 연결한 뒤 고장코드를 조회하세요.")
+        } else {
+            ObdDiagnosticState.Idle
+        }
     }
 
     @Synchronized
@@ -633,12 +703,14 @@ object ObdCoolantManager {
         }
     }
 
+    @Synchronized
     private fun updateConnectionError(id: Long, message: String) {
+        if (connectionId.get() != id) return
+        if (pendingDiagnosis != null || _diagnosis.value is ObdDiagnosticState.Result) resetDiagnosis()
         _telemetry.update { state ->
             if (connectionId.get() != id) state else state.copy(
                 coolantTempC = null,
                 batteryVoltage = null,
-                thermalState = ThermalState.DISCONNECTED,
                 status = ObdConnectionStatus.ERROR,
                 errorMessage = message
             )
@@ -664,7 +736,7 @@ object ObdCoolantManager {
         pollJob?.cancel()
         pollJob = scope.launch {
             try {
-                initElm327OverBle()
+                initElm327OverBle(id)
                 markConnected(device, id, "BLE GATT")
                 var cycle = 0
                 var consecutiveMisses = 0
@@ -672,7 +744,7 @@ object ObdCoolantManager {
                 var needsProtocolSearch = true
                 while (isActive && gattReady && connectionId.get() == id) {
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
-                    val coolantRaw = sendBleCommand("0105\r", cmdTimeout)
+                    val coolantRaw = sendBleCommand(id, "0105\r", cmdTimeout)
                     if (coolantRaw == null) {
                         consecutiveWriteFailures++
                         if (consecutiveWriteFailures >= 2) {
@@ -683,27 +755,27 @@ object ObdCoolantManager {
                         consecutiveWriteFailures = 0
                     }
                     val tempC = coolantRaw?.let(Elm327Parser::parseCoolantTempCelsius)
-                    var voltage = _telemetry.value.batteryVoltage
-                    if (cycle % 4 == 0 && coolantRaw != null) {
-                        val voltRaw = sendBleCommand("ATRV\r")
-                        voltage = voltRaw?.let(Elm327Parser::parseBatteryVoltage) ?: voltage
-                    }
+                    val voltageQueried = cycle % 4 == 0 && coolantRaw != null
+                    val voltage = if (voltageQueried) {
+                        sendBleCommand(id, "ATRV\r")?.let(Elm327Parser::parseBatteryVoltage)
+                    } else null
                     if (tempC != null) {
                         consecutiveMisses = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage)
+                        publishCoolant(id, tempC, voltage, voltageQueried)
                     } else {
                         consecutiveMisses++
                         if (consecutiveMisses == 2) {
-                            sendBleCommand("ATPC\r")
+                            sendBleCommand(id, "ATPC\r")
                             delay(150L)
-                            initElm327OverBle()
+                            initElm327OverBle(id)
                             needsProtocolSearch = true
                         } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) {
                             failBle(device, id, false, "수온 응답을 받지 못했습니다.")
                             return@launch
                         }
                     }
+                    runPendingDiagnosis(id) { sendBleCommand(id, it) }
                     cycle++
                     delay(POLL_INTERVAL_MILLIS)
                 }
@@ -730,40 +802,37 @@ object ObdCoolantManager {
         }
     }
 
-    private fun publishCoolant(id: Long, tempC: Int, voltage: Double?) {
+    private fun publishCoolant(id: Long, tempC: Int, voltage: Double?, voltageQueried: Boolean) {
         reconnectAttempt = 0
         nextReconnectAtMillis = 0L
         val now = SystemClock.elapsedRealtime()
         _telemetry.update { state ->
-            if (connectionId.get() != id) state else state.copy(
-                coolantTempC = tempC,
-                batteryVoltage = voltage,
-                thermalState = Elm327Parser.classifyThermalState(tempC),
-                status = ObdConnectionStatus.CONNECTED,
-                lastUpdatedMillis = now,
-                errorMessage = null
-            )
+            if (connectionId.get() != id) state else state.withLiveReadings(tempC, voltage, voltageQueried, now)
         }
     }
 
-    private suspend fun initElm327OverBle() {
-        sendBleCommand("ATZ\r", ATZ_COMMAND_TIMEOUT_MILLIS)
+    private suspend fun initElm327OverBle(id: Long) {
+        sendBleCommand(id, "ATZ\r", ATZ_COMMAND_TIMEOUT_MILLIS)
         delay(ATZ_SETTLE_DELAY_MILLIS)
         val initCommands = listOf("ATE0\r", "ATL0\r", "ATH0\r", "ATSP0\r")
         for (cmd in initCommands) {
-            sendBleCommand(cmd, AT_COMMAND_TIMEOUT_MILLIS)
+            sendBleCommand(id, cmd, AT_COMMAND_TIMEOUT_MILLIS)
             delay(150L)
         }
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun sendBleCommand(
+        id: Long,
         command: String,
         timeoutMillis: Long = AT_COMMAND_TIMEOUT_MILLIS
     ): String? {
-        val g = gatt ?: return null
-        val channel = uartChannel ?: return null
+        val (g, channel) = synchronized(this) {
+            if (connectionId.get() != id) return null
+            (gatt ?: return null) to (uartChannel ?: return null)
+        }
         val beforePrompt = synchronized(bleResponseBuffer) {
+            if (connectionId.get() != id) return null
             bleResponseBuffer.clear()
             lastBlePromptMillis
         }
@@ -868,14 +937,12 @@ object ObdCoolantManager {
                 while (isActive && connectedSocket.isConnected && connectionId.get() == id) {
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val tempC = Elm327Parser.parseCoolantTempCelsius(sendSpp("0105\r", cmdTimeout))
-                    var voltage = _telemetry.value.batteryVoltage
-                    if (cycle % 4 == 0) {
-                        voltage = Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r")) ?: voltage
-                    }
+                    val voltageQueried = cycle % 4 == 0
+                    val voltage = if (voltageQueried) Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r")) else null
                     if (tempC != null) {
                         consecutiveMisses = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage)
+                        publishCoolant(id, tempC, voltage, voltageQueried)
                     } else {
                         consecutiveMisses++
                         if (consecutiveMisses == 2) {
@@ -889,6 +956,7 @@ object ObdCoolantManager {
                             return@launch
                         }
                     }
+                    runPendingDiagnosis(id) { sendSpp(it) }
                     cycle++
                     delay(POLL_INTERVAL_MILLIS)
                 }
@@ -931,6 +999,7 @@ object ObdCoolantManager {
 
     @SuppressLint("MissingPermission")
     private fun closeTransportResources() {
+        resetDiagnosis()
         gattReady = false
         uartChannel = null
         runCatching {

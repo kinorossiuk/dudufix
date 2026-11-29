@@ -61,17 +61,8 @@ private enum class OtaStatusTone {
 
 @Composable
 internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
-    var expanded by remember { mutableStateOf(false) }
-    val tokens = LocalDsTokens.current
-    Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
-        OutlinedButton(
-            onClick = { expanded = !expanded },
-            modifier = Modifier.heightIn(min = tokens.controlMd),
-            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-        ) {
-            Text(if (expanded) "OTA 업데이트 닫기" else "OTA 업데이트", color = tokens.textPrimary)
-        }
-        if (expanded) OtaControls(prefs)
+    SettingsDisclosure("앱 업데이트") {
+        OtaControls(prefs)
     }
 }
 

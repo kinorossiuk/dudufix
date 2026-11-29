@@ -33,7 +33,6 @@ import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
 import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.domain.obd.ObdTelemetryState
-import com.dudufix.cockpit.domain.obd.ThermalState
 import com.dudufix.cockpit.domain.weather.WeatherRepository
 import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
@@ -60,7 +59,7 @@ import kotlin.math.roundToInt
 
 /**
  * Persistent foreground service hosting the Top-Right Telemetry HUD overlay
- * (Current Time, Weather Temp, DUDU OBD Coolant Temp) over split-screen YouTube Music + Naver Map.
+ * (time, outdoor and coolant temperatures, and OBD voltage) over split-screen YouTube Music + Naver Map.
  * Uses pure Android Views (never ComposeView) to stay crash-free in Service windows on Android 10.
  */
 class DudufixHudOverlayService : Service() {
@@ -83,6 +82,7 @@ class DudufixHudOverlayService : Service() {
     private var timeView: TextView? = null
     private var weatherView: TextView? = null
     private var coolantView: TextView? = null
+    private var voltageView: TextView? = null
 
     private var clockJob: Job? = null
     private var weatherJob: Job? = null
@@ -112,7 +112,7 @@ class DudufixHudOverlayService : Service() {
     private var lastFormattedTime: String? = null
     private var lastWeatherText: String? = null
     private var lastCoolantText: String? = null
-    private var lastCoolantDesc: String? = null
+    private var lastVoltageText: String? = null
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -203,8 +203,11 @@ class DudufixHudOverlayService : Service() {
 
     private suspend fun checkFreeformFocusAndDrift() {
         val cfg = cachedConfig
+        val launchResult = SplitScreenOrchestrator.launchResult.value
         if (!screenInteractive ||
             cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP ||
+            launchResult is SplitLaunchResult.Launching ||
+            launchResult is SplitLaunchResult.Error ||
             cockpitVisible.value ||
             temporarilyHidden.value ||
             !Settings.canDrawOverlays(this)
@@ -232,8 +235,7 @@ class DudufixHudOverlayService : Service() {
 
         val layout = computeActiveFreeformPipLayout(
             context = this,
-            leftWeight = cfg.splitRatio.leftWeight,
-            canMaskCaption = true
+            leftWeight = cfg.splitRatio.leftWeight
         )
         val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         if (areAllPackagesInSnapshot(snapshot, targetPackages) &&
@@ -402,9 +404,15 @@ class DudufixHudOverlayService : Service() {
             fontFeatureSettings = "tnum"
             setPadding(dp(10), 0, 0, 0)
         }
+        val tvVoltage = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            setPadding(dp(10), 0, 0, 0)
+        }
 
         if (wantFreeformBar) {
-            val barHeightPx = dp(46)
+            val barHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP)
             val tvSettings = TextView(this).apply {
                 text = getString(R.string.hud_action_settings)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -444,6 +452,7 @@ class DudufixHudOverlayService : Service() {
                 addView(tvTime)
                 addView(tvWeather)
                 addView(tvCoolant)
+                addView(tvVoltage)
             }
 
             val barRoot = LinearLayout(this).apply {
@@ -475,11 +484,16 @@ class DudufixHudOverlayService : Service() {
             timeView = tvTime
             weatherView = tvWeather
             coolantView = tvCoolant
+            voltageView = tvVoltage
             hudBackground = null
             attachedAsFreeformBar = true
             hudContainer = barRoot
 
-            runCatching { wm.addView(barRoot, params) }
+            runCatching { wm.addView(barRoot, params) }.onFailure {
+                removeHudPill()
+                android.util.Log.w("DudufixPip", "Could not attach the top bar", it)
+                return
+            }
             attachOrUpdateSeamGuard()
             updateHudTexts()
             return
@@ -510,6 +524,7 @@ class DudufixHudOverlayService : Service() {
         root.addView(tvTime)
         root.addView(tvWeather)
         root.addView(tvCoolant)
+        root.addView(tvVoltage)
 
         val layoutType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val maxOffsetX = computeMaxHudOffsetX(resources.displayMetrics.widthPixels, dp(160))
@@ -570,6 +585,7 @@ class DudufixHudOverlayService : Service() {
         timeView = tvTime
         weatherView = tvWeather
         coolantView = tvCoolant
+        voltageView = tvVoltage
         settingsBtnView = null
         relayoutBtnView = null
         telemetryGroup = null
@@ -588,13 +604,11 @@ class DudufixHudOverlayService : Service() {
 
         val wText = latestWeather.tempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
         val cText = latestObd.coolantDisplayText
-        val cDesc = "냉각수 온도 $cText ${latestObd.thermalState.labelKo}"
+        val voltageText = latestObd.voltageDisplayText
 
         val isFreeformBar = attachedAsFreeformBar == true
-        val isOverheat = latestObd.thermalState == ThermalState.OVERHEAT
         val borderCol = when {
             isFreeformBar -> Color.TRANSPARENT
-            isOverheat -> OverlayTokenColors.ACTION_DESTRUCTIVE
             latestIsNight -> OverlayTokenColors.HUD_BORDER_DARK
             else -> OverlayTokenColors.HUD_BORDER_LIGHT
         }
@@ -606,7 +620,7 @@ class DudufixHudOverlayService : Service() {
         }
         val primaryCol = if (latestIsNight) OverlayTokenColors.TEXT_PRIMARY_DARK else OverlayTokenColors.TEXT_PRIMARY_LIGHT
         val secondaryCol = if (latestIsNight) OverlayTokenColors.TEXT_SECONDARY_DARK else OverlayTokenColors.TEXT_SECONDARY_LIGHT
-        val coolantCol = OverlayTokenColors.coolantColor(latestObd.thermalState, latestIsNight)
+        val coolantCol = if (latestObd.coolantTempC == null) secondaryCol else primaryCol
 
         if (isFreeformBar) {
             if (bgCol != lastBgCol) {
@@ -647,16 +661,23 @@ class DudufixHudOverlayService : Service() {
         }
         if (secondaryCol != lastSecondaryCol) {
             weatherView?.setTextColor(secondaryCol)
+            voltageView?.setTextColor(secondaryCol)
             lastSecondaryCol = secondaryCol
         }
 
-        if (cText != lastCoolantText || cDesc != lastCoolantDesc) {
+        if (cText != lastCoolantText) {
             coolantView?.apply {
                 text = cText
-                contentDescription = cDesc
+                contentDescription = "냉각수 온도 $cText"
             }
             lastCoolantText = cText
-            lastCoolantDesc = cDesc
+        }
+        if (voltageText != lastVoltageText) {
+            voltageView?.apply {
+                text = voltageText
+                contentDescription = "OBD 입력 전압 $voltageText"
+            }
+            lastVoltageText = voltageText
         }
         if (coolantCol != lastCoolantCol) {
             coolantView?.setTextColor(coolantCol)
@@ -708,13 +729,12 @@ class DudufixHudOverlayService : Service() {
 
         val (leftBounds, rightBounds, screenW, statusBarH) = computeActiveFreeformPipLayout(
             context = this,
-            leftWeight = cfg.splitRatio.leftWeight,
-            canMaskCaption = true
+            leftWeight = cfg.splitRatio.leftWeight
         )
         val guardRect = computeSeamGuardRect(
             leftBounds = leftBounds,
             rightBounds = rightBounds,
-            topBarHeightPx = dp(46),
+            topBarHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP),
             statusBarHeightPx = statusBarH,
             focusedIsRight = focusedIsRight,
             guardWidthPx = dp(40),
@@ -822,6 +842,7 @@ class DudufixHudOverlayService : Service() {
         timeView = null
         weatherView = null
         coolantView = null
+        voltageView = null
         lastBgCol = null
         lastBorderCol = null
         lastPrimaryCol = null
@@ -830,7 +851,7 @@ class DudufixHudOverlayService : Service() {
         lastFormattedTime = null
         lastWeatherText = null
         lastCoolantText = null
-        lastCoolantDesc = null
+        lastVoltageText = null
     }
 
     private fun removeOverlay() {
@@ -879,7 +900,7 @@ class DudufixHudOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_cockpit_launcher)
             .setContentTitle("Dudufix Cockpit 실행 중")
-            .setContentText("우측 상단 시간, 날씨, OBD 수온 HUD를 표시하고 있습니다.")
+            .setContentText("우측 상단에 시간, 날씨, OBD 수온과 전압을 표시합니다.")
             .setContentIntent(pending)
             .setOngoing(true)
             .build()

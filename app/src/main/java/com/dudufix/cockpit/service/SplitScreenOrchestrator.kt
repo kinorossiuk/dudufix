@@ -2,10 +2,13 @@ package com.dudufix.cockpit.service
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import com.dudufix.cockpit.MainActivity
@@ -15,14 +18,12 @@ import com.dudufix.cockpit.data.PipLaunchMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 sealed class SplitLaunchResult {
     data object Idle : SplitLaunchResult()
@@ -53,15 +54,16 @@ internal class SplitLaunchGate(private val automaticCooldownMillis: Long) {
  */
 object SplitScreenOrchestrator {
     private const val FOREGROUND_POLL_MILLIS = 80L
-    private const val LEFT_FOREGROUND_TIMEOUT_MILLIS = 2000L
-    private const val SPLIT_ENTER_TIMEOUT_MILLIS = 1500L
+    private const val LEFT_FOREGROUND_TIMEOUT_MILLIS = 5000L
+    private const val SPLIT_ENTER_TIMEOUT_MILLIS = 3000L
     private const val SPLIT_EXIT_SETTLE_MILLIS = 480L
     private const val SPLIT_SETTLE_DELAY_MILLIS = 260L
-    private const val ADJACENT_LAUNCH_DELAY_MILLIS = 300L
     private const val BIND_POLL_MILLIS = 400L
     private const val INITIAL_BIND_POLL_ATTEMPTS = 6
     private const val REBIND_POLL_ATTEMPTS = 14
     private const val BOOT_SYSTEMUI_SETTLE_MILLIS = 1200L
+    private const val FREEFORM_PANE_TIMEOUT_MILLIS = 5000L
+    private const val TAG = "DudufixPip"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val launchGate = SplitLaunchGate(4000L)
@@ -84,24 +86,11 @@ object SplitScreenOrchestrator {
         }
     }
 
-    fun clearStatusIfResolved(context: Context) {
-        val current = _launchResult.value
-        val appCtx = context.applicationContext
-        when (current) {
-            is SplitLaunchResult.NeedsAccessibilityPermission -> {
-                if (DudufixSplitAccessibilityService.currentInstance() != null) {
-                    _launchResult.value = SplitLaunchResult.Idle
-                }
-            }
-            is SplitLaunchResult.Error -> {
-                val cfg = CockpitPreferences(appCtx).load()
-                val leftOk = resolveInstalledLeftPackage(appCtx, cfg.leftPackage) != null
-                val rightOk = resolveInstalledRightPackage(appCtx, cfg.rightPackage) != null
-                if (leftOk && rightOk && cfg.leftPackage != cfg.rightPackage) {
-                    _launchResult.value = SplitLaunchResult.Idle
-                }
-            }
-            else -> Unit
+    fun clearStatusIfAccessibilityConnected() {
+        if (_launchResult.value is SplitLaunchResult.NeedsAccessibilityPermission &&
+            DudufixSplitAccessibilityService.currentInstance() != null
+        ) {
+            _launchResult.value = SplitLaunchResult.Idle
         }
     }
 
@@ -119,7 +108,7 @@ object SplitScreenOrchestrator {
                 }
                 delay(220L)
                 val intent = Intent(appCtx, MainActivity::class.java).apply {
-                    if (openSettings) action = MainActivity.ACTION_OPEN_SETTINGS
+                    action = if (openSettings) MainActivity.ACTION_OPEN_SETTINGS else MainActivity.ACTION_SHOW_PIP_STATUS
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -226,166 +215,156 @@ object SplitScreenOrchestrator {
         _launchResult.value = SplitLaunchResult.Launching(leftPkg, rightPkg)
 
         if (cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
-            if (ensureFreeformEnabledIfPermitted(appCtx)) {
-                launchFreeformDualPip(appCtx, cfg, leftPkg, rightPkg, forceResize)
-                return
+            val error = when (prepareFreeformSupport(appCtx)) {
+                FreeformSupport.READY -> null
+                FreeformSupport.RESTART_REQUIRED ->
+                    "자유창 설정을 적용했습니다. 헤드유닛을 완전히 재부팅한 뒤 듀얼 PIP를 다시 실행하세요."
+                FreeformSupport.DISABLED ->
+                    "자유창이 꺼져 있습니다. 개발자 옵션 또는 FYT용 ADB 초기 설정에서 자유창을 켠 뒤 헤드유닛을 재부팅하세요."
             }
-            val accessibilityReady = DudufixSplitAccessibilityService.currentInstance() != null ||
-                isAccessibilityEnabledInSettings(appCtx) ||
-                AccessibilitySelfHealer.hasWriteSecureSettings(appCtx)
-            if (!accessibilityReady) {
-                _launchResult.value = SplitLaunchResult.Error(
-                    "DUDU 자유창 PIP를 사용하려면 ADB 1회 설정(enable_freeform_support=1)을 실행하거나 설정에서 'Android 시스템 분할'로 전환하세요."
-                )
+            if (error != null) {
+                _launchResult.value = SplitLaunchResult.Error(error)
                 return
             }
         }
 
-        launchSystemSplit(appCtx, cfg, leftPkg, rightPkg, waitForBootBinding, selfHealed)
+        val service = awaitAccessibilityService(appCtx, waitForBootBinding, selfHealed) ?: return
+        if (cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
+            launchFreeformDualPip(service, cfg, leftPkg, rightPkg, forceResize)
+        } else {
+            launchSystemSplit(service, cfg, leftPkg, rightPkg)
+        }
     }
 
     fun focusPackageInPlace(context: Context, packageName: String) {
-        val appCtx = context.applicationContext
-        val intent = appCtx.packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        } ?: return
-        val starter = DudufixSplitAccessibilityService.currentInstance()
-        runCatching {
-            if (starter != null) {
-                starter.startActivity(intent)
-            } else {
-                appCtx.startActivity(intent)
-            }
-        }
+        val service = DudufixSplitAccessibilityService.currentInstance() ?: return
+        val cfg = CockpitPreferences(context).load()
+        val leftPkg = resolveInstalledLeftPackage(context, cfg.leftPackage) ?: return
+        val rightPkg = resolveInstalledRightPackage(context, cfg.rightPackage) ?: return
+        val layout = computeActiveFreeformPipLayout(context, cfg.splitRatio.leftWeight)
+        val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
+        val bounds = expected[packageName] ?: return
+        if (!service.doVisibleWindowsMatchBounds(expected)) return
+        val intent = freeformLaunchIntent(context, packageName) ?: return
+        runCatching { service.startActivity(intent, buildFreeformActivityOptionsBundle(bounds.toAndroidRect())) }
     }
 
-    private fun startWithOptions(
-        starter: DudufixSplitAccessibilityService?,
-        appCtx: Context,
-        intent: Intent,
-        options: android.os.Bundle
-    ) {
-        if (starter != null) {
-            starter.startActivity(intent, options)
-        } else {
-            appCtx.startActivity(intent, options)
+    private fun freeformLaunchIntent(context: Context, packageName: String): Intent? =
+        context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
-    }
 
     private suspend fun launchFreeformDualPip(
-        appCtx: Context,
+        service: DudufixSplitAccessibilityService,
         cfg: CockpitConfig,
         leftPkg: String,
         rightPkg: String,
         forceResize: Boolean
     ) {
-        val leftIntent = appCtx.packageManager.getLaunchIntentForPackage(leftPkg)?.apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
-            )
-        }
-        val rightIntent = appCtx.packageManager.getLaunchIntentForPackage(rightPkg)?.apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
-            )
-        }
+        val leftIntent = freeformLaunchIntent(service, leftPkg)
+        val rightIntent = freeformLaunchIntent(service, rightPkg)
         if (leftIntent == null || rightIntent == null) {
             _launchResult.value = SplitLaunchResult.Error("런처 인텐트를 생성할 수 없습니다.")
             return
         }
+        if (Settings.canDrawOverlays(service)) {
+            runCatching { DudufixHudOverlayService.startOrUpdate(service) }
+        }
 
-        if (cockpitInMultiWindow) {
-            val service = DudufixSplitAccessibilityService.currentInstance()
-            if (service != null) {
-                service.triggerSplitScreen()
+        val layout = computeActiveFreeformPipLayout(service.applicationContext, cfg.splitRatio.leftWeight)
+        val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
+        DudufixHudOverlayService.setTopBarTemporarilyHidden(true)
+        try {
+            if (cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
+            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, forceResize)) {
+                showLaunchFailure(service, "좌측 앱이 지정된 자유창에 열리지 않았습니다. FYT 자유창 설정과 재부팅 여부를 확인하세요.")
+                return
+            }
+            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, forceResize) ||
+                !awaitWindowBounds(service, expected)
+            ) {
+                showLaunchFailure(service, "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다. FYT 자유창 설정을 확인하세요.")
+                return
+            }
+
+            _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+            val focusedPackage = service.captureFreeformWindowSnapshot(expected.keys)?.focusedPackage
+            DudufixHudOverlayService.notifySeamLayoutUpdated(focusedRight = focusedPackage != leftPkg)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Freeform launch failed", error)
+            showLaunchFailure(service, "자유창을 여는 중 오류가 발생했습니다. 듀얼 PIP를 다시 실행하세요.")
+        } finally {
+            DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
         }
+    }
 
-        val canMaskCaption = Settings.canDrawOverlays(appCtx)
-        if (canMaskCaption) {
-            runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
-        }
+    private suspend fun ensureFreeformPane(
+        service: DudufixSplitAccessibilityService,
+        packageName: String,
+        intent: Intent,
+        bounds: FreeformWindowRect,
+        forceResize: Boolean
+    ): Boolean {
+        val expected = mapOf(packageName to bounds)
+        if (service.doVisibleWindowsMatchBounds(expected)) return true
 
-        val layout = computeActiveFreeformPipLayout(
-            context = appCtx,
-            leftWeight = cfg.splitRatio.leftWeight,
-            canMaskCaption = canMaskCaption
-        )
-        val leftBounds = layout.leftBounds
-        val rightBounds = layout.rightBounds
+        val options = buildFreeformActivityOptionsBundle(bounds.toAndroidRect())
+        service.startActivity(intent, options)
+        if (awaitWindowBounds(service, expected)) return true
 
-        val starter = DudufixSplitAccessibilityService.currentInstance()
-        val leftOpts = buildFreeformActivityOptionsBundle(leftBounds.toAndroidRect())
-        val rightOpts = buildFreeformActivityOptionsBundle(rightBounds.toAndroidRect())
-        val targetPackages = setOf(leftPkg, rightPkg)
-        val expectedMap = mapOf(leftPkg to leftBounds, rightPkg to rightBounds)
+        val snapshot = service.captureFreeformWindowSnapshot(expected.keys)
+        val actual = snapshot?.visibleBoundsByPackage?.get(packageName) ?: return false
+        Log.w(TAG, "Unexpected window for ${packageName}: expected=${bounds}, actual=${actual}")
 
-        if (!forceResize || starter == null) {
-            startWithOptions(starter, appCtx, leftIntent, leftOpts)
-            delay(420L)
-            startWithOptions(starter, appCtx, rightIntent, rightOpts)
-        } else if (starter.doVisibleWindowsMatchBounds(expectedMap, tolerancePx = 8)) {
-            startWithOptions(starter, appCtx, leftIntent, leftOpts)
-            delay(260L)
-            startWithOptions(starter, appCtx, rightIntent, rightOpts)
+        if (forceResize && service.closeFreeformWindowsForPackages(expected.keys) > 0) {
+            delay(SPLIT_EXIT_SETTLE_MILLIS)
+            service.startActivity(intent, options)
         } else {
-            DudufixHudOverlayService.setTopBarTemporarilyHidden(true)
-            try {
-                delay(90L)
-                val closedCount = starter.closeFreeformWindowsForPackages(targetPackages)
-                if (closedCount > 0) {
-                    delay(450L)
-                }
-
-                startWithOptions(starter, appCtx, leftIntent, leftOpts)
-                delay(420L)
-                startWithOptions(starter, appCtx, rightIntent, rightOpts)
-
-                if (closedCount == 0) {
-                    delay(450L)
-                    if (!starter.doVisibleWindowsMatchBounds(expectedMap, tolerancePx = 8)) {
-                        val retryClosed = starter.closeFreeformWindowsForPackages(targetPackages)
-                        if (retryClosed > 0) {
-                            delay(450L)
-                            startWithOptions(starter, appCtx, leftIntent, leftOpts)
-                            delay(420L)
-                            startWithOptions(starter, appCtx, rightIntent, rightOpts)
-                        }
-                    }
-                }
-            } finally {
-                withContext(NonCancellable) {
-                    delay(120L)
-                    DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
-                }
+            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q || !canLaunchSeparateTask(service, intent)) {
+                return false
             }
+            // Android 10 may bring the existing fullscreen task forward despite the requested bounds.
+            service.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), options)
         }
-        if (starter != null) {
-            delay(550L)
-            if (!starter.areVisiblePackagesPresent(targetPackages)) {
-                focusPackageInPlace(appCtx, leftPkg)
-                delay(260L)
-                focusPackageInPlace(appCtx, rightPkg)
-            }
+        return awaitWindowBounds(service, expected)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun canLaunchSeparateTask(context: Context, intent: Intent): Boolean {
+        val info = context.packageManager.resolveActivity(intent, 0)?.activityInfo ?: return false
+        return (info.launchMode == ActivityInfo.LAUNCH_MULTIPLE || info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP) &&
+            info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_NEVER &&
+            info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING
+    }
+
+    private suspend fun awaitWindowBounds(
+        service: DudufixSplitAccessibilityService,
+        expected: Map<String, FreeformWindowRect>
+    ): Boolean = awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS) {
+        service.doVisibleWindowsMatchBounds(expected)
+    }
+
+    private fun showLaunchFailure(service: DudufixSplitAccessibilityService, message: String) {
+        _launchResult.value = SplitLaunchResult.Error(message)
+        val cockpitIntent = Intent(service, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_SHOW_PIP_STATUS
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        DudufixHudOverlayService.notifySeamLayoutUpdated(focusedRight = true)
-        DudufixHudOverlayService.setCockpitVisible(false)
-        _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+        runCatching { service.startActivity(cockpitIntent) }
+            .onFailure { Log.w(TAG, "Could not return to Cockpit after launch failure", it) }
     }
 
     private suspend fun launchSystemSplit(
-        appCtx: Context,
+        service: DudufixSplitAccessibilityService,
         cfg: CockpitConfig,
         leftPkg: String,
-        rightPkg: String,
-        waitForBootBinding: Boolean,
-        selfHealed: Boolean
+        rightPkg: String
     ) {
+        val appCtx = service.applicationContext
         val isLandscape = appCtx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         @Suppress("DEPRECATION")
         val rotation = (appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
@@ -407,6 +386,58 @@ object SplitScreenOrchestrator {
             _launchResult.value = SplitLaunchResult.Error("런처 인텐트를 생성할 수 없습니다.")
             return
         }
+        if (cfg.hudEnabled && Settings.canDrawOverlays(appCtx)) {
+            runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
+        }
+        if (cockpitInMultiWindow) {
+            service.triggerSplitScreen()
+            delay(SPLIT_EXIT_SETTLE_MILLIS)
+        }
+        val (screenWidth, screenHeight) = measureFreeformScreenSize(appCtx)
+        val splitExtent = if (isLandscape) screenWidth else screenHeight
+        val packages = setOf(leftPkg, rightPkg)
+        service.startActivity(firstIntent)
+        if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
+                service.resolveFocusedApplicationPackage() == firstPkg
+            }
+        ) {
+            showLaunchFailure(service, "첫 앱을 열지 못했습니다. 듀얼 분할을 다시 실행하세요.")
+            return
+        }
+        delay(SPLIT_SETTLE_DELAY_MILLIS)
+
+        if (!service.triggerSplitScreen()) {
+            showLaunchFailure(service,
+                "시스템 분할 화면 호출이 거부되었습니다. 기기의 멀티윈도우 설정을 확인하세요."
+            )
+            return
+        }
+
+        if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
+                val bounds = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage?.get(firstPkg)
+                bounds != null && isSystemSplitPane(bounds, isLandscape, splitExtent)
+            }
+        ) {
+            showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
+            return
+        }
+        service.startActivity(secondIntent)
+        if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
+                val windows = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage.orEmpty()
+                areSystemSplitPanes(windows[leftPkg], windows[rightPkg], isLandscape, splitExtent)
+            }
+        ) {
+            showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
+            return
+        }
+        _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+    }
+
+    private suspend fun awaitAccessibilityService(
+        appCtx: Context,
+        waitForBootBinding: Boolean,
+        selfHealed: Boolean
+    ): DudufixSplitAccessibilityService? {
         var service = DudufixSplitAccessibilityService.currentInstance()
         val shouldWaitForBind = waitForBootBinding || selfHealed || isAccessibilityEnabledInSettings(appCtx)
         if (service == null && shouldWaitForBind) {
@@ -443,69 +474,23 @@ object SplitScreenOrchestrator {
             _launchResult.value = missingPermission
             if (waitForBootBinding && Settings.canDrawOverlays(appCtx)) {
                 val cockpitIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_SHOW_PIP_STATUS
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 runCatching { appCtx.startActivity(cockpitIntent) }
             }
-            return
+            return null
         }
-
-        if (cfg.hudEnabled && Settings.canDrawOverlays(appCtx)) {
-            runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
-        }
-        if (cockpitInMultiWindow) {
-            service.triggerSplitScreen()
-            delay(SPLIT_EXIT_SETTLE_MILLIS)
-        }
-        service.startActivity(firstIntent)
-        awaitFocusMatch(expectedPackage = firstPkg, timeoutMillis = LEFT_FOREGROUND_TIMEOUT_MILLIS)
-        delay(SPLIT_SETTLE_DELAY_MILLIS)
-
-        if (!service.triggerSplitScreen()) {
-            _launchResult.value = SplitLaunchResult.Error(
-                "시스템 분할 화면 호출이 거부되었습니다. 기기의 멀티윈도우 설정을 확인하세요."
-            )
-            return
-        }
-
-        awaitFocusChangeAwayFrom(packageName = firstPkg, timeoutMillis = SPLIT_ENTER_TIMEOUT_MILLIS)
-        delay(ADJACENT_LAUNCH_DELAY_MILLIS)
-        service.startActivity(secondIntent)
-        _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+        return service
     }
 
-    private suspend fun awaitFocusMatch(expectedPackage: String, timeoutMillis: Long) {
+    private suspend fun awaitWindowLayout(timeoutMillis: Long, matches: () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (DudufixSplitAccessibilityService.lastFocusedPackage.value == expectedPackage) {
-                return
-            }
+            if (matches()) return true
             delay(FOREGROUND_POLL_MILLIS)
         }
-    }
-
-    private suspend fun awaitFocusChangeAwayFrom(packageName: String, timeoutMillis: Long) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val focused = DudufixSplitAccessibilityService.lastFocusedPackage.value
-            if (!focused.isNullOrBlank() && focused != packageName) {
-                return
-            }
-            delay(FOREGROUND_POLL_MILLIS)
-        }
-    }
-
-    fun canAutoLaunchOnAppOpen(context: Context, config: CockpitConfig): Boolean {
-        val appCtx = context.applicationContext
-        val left = resolveInstalledLeftPackage(appCtx, config.leftPackage) ?: return false
-        val right = resolveInstalledRightPackage(appCtx, config.rightPackage) ?: return false
-        if (left == right) return false
-        if (config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP && ensureFreeformEnabledIfPermitted(appCtx)) {
-            return true
-        }
-        return DudufixSplitAccessibilityService.currentInstance() != null ||
-            isAccessibilityEnabledInSettings(appCtx) ||
-            AccessibilitySelfHealer.hasWriteSecureSettings(appCtx)
+        return matches()
     }
 
     fun launchSingleApp(context: Context, packageName: String): Boolean {
@@ -528,16 +513,6 @@ object SplitScreenOrchestrator {
     }
 }
 
-internal fun shouldTriggerAutoLaunchOnOpen(
-    intentAction: String?,
-    hasSavedInstanceState: Boolean,
-    openSettingsAction: String = MainActivity.ACTION_OPEN_SETTINGS
-): Boolean {
-    if (hasSavedInstanceState) return false
-    if (intentAction == openSettingsAction) return false
-    return intentAction == null || intentAction == Intent.ACTION_MAIN
-}
-
 internal fun isPrimaryDockOnRight(rotation: Int, isLandscape: Boolean): Boolean {
     if (!isLandscape) return false
     return rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_270
@@ -551,4 +526,25 @@ internal fun resolveSplitLaunchOrder(
     rightPkg to leftPkg
 } else {
     leftPkg to rightPkg
+}
+
+internal fun isSystemSplitPane(bounds: FreeformWindowRect, isLandscape: Boolean, splitExtent: Int): Boolean {
+    val extent = if (isLandscape) bounds.right - bounds.left else bounds.bottom - bounds.top
+    return extent in (splitExtent / 7)..(splitExtent * 6 / 7)
+}
+
+internal fun areSystemSplitPanes(
+    first: FreeformWindowRect?,
+    second: FreeformWindowRect?,
+    isLandscape: Boolean,
+    splitExtent: Int
+): Boolean {
+    if (first == null || second == null ||
+        !isSystemSplitPane(first, isLandscape, splitExtent) ||
+        !isSystemSplitPane(second, isLandscape, splitExtent)
+    ) return false
+
+    val gap = if (isLandscape) second.left - first.right else second.top - first.bottom
+    val totalExtent = if (isLandscape) second.right - first.left else second.bottom - first.top
+    return gap in -(splitExtent / 50)..(splitExtent / 10) && totalExtent >= splitExtent * 3 / 4
 }

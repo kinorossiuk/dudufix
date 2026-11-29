@@ -23,7 +23,6 @@ import com.dudufix.cockpit.service.DudufixHudOverlayService
 import com.dudufix.cockpit.service.HeadlightNightMonitor
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
-import com.dudufix.cockpit.service.shouldTriggerAutoLaunchOnOpen
 import com.dudufix.cockpit.ui.CockpitScreen
 import com.dudufix.cockpit.ui.theme.DudufixTheme
 
@@ -31,6 +30,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: CockpitPreferences
     private var configState by mutableStateOf(CockpitConfig())
     private var showSettings by mutableStateOf(false)
+    private var openTestSettings by mutableStateOf(false)
+    private var hasWindowFocus by mutableStateOf(false)
     private var resumeVersion by mutableIntStateOf(0)
     private var pendingAutoLaunchOnOpen = false
 
@@ -47,11 +48,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showSettings = savedInstanceState?.getBoolean(STATE_SHOW_SETTINGS)
-            ?: (intent.action == ACTION_OPEN_SETTINGS)
-        pendingAutoLaunchOnOpen = shouldTriggerAutoLaunchOnOpen(intent.action, savedInstanceState != null)
         prefs = CockpitPreferences(this)
         configState = prefs.load()
+        if (savedInstanceState == null) {
+            applyEntryIntent(intent)
+        } else {
+            showSettings = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS)
+            openTestSettings = savedInstanceState.getBoolean(STATE_OPEN_TEST_SETTINGS)
+        }
         ObdCoolantManager.updateConfig(configState)
         SplitScreenOrchestrator.setCockpitInMultiWindow(isInMultiWindowMode)
         ObdCoolantManager.init(this)
@@ -67,7 +71,20 @@ class MainActivity : ComponentActivity() {
                     config = configState,
                     resumeVersion = resumeVersion,
                     showSettings = showSettings,
-                    onSettingsChanged = { showSettings = it },
+                    openTestSettings = openTestSettings,
+                    hasWindowFocus = hasWindowFocus,
+                    onOpenSettings = { testMode ->
+                        openTestSettings = testMode
+                        showSettings = true
+                    },
+                    onCloseSettings = { layoutChanged ->
+                        if (layoutChanged || prefs.load().autoLaunchOnAppOpen) {
+                            launchPip()
+                        } else {
+                            finish()
+                        }
+                    },
+                    onLaunchPip = ::launchPip,
                     onConfigChanged = { updated ->
                         configState = updated
                         ObdCoolantManager.updateConfig(updated)
@@ -77,29 +94,42 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        if (intent.action == ACTION_OPEN_SETTINGS && isInMultiWindowMode) {
-            SplitScreenOrchestrator.exitSplitAndShowCockpit(this, openSettings = true)
-        }
+        expandSettingsOrPipStatusIfNeeded()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == ACTION_OPEN_SETTINGS) {
-            DudufixHudOverlayService.setCockpitVisible(true)
-            pendingAutoLaunchOnOpen = false
-            showSettings = true
-            if (isInMultiWindowMode) {
-                SplitScreenOrchestrator.exitSplitAndShowCockpit(this, openSettings = true)
-            }
-        } else if (shouldTriggerAutoLaunchOnOpen(intent.action, hasSavedInstanceState = false)) {
-            showSettings = false
-            pendingAutoLaunchOnOpen = true
+        configState = prefs.load()
+        applyEntryIntent(intent)
+        expandSettingsOrPipStatusIfNeeded()
+    }
+
+    private fun applyEntryIntent(intent: Intent) {
+        val entry = resolveCockpitEntry(
+            action = intent.action,
+            openedSettingsAlias = intent.component?.className == "$packageName.SettingsActivity",
+            autoLaunchPip = configState.autoLaunchOnAppOpen
+        )
+        pendingAutoLaunchOnOpen = entry == CockpitEntry.PIP
+        showSettings = entry == CockpitEntry.SETTINGS
+        openTestSettings = false
+    }
+
+    private fun expandSettingsOrPipStatusIfNeeded() {
+        if (isInMultiWindowMode && !pendingAutoLaunchOnOpen) {
+            SplitScreenOrchestrator.exitSplitAndShowCockpit(this, openSettings = showSettings)
         }
+    }
+
+    private fun launchPip() {
+        showSettings = false
+        SplitScreenOrchestrator.launchDualSplit(this, forceResize = true)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettings)
+        outState.putBoolean(STATE_OPEN_TEST_SETTINGS, openTestSettings)
         super.onSaveInstanceState(outState)
     }
 
@@ -112,7 +142,7 @@ class MainActivity : ComponentActivity() {
         ObdCoolantManager.reconnectIfNeeded(this, configState)
         SplitScreenOrchestrator.setCockpitInMultiWindow(isInMultiWindowMode)
         AccessibilitySelfHealer.ensureAccessibilityEnabled(this)
-        SplitScreenOrchestrator.clearStatusIfResolved(this)
+        SplitScreenOrchestrator.clearStatusIfAccessibilityConnected()
         HeadlightNightMonitor.refreshFromPrefs(this)
         VoiceWakeService.startIfEnabled(this)
         if (Settings.canDrawOverlays(this) &&
@@ -120,17 +150,15 @@ class MainActivity : ComponentActivity() {
         ) {
             DudufixHudOverlayService.startOrUpdate(this)
         }
-        val shouldAutoLaunch = pendingAutoLaunchOnOpen
-        pendingAutoLaunchOnOpen = false
-        if (shouldAutoLaunch && !showSettings && configState.autoLaunchOnAppOpen &&
-            SplitScreenOrchestrator.canAutoLaunchOnAppOpen(this, configState)
-        ) {
-            SplitScreenOrchestrator.launchDualSplit(this, waitForBootBinding = false, automatic = true)
+        if (pendingAutoLaunchOnOpen) {
+            pendingAutoLaunchOnOpen = false
+            launchPip()
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        hasWindowFocus = hasFocus
         if (hasFocus) {
             DudufixHudOverlayService.setCockpitVisible(true)
         }
@@ -168,6 +196,18 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_OPEN_SETTINGS = "com.dudufix.cockpit.OPEN_SETTINGS"
+        internal const val ACTION_SHOW_PIP_STATUS = "com.dudufix.cockpit.SHOW_PIP_STATUS"
         private const val STATE_SHOW_SETTINGS = "showSettings"
+        private const val STATE_OPEN_TEST_SETTINGS = "openTestSettings"
     }
 }
+
+internal enum class CockpitEntry { PIP, SETTINGS, PIP_STATUS }
+
+internal fun resolveCockpitEntry(action: String?, openedSettingsAlias: Boolean, autoLaunchPip: Boolean): CockpitEntry =
+    when {
+        openedSettingsAlias || action == MainActivity.ACTION_OPEN_SETTINGS -> CockpitEntry.SETTINGS
+        action == MainActivity.ACTION_SHOW_PIP_STATUS -> CockpitEntry.PIP_STATUS
+        autoLaunchPip && (action == null || action == Intent.ACTION_MAIN) -> CockpitEntry.PIP
+        else -> CockpitEntry.SETTINGS
+    }

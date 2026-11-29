@@ -159,7 +159,8 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             val collected = ArrayList<Triple<Int, Float, Float>>()
             val rect = Rect()
             for (window in interactiveWindows) {
-                val root = window?.root ?: continue
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
                 try {
                     val pkg = root.packageName?.toString()
                     if (pkg == null || pkg !in targetPackages) continue
@@ -240,18 +241,16 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             val boundsByPkg = HashMap<String, FreeformWindowRect>(targetPackages.size)
             val rect = Rect()
             for (window in interactiveWindows) {
-                val root = window?.root ?: continue
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
                 try {
                     val pkg = root.packageName?.toString() ?: continue
-                    if (focusedPkg == null &&
-                        window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        window.isFocused
-                    ) {
+                    if (focusedPkg == null && window.isFocused) {
                         focusedPkg = pkg
                     }
                     if (pkg in targetPackages && pkg !in boundsByPkg) {
-                        @Suppress("DEPRECATION")
-                        root.getBoundsInScreen(rect)
+                        window.getBoundsInScreen(rect)
+                        if (rect.isEmpty) continue
                         boundsByPkg[pkg] = FreeformWindowRect(
                             left = rect.left,
                             top = rect.top,
@@ -281,15 +280,6 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     ): Boolean {
         val snapshot = captureFreeformWindowSnapshot(expectedByPackage.keys) ?: return false
         return doesSnapshotMatchExpectedBounds(snapshot, expectedByPackage, tolerancePx)
-    }
-
-    /**
-     * Checks whether every package in [targetPackages] currently has a visible window.
-     */
-    internal fun areVisiblePackagesPresent(targetPackages: Set<String>): Boolean {
-        if (targetPackages.isEmpty()) return true
-        val snapshot = captureFreeformWindowSnapshot(targetPackages) ?: return false
-        return areAllPackagesInSnapshot(snapshot, targetPackages)
     }
 
     companion object {

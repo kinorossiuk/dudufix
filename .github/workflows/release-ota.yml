@@ -27,9 +27,12 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            mkdir -p "$HOME/.android"
-            python3 - <<'PY'
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required for OTA-compatible signing."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          python3 - <<'PY'
           import base64, os, sys
           raw = os.environ["ANDROID_KEYSTORE_BASE64"]
           cleaned = "".join(ch for ch in raw if not ch.isspace() and ch not in ('"', "'"))
@@ -44,13 +47,22 @@ jobs:
           os.chmod(out, 0o600)
           print(f"Restored debug.keystore ({len(data)} bytes)")
           PY
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android >/dev/null
-          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android >/dev/null
 
-      - name: Build release APK
+      - name: Test and build release APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease
+
+      - name: Verify APK signer matches the published OTA release
+        shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease
+          # Public certificate fingerprint from the original v1.0.6-fyt7862s GitHub APK.
+          EXPECTED_SIGNER=3d8eaa60f35326fbc9b698747941e8c893fe91363f578b416e8a4bc3eb05122d
+          REPORT=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 28 --print-certs app/build/outputs/apk/release/app-release.apk)
+          SIGNER=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' <<< "$REPORT")
+          if [ "$SIGNER" != "$EXPECTED_SIGNER" ]; then
+            echo "::error::The APK signing certificate does not match the published 1.0.6 OTA release."
+            exit 1
+          fi
 
       - name: Prepare dist artifacts and version manifest
         id: meta
@@ -58,6 +70,11 @@ jobs:
         run: |
           VERSION_CODE=$(grep -E "versionCode\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
           VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          TAG_NAME="v${VERSION_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TAG_NAME" ]; then
+            echo "::error::The release tag must match the APK version ($TAG_NAME)."
+            exit 1
+          fi
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/dudufix-fyt7862s.apk
           APK_SIZE=$(stat -c%s dist/dudufix-fyt7862s.apk)
@@ -68,6 +85,7 @@ jobs:
               "versionCode": int("${VERSION_CODE}"),
               "versionName": "${VERSION_NAME}",
               "apkFile": "dudufix-fyt7862s.apk",
+              "apkUrl": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/dudufix-fyt7862s.apk",
               "apkSizeBytes": int("${APK_SIZE}"),
               "sha256": "${APK_SHA256}",
               "notes": f"Dudufix Cockpit ${VERSION_NAME} (GitHub Actions Release)"
@@ -76,10 +94,6 @@ jobs:
               json.dump(data, f, ensure_ascii=False, indent=2)
               f.write("\n")
           PY
-          TAG_NAME="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$TAG_NAME" ]; then
-            TAG_NAME="v${VERSION_NAME}"
-          fi
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -93,6 +107,6 @@ jobs:
             gh release upload "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --clobber
             gh release edit "$TAG" --draft=false --latest --title "$TITLE"
           else
-            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --latest --title "$TITLE" --notes "FYT 7862S Freeform PIP & OBD Coolant OTA (${{ steps.meta.outputs.version_name }})"
+            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag --latest --title "$TITLE" --notes-from-tag
           fi
           gh release view "$TAG" --json url,isDraft,tagName

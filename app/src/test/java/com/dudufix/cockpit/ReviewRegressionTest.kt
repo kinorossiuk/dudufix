@@ -9,17 +9,18 @@ import com.dudufix.cockpit.domain.obd.CONNECT_TIMEOUT_MILLIS
 import com.dudufix.cockpit.domain.obd.COOLANT_FRESHNESS_MILLIS
 import com.dudufix.cockpit.domain.obd.ObdConnectionStatus
 import com.dudufix.cockpit.domain.obd.ObdTelemetryState
-import com.dudufix.cockpit.domain.obd.ThermalState
 import com.dudufix.cockpit.domain.obd.computeReconnectBackoffMillis
 import com.dudufix.cockpit.domain.obd.expireCoolant
 import com.dudufix.cockpit.domain.obd.shouldSkipReconnect
 import com.dudufix.cockpit.domain.obd.shouldTriggerWatchdogReconnect
+import com.dudufix.cockpit.domain.obd.withLiveReadings
 import com.dudufix.cockpit.domain.obd.withTestCoolant
 import com.dudufix.cockpit.domain.ota.OtaUpdater
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
 import com.dudufix.cockpit.service.SplitLaunchGate
 import com.dudufix.cockpit.service.areAllPackagesInSnapshot
+import com.dudufix.cockpit.service.areSystemSplitPanes
 import com.dudufix.cockpit.service.boundsRoughlyMatch
 import com.dudufix.cockpit.service.clampHudOffsetX
 import com.dudufix.cockpit.service.computeFreeformPipBounds
@@ -29,8 +30,6 @@ import com.dudufix.cockpit.service.doesSnapshotMatchExpectedBounds
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
-import com.dudufix.cockpit.service.shouldTriggerAutoLaunchOnOpen
-import com.dudufix.cockpit.ui.theme.OverlayTokenColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,8 +47,7 @@ class ReviewRegressionTest {
     fun staleReadingClearsWithoutDisconnectingAdapter() {
         val reading = connected.copy(
             coolantTempC = 108,
-            batteryVoltage = 12.5,
-            thermalState = ThermalState.OVERHEAT
+            batteryVoltage = 12.5
         )
         val expiresAt = reading.lastUpdatedMillis + COOLANT_FRESHNESS_MILLIS
         assertEquals(reading, reading.expireCoolant(expiresAt - 1))
@@ -57,7 +55,7 @@ class ReviewRegressionTest {
         val expired = reading.expireCoolant(expiresAt)
         assertEquals("--°C", expired.coolantDisplayText)
         assertNull(expired.batteryVoltage)
-        assertEquals(ThermalState.DISCONNECTED, expired.thermalState)
+        assertEquals("-- V", expired.voltageDisplayText)
         assertEquals(ObdConnectionStatus.CONNECTED, expired.status)
         assertEquals("BLE GATT", expired.transportLabel)
         assertEquals("수온 응답을 받지 못했습니다.", expired.errorMessage)
@@ -73,12 +71,12 @@ class ReviewRegressionTest {
 
     @Test
     fun testReadingLeavesLiveLinkAndReadingIntact() {
-        val live = connected.copy(coolantTempC = 88, thermalState = ThermalState.NORMAL)
+        val live = connected.copy(coolantTempC = 88, batteryVoltage = 14.2)
         val test = live.withTestCoolant(108)
 
         assertEquals("108°C 테스트", test.coolantDisplayText)
         assertTrue(test.isSimulated)
-        assertEquals(ThermalState.OVERHEAT, test.thermalState)
+        assertEquals("14.2 V", test.voltageDisplayText)
         assertEquals(live.status, test.status)
         assertEquals(live.transportLabel, test.transportLabel)
         assertEquals("88°C", live.withTestCoolant(null).coolantDisplayText)
@@ -104,16 +102,19 @@ class ReviewRegressionTest {
     }
 
     @Test
-    fun overlayCoolantUsesLightAndDarkTokenColorsByMode() {
-        assertEquals(OverlayTokenColors.COOLANT_COLD_LIGHT, OverlayTokenColors.coolantColor(ThermalState.COLD, isNight = false))
-        assertEquals(OverlayTokenColors.COOLANT_NORMAL_LIGHT, OverlayTokenColors.coolantColor(ThermalState.NORMAL, isNight = false))
-        assertEquals(OverlayTokenColors.COOLANT_HOT_LIGHT, OverlayTokenColors.coolantColor(ThermalState.OVERHEAT, isNight = false))
-        assertEquals(OverlayTokenColors.TEXT_SECONDARY_LIGHT, OverlayTokenColors.coolantColor(ThermalState.DISCONNECTED, isNight = false))
+    fun coolantShowsMeasuredTemperatureAndMissingVoltageClearsThePreviousValue() {
+        val sampled = connected.withLiveReadings(tempC = 105, voltage = 13.96, voltageQueried = true, now = 200L)
+        assertEquals("105°C", sampled.coolantDisplayText)
+        assertEquals("14.0 V", sampled.voltageDisplayText)
 
-        assertEquals(OverlayTokenColors.COOLANT_COLD_DARK, OverlayTokenColors.coolantColor(ThermalState.COLD, isNight = true))
-        assertEquals(OverlayTokenColors.COOLANT_NORMAL_DARK, OverlayTokenColors.coolantColor(ThermalState.NORMAL, isNight = true))
-        assertEquals(OverlayTokenColors.COOLANT_HOT_DARK, OverlayTokenColors.coolantColor(ThermalState.OVERHEAT, isNight = true))
-        assertEquals(OverlayTokenColors.TEXT_SECONDARY_DARK, OverlayTokenColors.coolantColor(ThermalState.DISCONNECTED, isNight = true))
+        val nextCoolant = sampled.withLiveReadings(tempC = 108, voltage = null, voltageQueried = false, now = 300L)
+        assertEquals("108°C", nextCoolant.coolantDisplayText)
+        assertEquals("14.0 V", nextCoolant.voltageDisplayText)
+
+        val missedVoltage = nextCoolant.withLiveReadings(tempC = 108, voltage = null, voltageQueried = true, now = 400L)
+        assertEquals("108°C", missedVoltage.coolantDisplayText)
+        assertEquals("-- V", missedVoltage.voltageDisplayText)
+        assertEquals(ObdConnectionStatus.CONNECTED, missedVoltage.status)
     }
 
     @Test
@@ -148,12 +149,21 @@ class ReviewRegressionTest {
     }
 
     @Test
-    fun autoLaunchOnAppOpenDecisionMatchesIntentAndSavedState() {
+    fun launcherOpensPipAndSettingsAndFailureRequestsDoNotRelaunch() {
         assertTrue(CockpitConfig().autoLaunchOnAppOpen)
-        assertTrue(shouldTriggerAutoLaunchOnOpen("android.intent.action.MAIN", false, "com.dudufix.cockpit.OPEN_SETTINGS"))
-        assertTrue(shouldTriggerAutoLaunchOnOpen(null, false, "com.dudufix.cockpit.OPEN_SETTINGS"))
-        assertFalse(shouldTriggerAutoLaunchOnOpen("com.dudufix.cockpit.OPEN_SETTINGS", false, "com.dudufix.cockpit.OPEN_SETTINGS"))
-        assertFalse(shouldTriggerAutoLaunchOnOpen("android.intent.action.MAIN", true, "com.dudufix.cockpit.OPEN_SETTINGS"))
+        val main = "android.intent.action.MAIN"
+        assertEquals(CockpitEntry.PIP, resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = true))
+        assertEquals(CockpitEntry.PIP, resolveCockpitEntry(null, openedSettingsAlias = false, autoLaunchPip = true))
+        assertEquals(CockpitEntry.SETTINGS, resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = false))
+        assertEquals(CockpitEntry.SETTINGS, resolveCockpitEntry(main, openedSettingsAlias = true, autoLaunchPip = true))
+        assertEquals(
+            CockpitEntry.SETTINGS,
+            resolveCockpitEntry(MainActivity.ACTION_OPEN_SETTINGS, openedSettingsAlias = false, autoLaunchPip = true)
+        )
+        assertEquals(
+            CockpitEntry.PIP_STATUS,
+            resolveCockpitEntry(MainActivity.ACTION_SHOW_PIP_STATUS, openedSettingsAlias = false, autoLaunchPip = true)
+        )
     }
 
     @Test
@@ -445,6 +455,37 @@ class ReviewRegressionTest {
         )
         assertFalse(areAllPackagesInSnapshot(missingSnapshot, setOf(leftPkg, rightPkg)))
         assertFalse(doesSnapshotMatchExpectedBounds(missingSnapshot, expected, tolerancePx = 8))
+    }
+
+    @Test
+    fun freeformLaunchRequiresBothAppsInTheirPanesBelowTheMenu() {
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 70, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val fullscreen = FreeformWindowRect(0, 24, 1280, 672)
+        val twoFullscreenApps = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = mapOf("music" to fullscreen, "map" to fullscreen)
+        )
+        assertFalse(doesSnapshotMatchExpectedBounds(twoFullscreenApps, expected))
+        val menuOverlap = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = expected + ("map" to expected.getValue("map").copy(top = 24))
+        )
+        assertFalse(doesSnapshotMatchExpectedBounds(menuOverlap, expected))
+        assertTrue(doesSnapshotMatchExpectedBounds(menuOverlap.copy(visibleBoundsByPackage = expected), expected))
+    }
+
+    @Test
+    fun systemSplitRequiresTwoPanesInConfiguredOrder() {
+        val left = FreeformWindowRect(0, 24, 636, 672)
+        val right = FreeformWindowRect(644, 24, 1280, 672)
+        val fullscreen = FreeformWindowRect(0, 24, 1280, 672)
+        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
+        assertFalse(areSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280))
+        assertFalse(areSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280))
+        assertFalse(areSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280))
     }
 
     @Test

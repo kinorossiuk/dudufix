@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.service
 
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -26,11 +27,21 @@ enum class HeadlightSource(val labelKo: String) {
     FORCED_LIGHT("수동 고정 · 주간")
 }
 
+enum class SystemNightSyncStatus(val labelKo: String) {
+    OFF("연동 꺼짐"),
+    WAITING_FOR_SIGNAL("FYT 밝기 감지 또는 미등 테스트가 필요합니다"),
+    APPLIED("감지 결과와 일치"),
+    REQUESTED("변경 요청됨 · 적용 확인 전"),
+    NOT_APPLIED("기기에서 Android 테마 변경이 적용되지 않음")
+}
+
 data class HeadlightState(
     val isNight: Boolean = true,
     val headlightsOn: Boolean = false,
     val source: HeadlightSource = HeadlightSource.OFF_DAYTIME,
-    val currentBrightness: Int = 200
+    val currentBrightness: Int = 200,
+    val isSystemNight: Boolean = false,
+    val systemNightSyncStatus: SystemNightSyncStatus = SystemNightSyncStatus.OFF
 )
 
 /**
@@ -38,6 +49,9 @@ data class HeadlightState(
  */
 object HeadlightEvaluator {
     const val BRIGHTNESS_HYSTERESIS = 10
+
+    internal fun isBrightnessNight(brightness: Int, threshold: Int, previouslyNight: Boolean): Boolean =
+        brightness <= threshold || (previouslyNight && brightness < threshold + BRIGHTNESS_HYSTERESIS)
 
     fun evaluate(
         themeMode: ThemeMode,
@@ -76,13 +90,10 @@ object HeadlightEvaluator {
             )
         }
 
-        val brightnessNight = fytBrightnessDetect && (
-            currentBrightness <= threshold ||
-                (previouslyBrightnessNight && currentBrightness < threshold + BRIGHTNESS_HYSTERESIS)
-            )
+        val brightnessNight = fytBrightnessDetect &&
+            isBrightnessNight(currentBrightness, threshold, previouslyBrightnessNight)
 
-        // When Dudufix actively writes ui_night_mode from FYT brightness drops, avoid reading ui_night_mode
-        // back as an independent trigger so turning ILL off cleanly restores daytime mode.
+        // Exclude the system mode Dudufix can change so turning ILL off restores daytime mode.
         if (syncSystemNightOnBrightness && fytBrightnessDetect) {
             return if (brightnessNight) {
                 HeadlightState(
@@ -125,6 +136,12 @@ object HeadlightEvaluator {
     }
 }
 
+internal fun desiredSystemNightMode(
+    syncEnabled: Boolean,
+    brightnessNight: Boolean?,
+    simulatedHeadlights: Boolean?
+): Boolean? = if (syncEnabled) simulatedHeadlights ?: brightnessNight else null
+
 /**
  * Monitors vehicle tail-light (ILL+) signals via Android UI_MODE_NIGHT and FYT MCU screen brightness drops,
  * updating Compose UI, the floating HUD, optional glare dimmer, and system night mode.
@@ -140,7 +157,10 @@ object HeadlightNightMonitor {
     private val initialized = AtomicBoolean(false)
     @Volatile
     private var simulatedOverride: Boolean? = null
-    private var lastSyncedNight: Boolean? = null
+    private var brightnessNight = false
+    private var lastSyncAttempt: Pair<Int, Int>? = null
+    private var previousSystemMode: Int? = null
+    private var managedSystemMode: Int? = null
 
     fun init(context: Context) {
         val appCtx = context.applicationContext
@@ -199,11 +219,13 @@ object HeadlightNightMonitor {
 
     fun refreshFromPrefs(context: Context) {
         val appCtx = context.applicationContext
+        lastSyncAttempt = null
         evaluateAndPublish(appCtx, appCtx.resources.configuration)
     }
 
     fun setSimulatedHeadlights(context: Context, on: Boolean?) {
         simulatedOverride = on
+        lastSyncAttempt = null
         val appCtx = context.applicationContext
         evaluateAndPublish(appCtx, appCtx.resources.configuration)
     }
@@ -211,9 +233,14 @@ object HeadlightNightMonitor {
     private fun evaluateAndPublish(context: Context, config: Configuration) {
         val cfg = CockpitPreferences(context).load()
         val cr = context.contentResolver
-        val brightness = runCatching {
-            Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 200)
-        }.getOrDefault(200)
+        val observedBrightness = runCatching {
+            Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1)
+        }.getOrDefault(-1).takeIf { it in 0..255 }
+        val useBrightness = cfg.fytBrightnessDetect && observedBrightness != null
+        val brightness = observedBrightness ?: 200
+        val previouslyBrightnessNight = brightnessNight
+        brightnessNight = useBrightness &&
+            HeadlightEvaluator.isBrightnessNight(brightness, cfg.illBrightnessThreshold, previouslyBrightnessNight)
         val secureNight = runCatching {
             Settings.Secure.getInt(cr, KEY_SECURE_UI_NIGHT_MODE, 0)
         }.getOrDefault(0)
@@ -223,30 +250,67 @@ object HeadlightNightMonitor {
             themeMode = cfg.themeMode,
             configNight = configNight,
             secureNightMode = secureNight,
-            fytBrightnessDetect = cfg.fytBrightnessDetect,
+            fytBrightnessDetect = useBrightness,
             syncSystemNightOnBrightness = cfg.syncSystemNightOnBrightness,
             currentBrightness = brightness,
             threshold = cfg.illBrightnessThreshold,
             simulatedHeadlightsOn = simulatedOverride,
-            previouslyBrightnessNight = (_state.value.source == HeadlightSource.FYT_ILL_BRIGHTNESS)
+            previouslyBrightnessNight = previouslyBrightnessNight
         )
-        _state.value = evaluated
 
-        val shouldSyncSystem = cfg.syncSystemNightOnBrightness || simulatedOverride != null
-        if (shouldSyncSystem && AccessibilitySelfHealer.hasWriteSecureSettings(context)) {
-            if (lastSyncedNight != evaluated.isNight) {
-                lastSyncedNight = evaluated.isNight
-                applySystemNightMode(context, evaluated.isNight)
-            }
+        val requestedNight = desiredSystemNightMode(
+            cfg.syncSystemNightOnBrightness,
+            brightnessNight.takeIf { useBrightness },
+            simulatedOverride
+        )
+        val syncStatus = if (requestedNight == null) {
+            restoreSystemNightMode(context)
+            if (cfg.syncSystemNightOnBrightness) SystemNightSyncStatus.WAITING_FOR_SIGNAL else SystemNightSyncStatus.OFF
         } else {
-            lastSyncedNight = null
+            syncSystemNightMode(context, requestedNight, configNight)
         }
+        _state.value = evaluated.copy(isSystemNight = configNight, systemNightSyncStatus = syncStatus)
     }
 
-    private fun applySystemNightMode(context: Context, isNight: Boolean) {
-        val modeInt = if (isNight) 2 else 1
+    private fun syncSystemNightMode(context: Context, requestedNight: Boolean, configNight: Boolean): SystemNightSyncStatus {
+        if (requestedNight == configNight) {
+            lastSyncAttempt = null
+            return SystemNightSyncStatus.APPLIED
+        }
+
+        val manager = context.getSystemService(UiModeManager::class.java)
+            ?: return SystemNightSyncStatus.NOT_APPLIED
+        val requestedMode = if (requestedNight) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+        return runCatching {
+            val currentMode = manager.nightMode
+            val attempt = currentMode to requestedMode
+            if (currentMode != requestedMode && lastSyncAttempt != attempt) {
+                lastSyncAttempt = attempt
+                manager.setNightMode(requestedMode)
+                if (manager.nightMode == requestedMode) {
+                    if (managedSystemMode != currentMode) previousSystemMode = currentMode
+                    managedSystemMode = requestedMode
+                }
+            }
+            if (manager.nightMode == requestedMode) {
+                SystemNightSyncStatus.REQUESTED
+            } else {
+                SystemNightSyncStatus.NOT_APPLIED
+            }
+        }.getOrDefault(SystemNightSyncStatus.NOT_APPLIED)
+    }
+
+    private fun restoreSystemNightMode(context: Context) {
+        val previousMode = previousSystemMode
+        val lastManagedMode = managedSystemMode
+        previousSystemMode = null
+        managedSystemMode = null
+        lastSyncAttempt = null
+        if (previousMode == null || lastManagedMode == null || previousMode == lastManagedMode) return
+
         runCatching {
-            Settings.Secure.putInt(context.contentResolver, KEY_SECURE_UI_NIGHT_MODE, modeInt)
+            val manager = context.getSystemService(UiModeManager::class.java) ?: return
+            if (manager.nightMode == lastManagedMode) manager.setNightMode(previousMode)
         }
     }
 }

@@ -127,6 +127,13 @@ class CockpitPreferences(context: Context) {
         prefs.edit().putInt(KEY_PIP_LAUNCH_MODE, mode.ordinal).apply()
     }
 
+    internal fun markFreeformSettingsChanged(bootCount: Int) {
+        prefs.edit().putInt(KEY_FREEFORM_SETTINGS_CHANGED_BOOT, bootCount).apply()
+    }
+
+    internal fun freeformSettingsChangedOnBoot(bootCount: Int): Boolean =
+        prefs.getInt(KEY_FREEFORM_SETTINGS_CHANGED_BOOT, -1) == bootCount
+
     fun setAutoLaunch(onBoot: Boolean, onWake: Boolean) {
         prefs.edit()
             .putBoolean(KEY_AUTO_BOOT, onBoot)
@@ -249,6 +256,7 @@ class CockpitPreferences(context: Context) {
         private const val KEY_RIGHT_PKG = "right_package"
         private const val KEY_SPLIT_RATIO = "split_ratio"
         private const val KEY_PIP_LAUNCH_MODE = "pip_launch_mode"
+        private const val KEY_FREEFORM_SETTINGS_CHANGED_BOOT = "freeform_settings_changed_boot"
         private const val KEY_AUTO_BOOT = "auto_boot"
         private const val KEY_AUTO_WAKE = "auto_wake"
         private const val KEY_AUTO_APP_OPEN = "auto_launch_app_open"

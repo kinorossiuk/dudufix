@@ -2,19 +2,12 @@ package com.dudufix.cockpit.domain.obd
 
 import java.util.Locale
 
-enum class ThermalState(val labelKo: String) {
-    DISCONNECTED("미연결"),
-    COLD("냉간"),
-    NORMAL("정상"),
-    OVERHEAT("과열")
-}
-
 /**
  * Pure ELM327 / OBD-II response parser for Mode 01 PID 05 (coolant temperature) and ATRV.
  */
 object Elm327Parser {
     private val COOLANT_SPACED_REGEX = Regex("41\\s*05\\s*([0-9A-Fa-f]{2})")
-    private val VOLTAGE_REGEX = Regex("(\\d{1,2}(?:\\.\\d{1,2})?)\\s*V", RegexOption.IGNORE_CASE)
+    private val VOLTAGE_REGEX = Regex("([0-9]{1,2}(?:\\.[0-9]{1,2})?)\\s*V", RegexOption.IGNORE_CASE)
 
     /**
      * Parses raw ELM327 response frames such as:
@@ -46,17 +39,10 @@ object Elm327Parser {
     }
 
     fun parseBatteryVoltage(raw: String): Double? {
-        if (raw.isBlank()) return null
-        val match = VOLTAGE_REGEX.find(raw) ?: return null
-        return match.groupValues[1].toDoubleOrNull()
-    }
-
-    fun classifyThermalState(tempC: Int?): ThermalState {
-        if (tempC == null) return ThermalState.DISCONNECTED
-        return when {
-            tempC < 60 -> ThermalState.COLD
-            tempC >= 105 -> ThermalState.OVERHEAT
-            else -> ThermalState.NORMAL
+        for (line in raw.lineSequence()) {
+            val match = VOLTAGE_REGEX.matchEntire(line.trim().trimEnd('>').trimEnd()) ?: continue
+            return match.groupValues[1].toDoubleOrNull()?.takeIf { it > 0.0 }
         }
+        return null
     }
 }

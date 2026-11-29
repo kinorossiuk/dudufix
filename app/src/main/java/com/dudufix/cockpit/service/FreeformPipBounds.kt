@@ -2,6 +2,7 @@ package com.dudufix.cockpit.service
 
 import android.app.ActivityOptions
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -9,15 +10,11 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.WindowManager
+import com.dudufix.cockpit.data.CockpitPreferences
 import kotlin.math.roundToInt
 
 private const val WINDOWING_MODE_FREEFORM = 5
-
-private val setLaunchWindowingModeMethod by lazy {
-    runCatching {
-        ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-    }.getOrNull()
-}
+internal const val FREEFORM_TOP_BAR_HEIGHT_DP = 46
 
 internal data class FreeformWindowRect(
     val left: Int,
@@ -37,8 +34,7 @@ internal data class FreeformLayoutGeometry(
 
 internal fun computeActiveFreeformPipLayout(
     context: Context,
-    leftWeight: Float,
-    canMaskCaption: Boolean
+    leftWeight: Float
 ): FreeformLayoutGeometry {
     val dm = context.resources.displayMetrics
     fun dpPx(dp: Int): Int =
@@ -52,7 +48,7 @@ internal fun computeActiveFreeformPipLayout(
         screenHeightPx = screenH,
         statusBarHeightPx = statusBarH,
         navBarHeightPx = navBarH,
-        topBarHeightPx = if (canMaskCaption) 0 else dpPx(44),
+        topBarHeightPx = dpPx(FREEFORM_TOP_BAR_HEIGHT_DP),
         edgePaddingPx = 0,
         centerGapPx = dpPx(2),
         leftWeight = leftWeight
@@ -126,32 +122,45 @@ internal fun computeFreeformPipBounds(
     return leftRect to rightRect
 }
 
-internal fun ensureFreeformEnabledIfPermitted(context: Context): Boolean {
-    val cr = context.contentResolver
-    val alreadyEnabled = runCatching {
-        Settings.Global.getInt(cr, "enable_freeform_support", 0) == 1
-    }.getOrDefault(false)
-    if (alreadyEnabled) return true
+internal enum class FreeformSupport {
+    READY,
+    RESTART_REQUIRED,
+    DISABLED
+}
 
-    if (AccessibilitySelfHealer.hasWriteSecureSettings(context)) {
-        runCatching {
-            Settings.Global.putInt(cr, "enable_freeform_support", 1)
-            Settings.Global.putInt(cr, "force_resizable_activities", 1)
+internal fun prepareFreeformSupport(context: Context): FreeformSupport {
+    if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)) {
+        return FreeformSupport.READY
+    }
+    val cr = context.contentResolver
+    val prefs = CockpitPreferences(context)
+    val bootCount = Settings.Global.getInt(cr, Settings.Global.BOOT_COUNT, -1)
+    val freeformEnabled = Settings.Global.getInt(cr, "enable_freeform_support", 0) == 1
+    val forceResizable = Settings.Global.getInt(cr, "force_resizable_activities", 0) == 1
+    if (AccessibilitySelfHealer.hasWriteSecureSettings(context) && (!freeformEnabled || !forceResizable)) {
+        val changed = listOfNotNull(
+            "enable_freeform_support".takeUnless { freeformEnabled },
+            "force_resizable_activities".takeUnless { forceResizable }
+        ).map { key ->
+            runCatching { Settings.Global.putInt(cr, key, 1) }.getOrDefault(false)
+        }.any { it }
+        if (changed) {
+            if (bootCount >= 0) prefs.markFreeformSettingsChanged(bootCount)
+            return FreeformSupport.RESTART_REQUIRED
         }
     }
-    return runCatching {
-        Settings.Global.getInt(cr, "enable_freeform_support", 0) == 1
-    }.getOrDefault(false)
+    if (!freeformEnabled) return FreeformSupport.DISABLED
+    if (bootCount >= 0 && prefs.freeformSettingsChangedOnBoot(bootCount)) {
+        return FreeformSupport.RESTART_REQUIRED
+    }
+    return FreeformSupport.READY
 }
 
 internal fun buildFreeformActivityOptionsBundle(bounds: Rect): Bundle {
-    val options = ActivityOptions.makeBasic().setLaunchBounds(bounds)
-    runCatching {
-        setLaunchWindowingModeMethod?.invoke(options, WINDOWING_MODE_FREEFORM)
+    return ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle().apply {
+        // ActivityOptions reads this key on Android 10, including releases that block its hidden setter.
+        putInt("android.activity.windowingMode", WINDOWING_MODE_FREEFORM)
     }
-    val bundle = options.toBundle()
-    bundle.putInt("android.activity.windowingMode", WINDOWING_MODE_FREEFORM)
-    return bundle
 }
 
 internal fun boundsRoughlyMatch(

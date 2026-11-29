@@ -19,7 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.dudufix.cockpit.domain.obd.ThermalState
 
 /**
  * 3-tier design tokens resolved from DTCG JSON token files.
@@ -270,21 +269,7 @@ object OverlayTokenColors {
     const val TEXT_PRIMARY_LIGHT: Int = 0xFF111827.toInt()
     const val TEXT_SECONDARY_DARK: Int = 0xFF9CA3AF.toInt()
     const val TEXT_SECONDARY_LIGHT: Int = 0xFF4B5563.toInt()
-    const val COOLANT_COLD_DARK: Int = 0xFF60A5FA.toInt()
-    const val COOLANT_NORMAL_DARK: Int = 0xFF4ADE80.toInt()
-    const val COOLANT_HOT_DARK: Int = 0xFFF87171.toInt()
-    const val COOLANT_COLD_LIGHT: Int = 0xFF1D4ED8.toInt()
-    const val COOLANT_NORMAL_LIGHT: Int = 0xFF15803D.toInt()
-    const val COOLANT_HOT_LIGHT: Int = 0xFFB91C1C.toInt()
     const val ACTION_PRIMARY: Int = 0xFF2563EB.toInt()
-    const val ACTION_DESTRUCTIVE: Int = 0xFFDC2626.toInt()
-
-    fun coolantColor(thermalState: ThermalState, isNight: Boolean): Int = when (thermalState) {
-        ThermalState.COLD -> if (isNight) COOLANT_COLD_DARK else COOLANT_COLD_LIGHT
-        ThermalState.NORMAL -> if (isNight) COOLANT_NORMAL_DARK else COOLANT_NORMAL_LIGHT
-        ThermalState.OVERHEAT -> if (isNight) COOLANT_HOT_DARK else COOLANT_HOT_LIGHT
-        ThermalState.DISCONNECTED -> if (isNight) TEXT_SECONDARY_DARK else TEXT_SECONDARY_LIGHT
-    }
 }
 
 @Composable

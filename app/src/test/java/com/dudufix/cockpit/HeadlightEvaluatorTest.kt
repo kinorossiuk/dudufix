@@ -3,12 +3,24 @@ package com.dudufix.cockpit
 import com.dudufix.cockpit.data.ThemeMode
 import com.dudufix.cockpit.service.HeadlightEvaluator
 import com.dudufix.cockpit.service.HeadlightSource
+import com.dudufix.cockpit.service.desiredSystemNightMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HeadlightEvaluatorTest {
+
+    @Test
+    fun systemThemeTracksHeadlightsOnlyWhenSyncIsEnabled() {
+        assertNull(desiredSystemNightMode(syncEnabled = false, brightnessNight = true, simulatedHeadlights = true))
+        assertNull(desiredSystemNightMode(syncEnabled = true, brightnessNight = null, simulatedHeadlights = null))
+        assertEquals(true, desiredSystemNightMode(syncEnabled = true, brightnessNight = true, simulatedHeadlights = null))
+        assertEquals(false, desiredSystemNightMode(syncEnabled = true, brightnessNight = false, simulatedHeadlights = null))
+        assertEquals(true, desiredSystemNightMode(syncEnabled = true, brightnessNight = null, simulatedHeadlights = true))
+        assertEquals(false, desiredSystemNightMode(syncEnabled = true, brightnessNight = true, simulatedHeadlights = false))
+    }
 
     @Test
     fun staysDaytimeWhenHeadlightsOffAndBrightnessHigh() {
