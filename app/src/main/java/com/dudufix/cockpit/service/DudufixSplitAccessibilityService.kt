@@ -271,15 +271,16 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Checks whether every package in [expectedByPackage] has a visible window matching its
-     * expected screen bounds within [tolerancePx].
+     * Full freeform layout check: bounds, top-menu clearance and the seam
+     * between the two panes. This is the only rule the launch, "PIP relayout"
+     * and automatic recovery paths may use.
      */
-    internal fun doVisibleWindowsMatchBounds(
+    internal fun doVisibleWindowsMatchFreeformLayout(
         expectedByPackage: Map<String, FreeformWindowRect>,
-        tolerancePx: Int = 24
+        tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
     ): Boolean {
         val snapshot = captureFreeformWindowSnapshot(expectedByPackage.keys) ?: return false
-        return doesSnapshotMatchExpectedBounds(snapshot, expectedByPackage, tolerancePx)
+        return doesSnapshotMatchFreeformLayout(snapshot, expectedByPackage, tolerancePx)
     }
 
     companion object {
@@ -316,6 +317,26 @@ private val SYSTEM_OVERLAY_EXEMPT_PACKAGES = setOf(
 internal fun isSystemOverlayExemptPackage(pkg: String): Boolean =
     pkg in SYSTEM_OVERLAY_EXEMPT_PACKAGES
 
+/**
+ * True when focus moved to something that is not the freeform pair, i.e. the
+ * driver actually left PIP (home screen or another app). The Cockpit itself is
+ * temporary UI over the pair: opening and closing Settings must not end the
+ * session, otherwise the restored pair would stop drifting-recovering. System
+ * dialogs and SystemUI are ignored so a notification shade or permission
+ * prompt does not end the PIP session either.
+ */
+internal fun isOutsideFreeformPipPair(
+    focusedPackage: String?,
+    leftPackage: String,
+    rightPackage: String,
+    ownPackage: String? = null
+): Boolean =
+    !focusedPackage.isNullOrBlank() &&
+        focusedPackage != leftPackage &&
+        focusedPackage != rightPackage &&
+        focusedPackage != ownPackage &&
+        !isSystemOverlayExemptPackage(focusedPackage)
+
 internal fun areAllPackagesInSnapshot(
     snapshot: FreeformWindowSnapshot,
     targetPackages: Set<String>
@@ -324,18 +345,88 @@ internal fun areAllPackagesInSnapshot(
 internal fun doesSnapshotMatchExpectedBounds(
     snapshot: FreeformWindowSnapshot,
     expectedByPackage: Map<String, FreeformWindowRect>,
-    tolerancePx: Int = 8
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
 ): Boolean {
     if (expectedByPackage.isEmpty()) return true
     return expectedByPackage.all { (pkg, expected) ->
         val actual = snapshot.visibleBoundsByPackage[pkg] ?: return@all false
-        boundsRoughlyMatch(
-            actualLeft = actual.left,
-            actualTop = actual.top,
-            actualRight = actual.right,
-            actualBottom = actual.bottom,
-            expected = expected,
-            tolerancePx = tolerancePx
-        )
+        !intrudesTopBar(actual, menuBottomPx = expected.top) &&
+            boundsRoughlyMatch(
+                actualLeft = actual.left,
+                actualTop = actual.top,
+                actualRight = actual.right,
+                actualBottom = actual.bottom,
+                expected = expected,
+                tolerancePx = tolerancePx
+            )
+    }
+}
+
+/**
+ * The judging rule for a finished freeform layout. In addition to the per-pane
+ * bounds it rejects panes that overlap each other at the middle seam, which
+ * per-pane tolerance alone cannot detect.
+ */
+internal fun doesSnapshotMatchFreeformLayout(
+    snapshot: FreeformWindowSnapshot,
+    expectedByPackage: Map<String, FreeformWindowRect>,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+): Boolean {
+    if (!doesSnapshotMatchExpectedBounds(snapshot, expectedByPackage, tolerancePx)) return false
+    if (expectedByPackage.size < 2) return true
+    val panes = expectedByPackage.entries
+        .mapNotNull { (pkg, expected) ->
+            snapshot.visibleBoundsByPackage[pkg]?.let { expected to it }
+        }
+        .sortedBy { (expected, _) -> expected.left }
+    for (index in 0 until panes.lastIndex) {
+        val (_, leftActual) = panes[index]
+        val (_, rightActual) = panes[index + 1]
+        if (leftActual.right - rightActual.left > FREEFORM_SEAM_OVERLAP_TOLERANCE_PX) return false
+    }
+    return true
+}
+
+/**
+ * True when the freeform pair is still on screen but no longer matches the
+ * layout, for example when one app returned to fullscreen and covered the
+ * other. Recovery is intentionally skipped when neither app is visible: the
+ * driver is then in another app and must not be pulled back into the PIP pair.
+ */
+internal fun needsFreeformRelayout(
+    snapshot: FreeformWindowSnapshot,
+    expectedByPackage: Map<String, FreeformWindowRect>,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+): Boolean {
+    if (snapshot.visibleBoundsByPackage.isEmpty()) return false
+    return !doesSnapshotMatchFreeformLayout(snapshot, expectedByPackage, tolerancePx)
+}
+
+/**
+ * Decides whether one pane pass can stop and report success. The pane is
+ * accepted when the whole layout is valid, when the other pane has not opened
+ * yet, or when the other pane is itself out of place and will be corrected by
+ * its own pass. Two individually valid panes that overlap at the seam are
+ * rejected, so the caller performs a real forced relayout instead of ending in
+ * a placement failure.
+ */
+internal fun canAcceptFreeformPanePlacement(
+    snapshot: FreeformWindowSnapshot,
+    packageName: String,
+    expectedByPackage: Map<String, FreeformWindowRect>,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+): Boolean {
+    val paneExpected = expectedByPackage[packageName] ?: return false
+    if (!doesSnapshotMatchExpectedBounds(snapshot, mapOf(packageName to paneExpected), tolerancePx)) {
+        return false
+    }
+    if (doesSnapshotMatchFreeformLayout(snapshot, expectedByPackage, tolerancePx)) return true
+
+    val visibleCounterparts = (expectedByPackage.keys - packageName)
+        .filter { it in snapshot.visibleBoundsByPackage }
+    if (visibleCounterparts.isEmpty()) return true
+    return visibleCounterparts.any { counterpart ->
+        val expected = expectedByPackage.getValue(counterpart)
+        !doesSnapshotMatchExpectedBounds(snapshot, mapOf(counterpart to expected), tolerancePx)
     }
 }

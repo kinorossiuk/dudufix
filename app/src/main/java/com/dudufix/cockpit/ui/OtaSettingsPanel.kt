@@ -59,6 +59,36 @@ private enum class OtaStatusTone {
     ERROR
 }
 
+/**
+ * The checked release may only be reused when it came from the server that is
+ * currently saved. If the driver checks server A, switches the URL to B and
+ * presses install, the release must be fetched from B instead of downloading
+ * A's APK while B is stored.
+ */
+internal fun reusableOtaRelease(
+    checkedRelease: OtaReleaseInfo?,
+    checkedUrl: String?,
+    currentUrl: String?
+): OtaReleaseInfo? = checkedRelease?.takeIf { checkedUrl != null && checkedUrl == currentUrl }
+
+/**
+ * A previously downloaded APK is only installable while the server it came
+ * from is still the current one. After switching A → B, the cached A APK must
+ * not be opened by the "내려받은 APK 설치하기" button.
+ */
+internal fun installableCachedOtaApk(
+    cachedApk: File?,
+    cachedUrl: String?,
+    currentUrl: String?
+): File? = cachedApk?.takeIf { cachedUrl != null && cachedUrl == currentUrl }
+
+/**
+ * Saving a different OTA address invalidates the status card describing the
+ * previous server (for example "new version available" checked from A).
+ */
+internal fun shouldClearOtaServerResult(reflectedUrl: String?, newUrl: String): Boolean =
+    reflectedUrl != null && reflectedUrl != newUrl
+
 @Composable
 internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     SettingsDisclosure("앱 업데이트") {
@@ -81,11 +111,30 @@ private fun OtaControls(prefs: CockpitPreferences) {
     var isChecking by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
     var availableRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    // Server that produced [availableRelease]. If the driver changes the URL
+    // after a check, the old release must not be downloaded from server A
+    // while server B is now saved.
+    var availableReleaseUrl by remember { mutableStateOf<String?>(null) }
+    // Server whose result is currently described by the status card. It is
+    // set even when no update exists (or the check failed), so saving a
+    // different address can clear a stale "new version available" card.
+    var reflectedServerUrl by remember { mutableStateOf<String?>(null) }
     var cachedApkFile by remember { mutableStateOf<File?>(null) }
+    var cachedApkUrl by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember {
         mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
     }
     var statusTone by remember { mutableStateOf(OtaStatusTone.INFO) }
+
+    val clearStaleServerResult: (String) -> Unit = { newUrl ->
+        if (shouldClearOtaServerResult(reflectedServerUrl, newUrl)) {
+            availableRelease = null
+            availableReleaseUrl = null
+            reflectedServerUrl = newUrl
+            statusTone = OtaStatusTone.INFO
+            statusMessage = "OTA 서버 주소가 변경되었습니다. '업데이트 확인'을 눌러 새 서버를 조회하세요."
+        }
+    }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -108,6 +157,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
             urlError = false
             otaUrlInput = valid
             prefs.setOtaUrl(valid)
+            clearStaleServerResult(valid)
             valid
         }
     }
@@ -132,6 +182,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
     val startCheckOnly: () -> Unit = {
         val url = saveValidUrl()
         if (url != null && activeJob == null) {
+            reflectedServerUrl = url
             isChecking = true
             statusTone = OtaStatusTone.INFO
             statusMessage = "업데이트 정보를 확인하는 중입니다..."
@@ -139,6 +190,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 try {
                     val release = OtaUpdater.fetchReleaseInfo(url, currentCode)
                     availableRelease = release
+                    availableReleaseUrl = url
                     if (release.versionCode > currentCode) {
                         statusTone = OtaStatusTone.SUCCESS
                         val sizeText = formatMegabytes(release.apkSizeBytes)
@@ -165,13 +217,16 @@ private fun OtaControls(prefs: CockpitPreferences) {
     val startDownloadAndInstall: (OtaReleaseInfo?) -> Unit = { knownRelease ->
         val url = saveValidUrl()
         if (url != null && activeJob == null) {
+            reflectedServerUrl = url
             isDownloading = true
             statusTone = OtaStatusTone.INFO
             statusMessage = "업데이트 파일을 준비하는 중입니다..."
             val job = scope.launch {
                 try {
-                    val release = knownRelease ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
+                    val release = reusableOtaRelease(knownRelease, availableReleaseUrl, url)
+                        ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
                     availableRelease = release
+                    availableReleaseUrl = url
                     val apkFile = OtaUpdater.downloadApk(context, release) { downloaded, total ->
                         val mbDown = formatBytesAsMb(downloaded)
                         val progressMsg = if (total > 0L) {
@@ -184,6 +239,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                         scope.launch { statusMessage = progressMsg }
                     }
                     cachedApkFile = apkFile
+                    cachedApkUrl = url
                     launchInstaller(apkFile)
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.WARNING
@@ -246,6 +302,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     otaUrlInput = CockpitConfig.DEFAULT_OTA_URL
                     urlError = false
                     prefs.setOtaUrl(CockpitConfig.DEFAULT_OTA_URL)
+                    clearStaleServerResult(CockpitConfig.DEFAULT_OTA_URL)
                     statusTone = OtaStatusTone.INFO
                     statusMessage = "기본 OTA 주소로 복원했습니다."
                 },
@@ -275,7 +332,14 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 }
             }
 
-            val release = availableRelease
+            // Only reuse the checked release for the server that produced it.
+            // After switching the URL the button must not show the previous
+            // server's version name (the download itself already re-fetches).
+            val release = reusableOtaRelease(
+                availableRelease,
+                availableReleaseUrl,
+                OtaUpdater.validateOtaUrl(otaUrlInput)
+            )
             val installButtonLabel = when {
                 isDownloading -> "다운로드 중..."
                 release == null -> "바로 다운로드 및 설치"
@@ -315,7 +379,11 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 }
             }
 
-            val readyApk = cachedApkFile?.takeIf { it.exists() }
+            val readyApk = installableCachedOtaApk(
+                cachedApk = cachedApkFile?.takeIf { it.exists() },
+                cachedUrl = cachedApkUrl,
+                currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
+            )
             if (readyApk != null && !isDownloading) {
                 Button(
                     onClick = { launchInstaller(readyApk) },

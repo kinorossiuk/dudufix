@@ -89,8 +89,13 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                             if (segment.size > VOICE_SAMPLE_RATE * 5 / 2) continue
                             if (!VoiceCommand.isWakeWord(decodeWithCachedRecognizer(segment))) continue
                             ensureActive()
-                            withContext(Dispatchers.Main) { onWake() }
+                            // Drain the wake-word tail *before* the ready tone.
+                            // Discarding after the prompt also dropped the first
+                            // syllable when the driver answered immediately; the
+                            // 120 ms tone is shorter than the VAD minimum speech
+                            // duration, so it does not open a command segment.
                             discardBufferedAudio(microphone)
+                            withContext(Dispatchers.Main) { onWake() }
                             val deadline = SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS
                             val samples = nextSpeech(microphone, commandVad, history, deadline)
                             val spoken = samples?.let { decodeWithCachedRecognizer(it) }

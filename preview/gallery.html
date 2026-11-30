@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dudufix Cockpit 예상 화면 갤러리 (FYT 7862S)</title>
-  <link rel="stylesheet" href="./theme.css?v=9" />
+  <title>Dudufix Cockpit 1.0.8 예상 화면 갤러리</title>
+  <link rel="stylesheet" href="./theme.css?v=1.0.8" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -12,48 +12,60 @@
       <div class="brand-cluster">
         <div class="brand-title-row">
           <h1 class="display-clock">DUDUFIX COCKPIT</h1>
-          <span class="status-badge">FYT 7862S (1280x720) 예상 화면</span>
+          <span class="status-badge">1.0.8 웹 미리보기</span>
         </div>
-        <p class="date-caption">아래 버튼으로 직접 눌러보는 인터랙티브 시뮬레이터를 열거나 APK를 다운로드할 수 있습니다.</p>
+        <p class="date-caption">FYT 7862S · 1280 × 720</p>
       </div>
       <div class="header-controls">
-        <a class="btn btn-primary btn-link" href="./index.html">실시간 인터랙티브 시뮬레이터 열기</a>
-        <a class="btn btn-secondary btn-link" href="../dist/dudufix-fyt7862s.apk" download>dudufix-fyt7862s.apk 다운로드</a>
+        <a class="btn btn-primary btn-link" href="./index.html?view=driving&amp;v=1.0.8">1.0.8 주행 미리보기</a>
+        <a class="btn btn-secondary btn-link" href="https://github.com/kinorossiuk/dudufix/releases/download/v1.0.8-fyt7862s/dudufix-fyt7862s.apk">1.0.8 APK 다운로드</a>
       </div>
     </header>
 
     <main>
-      <section class="gallery-grid" aria-label="Dudufix Cockpit 예상 화면 4종">
+      <p class="settings-notice gallery-install-note">
+        <strong>GitHub에서 받은 1.0.6을 사용 중이라면</strong> 기존 앱을 제거한 뒤 최신 APK를 한 번 설치하세요. 이때 Dudufix 설정이 초기화됩니다. 이후 버전은 앱에서 OTA로 업데이트할 수 있습니다.
+      </p>
+      <section class="gallery-grid" aria-label="Dudufix Cockpit 화면 갤러리">
         <article class="gallery-card">
-          <h2 class="pane-title">1. 실주행 듀얼 PIP 야간 화면 (미등 ON)</h2>
-          <p class="nav-maneuver-sub">상단 왼쪽에 설정, 오른쪽에 시계와 온도를 표시합니다. 아래는 왼쪽 YouTube Music, 오른쪽 네이버지도를 50:50으로 배치합니다.</p>
-          <img class="gallery-img" src="./screenshots/screen-1-driving-night.png?v=5" width="1280" height="720" alt="실주행 듀얼 PIP 야간 화면" />
+          <h2 class="pane-title">듀얼 PIP 야간 화면</h2>
+          <p class="nav-maneuver-sub">상단 HUD에 시각, 외기 온도, 수온과 OBD 입력 전압을 표시합니다. 아래에는 두 앱이 50:50으로 배치됩니다.</p>
+          <img class="gallery-img" src="./screenshots/screen-1-driving-night.png?v=1.0.8" width="1280" height="720" alt="상단 메뉴 아래에 두 앱 창이 배치된 야간 미리보기" />
         </article>
 
         <article class="gallery-card">
-          <h2 class="pane-title">2. 실주행 듀얼 PIP 주간 화면 (미등 OFF)</h2>
-          <p class="nav-maneuver-sub">밝은 주간 테마에서도 네이버지도가 오른쪽 영역을 여백 없이 채웁니다.</p>
-          <img class="gallery-img" src="./screenshots/screen-2-driving-day.png?v=5" width="1280" height="720" alt="실주행 듀얼 PIP 주간 화면" />
+          <h2 class="pane-title">듀얼 PIP 주간 화면</h2>
+          <p class="nav-maneuver-sub">설정에서 35:65 비율과 주간 테마를 선택한 화면입니다.</p>
+          <img class="gallery-img" src="./screenshots/screen-2-driving-day.png?v=1.0.8" width="1280" height="720" alt="음악 창과 지도 창을 35:65로 배치한 주간 미리보기" />
         </article>
 
         <article class="gallery-card">
-          <h2 class="pane-title">3. Dudufix Cockpit 메인 런처 화면</h2>
-          <p class="nav-maneuver-sub">상단 왼쪽에서 설정을 열고, 아래에서 주행 화면을 실행합니다.</p>
-          <img class="gallery-img" src="./screenshots/screen-3-cockpit-home.png?v=5" width="1280" height="720" alt="Dudufix Cockpit 메인 런처 화면" />
+          <h2 class="pane-title">PIP 배치 실패 화면</h2>
+          <p class="nav-maneuver-sub">앱을 열면 듀얼 PIP가 시작됩니다. 배치에 실패하면 다시 시도하거나 설정을 열 수 있습니다.</p>
+          <img class="gallery-img" src="./screenshots/screen-3-cockpit-home.png?v=1.0.8" width="1280" height="720" alt="자유창 오류 안내와 다시 시도 및 설정 버튼" />
         </article>
 
         <article class="gallery-card">
-          <h2 class="pane-title">4. OBD 과열 경고 및 설정 화면</h2>
-          <p class="nav-maneuver-sub">OBD 기기를 설정 첫 화면에서 연결하고, 수온 테스트는 고급 설정에서 엽니다.</p>
-          <img class="gallery-img" src="./screenshots/screen-4-settings-overheat.png?v=9" width="1280" height="720" alt="OBD 과열 경고 및 설정 화면" />
+          <h2 class="pane-title">설정</h2>
+          <p class="nav-maneuver-sub">간편 설정에서 PIP 배치와 OBD 연결을 사용하고, 문제가 있을 때 테스트 설정을 엽니다.</p>
+          <div class="chip-row">
+            <a class="btn btn-secondary btn-link" href="./index.html?view=settings&amp;v=1.0.8">간편 설정</a>
+            <a class="btn btn-secondary btn-link" href="./index.html?view=settings&amp;mode=test&amp;v=1.0.8">테스트 설정</a>
+          </div>
+          <img class="gallery-img" src="./screenshots/screen-4-settings-overheat.png?v=1.0.8" width="1280" height="720" alt="PIP 배치와 OBD 연결이 표시된 간편 설정" />
+        </article>
+
+        <article class="gallery-card">
+          <h2 class="pane-title">OBD 고장코드 진단</h2>
+          <p class="nav-maneuver-sub">테스트 설정에서 저장된 코드를 조회하고, 확인 후 소거한 다음 남은 코드를 다시 확인할 수 있습니다.</p>
+          <div class="chip-row">
+            <a class="btn btn-secondary btn-link" href="./index.html?view=settings&amp;mode=test&amp;v=1.0.8#obd-diagnostics">고장코드 진단 미리보기</a>
+          </div>
+          <img class="gallery-img" src="./screenshots/screen-5-obd-diagnostics.png?v=1.0.8" width="1280" height="720" loading="lazy" alt="Android 10 에뮬레이터에서 연 OBD 고장코드 진단 메뉴" />
         </article>
       </section>
     </main>
 
-    <footer class="cockpit-footer">
-      <span>FYT 7862S (DUDU OS 260210 호환)</span>
-      <span>APK 경로: dist/dudufix-fyt7862s.apk</span>
-    </footer>
   </div>
 </body>
 </html>

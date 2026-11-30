@@ -14,27 +14,43 @@ import com.dudufix.cockpit.domain.obd.expireCoolant
 import com.dudufix.cockpit.domain.obd.shouldSkipReconnect
 import com.dudufix.cockpit.domain.obd.shouldTriggerWatchdogReconnect
 import com.dudufix.cockpit.domain.obd.withLiveReadings
+import com.dudufix.cockpit.domain.obd.withLiveVoltage
 import com.dudufix.cockpit.domain.obd.withTestCoolant
+import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
 import com.dudufix.cockpit.service.SplitLaunchGate
 import com.dudufix.cockpit.service.areAllPackagesInSnapshot
 import com.dudufix.cockpit.service.areSystemSplitPanes
+import com.dudufix.cockpit.service.areTwoSystemSplitPanes
 import com.dudufix.cockpit.service.boundsRoughlyMatch
+import com.dudufix.cockpit.service.canAcceptFreeformPanePlacement
 import com.dudufix.cockpit.service.clampHudOffsetX
 import com.dudufix.cockpit.service.computeFreeformPipBounds
 import com.dudufix.cockpit.service.computeMaxHudOffsetX
 import com.dudufix.cockpit.service.computeSeamGuardRect
 import com.dudufix.cockpit.service.doesSnapshotMatchExpectedBounds
+import com.dudufix.cockpit.service.doesSnapshotMatchFreeformLayout
+import com.dudufix.cockpit.service.intrudesTopBar
+import com.dudufix.cockpit.service.isAlreadySystemSplitLayout
+import com.dudufix.cockpit.service.isFreeformTopBarReady
+import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
+import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
+import com.dudufix.cockpit.service.shouldArmFreeformPipSession
+import com.dudufix.cockpit.service.shouldQueueWakeLaunch
+import com.dudufix.cockpit.ui.installableCachedOtaApk
+import com.dudufix.cockpit.ui.reusableOtaRelease
+import com.dudufix.cockpit.ui.shouldClearOtaServerResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ReviewRegressionTest {
     private val connected = ObdTelemetryState(
@@ -42,6 +58,153 @@ class ReviewRegressionTest {
         transportLabel = "BLE GATT",
         lastUpdatedMillis = 100L
     )
+
+    @Test
+    fun gateReportsBusyUntilTheCurrentLaunchFinishes() {
+        val gate = SplitLaunchGate(4000L)
+        assertFalse(gate.isLaunching())
+        assertTrue(gate.tryStart(automatic = false, now = 1L))
+        assertTrue(gate.isLaunching())
+        gate.finish(now = 2L)
+        assertFalse(gate.isLaunching())
+    }
+
+    @Test
+    fun duplicateWakeSignalIsNotQueuedBehindItsOwnLaunch() {
+        // A duplicate screen-on/boot broadcast must not run the split twice.
+        assertFalse(shouldQueueWakeLaunch(queueIfBusy = true, currentLaunchWakeLike = true))
+        // A wake request arriving during a manual or drift-recovery launch is
+        // queued so it runs after that launch finishes.
+        assertTrue(shouldQueueWakeLaunch(queueIfBusy = true, currentLaunchWakeLike = false))
+        assertFalse(shouldQueueWakeLaunch(queueIfBusy = false, currentLaunchWakeLike = false))
+    }
+
+    @Test
+    fun canceledRecoveryDoesNotLockTheGateOrStartCooldown() {
+        val gate = SplitLaunchGate(4000L)
+        assertTrue(gate.tryStart(automatic = true, now = 100L))
+        gate.abort()
+        // A wake/boot launch arriving right after the canceled recovery runs.
+        assertTrue(gate.tryStart(automatic = true, now = 150L))
+        gate.finish(now = 200L)
+        assertFalse(gate.tryStart(automatic = true, now = 4199L))
+        assertTrue(gate.tryStart(automatic = true, now = 4200L))
+    }
+
+    @Test
+    fun voltageStaysVisibleWhenOnlyTheCoolantPidIsMissing() {
+        val coolantAt = 1_000L
+        val state = connected.copy(
+            coolantTempC = 92,
+            batteryVoltage = 13.8,
+            lastUpdatedMillis = coolantAt,
+            batteryVoltageUpdatedMillis = coolantAt
+        )
+        val voltageAt = coolantAt + COOLANT_FRESHNESS_MILLIS + 500L
+        val voltageOnly = state.withLiveVoltage(12.6, voltageAt)
+
+        // A voltage read must not make a stale coolant look fresh.
+        assertEquals(coolantAt, voltageOnly.lastUpdatedMillis)
+
+        val expired = voltageOnly.expireCoolant(voltageAt + 1)
+        assertNull(expired.coolantTempC)
+        assertEquals(12.6, expired.batteryVoltage ?: 0.0, 0.001)
+        assertEquals("수온 응답을 받지 못했습니다.", expired.errorMessage)
+
+        val stillFresh = expired.expireCoolant(voltageAt + COOLANT_FRESHNESS_MILLIS - 1)
+        assertEquals(12.6, stillFresh.batteryVoltage ?: 0.0, 0.001)
+
+        val voltageExpired = stillFresh.expireCoolant(voltageAt + COOLANT_FRESHNESS_MILLIS + 1)
+        assertNull(voltageExpired.batteryVoltage)
+    }
+
+    @Test
+    fun freshCoolantDoesNotKeepAnExpiredVoltage() {
+        val now = 50_000L
+        val state = ObdTelemetryState(
+            coolantTempC = 91,
+            batteryVoltage = 12.4,
+            status = ObdConnectionStatus.CONNECTED,
+            lastUpdatedMillis = now,
+            batteryVoltageUpdatedMillis = now - COOLANT_FRESHNESS_MILLIS - 1_000L
+        )
+        val expired = state.expireCoolant(now)
+        assertEquals(91, expired.coolantTempC)
+        assertNull(expired.batteryVoltage)
+    }
+
+    @Test
+    fun freshVoltageAvoidsReconnectWhileCoolantIsMissing() {
+        val target = "00:11:22:33:44:55"
+        val cfg = CockpitConfig(obdAddress = target, obdMode = ObdConnectionMode.BLE_GATT)
+        val now = 60_000L
+        val liveVoltage = ObdTelemetryState(
+            coolantTempC = null,
+            batteryVoltage = 13.9,
+            status = ObdConnectionStatus.CONNECTED,
+            deviceAddress = target,
+            lastUpdatedMillis = now - COOLANT_FRESHNESS_MILLIS - 1_000L,
+            batteryVoltageUpdatedMillis = now - 1_000L
+        )
+        // A live ATRV response keeps the link up even with no coolant PID.
+        assertTrue(shouldSkipReconnect(liveVoltage, target, hasTransport = true, now = now))
+        assertFalse(
+            shouldTriggerWatchdogReconnect(
+                liveVoltage,
+                cfg,
+                hasTransport = true,
+                now = now,
+                nextRetryAtMillis = 0L
+            )
+        )
+
+        val silentAdapter = liveVoltage.copy(
+            batteryVoltageUpdatedMillis = now - COOLANT_FRESHNESS_MILLIS - 1_000L
+        )
+        assertFalse(shouldSkipReconnect(silentAdapter, target, hasTransport = true, now = now))
+        assertTrue(
+            shouldTriggerWatchdogReconnect(
+                silentAdapter,
+                cfg,
+                hasTransport = true,
+                now = now,
+                nextRetryAtMillis = 0L
+            )
+        )
+    }
+
+    @Test
+    fun cachedOtaApkOnlyInstallsForTheSameServer() {
+        val apk = File("app-release.apk")
+        assertEquals(apk, installableCachedOtaApk(apk, "https://a.example/", "https://a.example/"))
+        assertNull(installableCachedOtaApk(apk, "https://a.example/", "https://b.example/"))
+        assertNull(installableCachedOtaApk(apk, null, "https://a.example/"))
+        assertNull(installableCachedOtaApk(null, "https://a.example/", "https://a.example/"))
+        assertNull(installableCachedOtaApk(apk, "https://a.example/", null))
+    }
+
+    @Test
+    fun changingOtaServerClearsThePreviousStatusResult() {
+        assertTrue(shouldClearOtaServerResult("https://a.example/", "https://b.example/"))
+        assertFalse(shouldClearOtaServerResult("https://a.example/", "https://a.example/"))
+        assertFalse(shouldClearOtaServerResult(null, "https://b.example/"))
+    }
+
+    @Test
+    fun changedOtaServerForcesANewReleaseLookup() {
+        val fromServerA = OtaReleaseInfo(
+            versionCode = 10,
+            versionName = "1.0.8",
+            apkUrl = "https://a.example/app.apk",
+            apkSizeBytes = 1_000L,
+            sha256 = "abc",
+            notes = ""
+        )
+        assertEquals(fromServerA, reusableOtaRelease(fromServerA, "https://a.example/", "https://a.example/"))
+        assertNull(reusableOtaRelease(fromServerA, "https://a.example/", "https://b.example/"))
+        assertNull(reusableOtaRelease(fromServerA, null, "https://a.example/"))
+        assertNull(reusableOtaRelease(null, "https://a.example/", "https://a.example/"))
+    }
 
     @Test
     fun staleReadingClearsWithoutDisconnectingAdapter() {
@@ -197,6 +360,18 @@ class ReviewRegressionTest {
         assertFalse(shouldTriggerWatchdogReconnect(errored.copy(status = ObdConnectionStatus.SCANNING), cfg, hasTransport = false, now = 10_000L, nextRetryAtMillis = 0L))
         assertFalse(shouldTriggerWatchdogReconnect(errored, cfg, hasTransport = false, now = 9_999L, nextRetryAtMillis = 10_000L))
         assertTrue(shouldTriggerWatchdogReconnect(errored, cfg, hasTransport = false, now = 10_000L, nextRetryAtMillis = 10_000L))
+        // A slow poll cycle must not be interrupted by the watchdog.
+        assertTrue(shouldTriggerWatchdogReconnect(errored, cfg, hasTransport = true, now = 10_000L, nextRetryAtMillis = 0L))
+        assertFalse(
+            shouldTriggerWatchdogReconnect(
+                errored,
+                cfg,
+                hasTransport = true,
+                now = 10_000L,
+                nextRetryAtMillis = 0L,
+                pollLoopActive = true
+            )
+        )
     }
 
     @Test
@@ -478,6 +653,280 @@ class ReviewRegressionTest {
     }
 
     @Test
+    fun freeformWindowCannotOverlapMenuEvenWithinPositionTolerance() {
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 70, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val overlapping = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = mapOf(
+                "music" to FreeformWindowRect(0, 50, 639, 672),
+                "map" to FreeformWindowRect(641, 70, 1280, 672)
+            )
+        )
+        // 20 px of menu overlap is inside the generic 24 px position
+        // tolerance, but it hides the menu buttons and must still fail.
+        assertFalse(doesSnapshotMatchExpectedBounds(overlapping, expected, tolerancePx = 24))
+        assertTrue(needsFreeformRelayout(overlapping, expected, tolerancePx = 24))
+        assertTrue(intrudesTopBar(FreeformWindowRect(0, 50, 639, 672), menuBottomPx = 70))
+        assertFalse(intrudesTopBar(FreeformWindowRect(0, 70, 639, 672), menuBottomPx = 70))
+
+        // Drifting downward only adds a gap under the menu and stays valid.
+        val lowered = overlapping.copy(
+            visibleBoundsByPackage = mapOf(
+                "music" to FreeformWindowRect(0, 72, 639, 672),
+                "map" to FreeformWindowRect(641, 72, 1280, 672)
+            )
+        )
+        assertTrue(doesSnapshotMatchExpectedBounds(lowered, expected, tolerancePx = 24))
+    }
+
+    @Test
+    fun freeformSeamOverlapIsRejectedEvenWhenEachPaneIsWithinTolerance() {
+        val leftPkg = "music"
+        val rightPkg = "map"
+        val expected = mapOf(
+            leftPkg to FreeformWindowRect(0, 70, 639, 672),
+            rightPkg to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        // Each pane is only 11 px from its expected edge, so the per-pane
+        // 24 px tolerance accepts both, yet they cover each other by 20 px.
+        val seamOverlap = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = mapOf(
+                leftPkg to FreeformWindowRect(0, 70, 650, 672),
+                rightPkg to FreeformWindowRect(630, 70, 1280, 672)
+            )
+        )
+        assertTrue(doesSnapshotMatchExpectedBounds(seamOverlap, expected, tolerancePx = 24))
+        assertFalse(doesSnapshotMatchFreeformLayout(seamOverlap, expected, tolerancePx = 24))
+        assertTrue(needsFreeformRelayout(seamOverlap, expected, tolerancePx = 24))
+
+        // A 3 px gap between the panes is still a valid, non-overlapping seam.
+        val adjacent = seamOverlap.copy(
+            visibleBoundsByPackage = mapOf(
+                leftPkg to FreeformWindowRect(0, 70, 650, 672),
+                rightPkg to FreeformWindowRect(653, 70, 1280, 672)
+            )
+        )
+        assertTrue(doesSnapshotMatchFreeformLayout(adjacent, expected, tolerancePx = 24))
+        assertFalse(needsFreeformRelayout(adjacent, expected, tolerancePx = 24))
+    }
+
+    @Test
+    fun pipSessionClearsWhenDriverLeavesThePair() {
+        val leftPkg = "music"
+        val rightPkg = "map"
+        val ownPkg = "com.dudufix.cockpit"
+        // Home screen or another app ends the PIP session, so a later
+        // single-app launch is not pulled back into PIP.
+        assertTrue(isOutsideFreeformPipPair("com.android.launcher3", leftPkg, rightPkg, ownPkg))
+        assertTrue(isOutsideFreeformPipPair("com.spotify.music", leftPkg, rightPkg, ownPkg))
+        assertFalse(isOutsideFreeformPipPair(leftPkg, leftPkg, rightPkg, ownPkg))
+        assertFalse(isOutsideFreeformPipPair(rightPkg, leftPkg, rightPkg, ownPkg))
+        // Opening and closing Settings over the pair must not end the session:
+        // the restored windows stay recoverable.
+        assertFalse(isOutsideFreeformPipPair(ownPkg, leftPkg, rightPkg, ownPkg))
+        // System dialogs must not end the session.
+        assertFalse(isOutsideFreeformPipPair("com.android.systemui", leftPkg, rightPkg, ownPkg))
+        assertFalse(isOutsideFreeformPipPair("com.android.permissioncontroller", leftPkg, rightPkg, ownPkg))
+        assertFalse(isOutsideFreeformPipPair(null, leftPkg, rightPkg, ownPkg))
+        assertFalse(isOutsideFreeformPipPair("", leftPkg, rightPkg, ownPkg))
+    }
+
+    @Test
+    fun freeformSessionArmsOnlyWhenPairHasFocusAfterLaunch() {
+        val leftPkg = "music"
+        val rightPkg = "map"
+        assertTrue(shouldArmFreeformPipSession(null, leftPkg, rightPkg))
+        assertTrue(shouldArmFreeformPipSession(leftPkg, leftPkg, rightPkg))
+        assertTrue(shouldArmFreeformPipSession(rightPkg, leftPkg, rightPkg))
+        // The driver went home or to another app while the launch was still
+        // finishing: the pair must not become recoverable afterwards.
+        assertFalse(shouldArmFreeformPipSession("com.android.launcher3", leftPkg, rightPkg))
+        assertFalse(shouldArmFreeformPipSession("com.spotify.music", leftPkg, rightPkg))
+        assertFalse(shouldArmFreeformPipSession("com.dudufix.cockpit", leftPkg, rightPkg))
+    }
+
+    @Test
+    fun freeformPaneRetryRejectsSeamOverlapBetweenValidPanes() {
+        val leftPkg = "music"
+        val rightPkg = "map"
+        val expected = mapOf(
+            leftPkg to FreeformWindowRect(0, 70, 639, 672),
+            rightPkg to FreeformWindowRect(641, 70, 1280, 672)
+        )
+
+        val leftOnly = FreeformWindowSnapshot(
+            focusedPackage = leftPkg,
+            visibleBoundsByPackage = mapOf(leftPkg to expected.getValue(leftPkg))
+        )
+        // Music is already placed and only Map is missing: Music must not be
+        // relaunched, while Map still has to be opened.
+        assertTrue(canAcceptFreeformPanePlacement(leftOnly, leftPkg, expected))
+        assertFalse(canAcceptFreeformPanePlacement(leftOnly, rightPkg, expected))
+
+        val matched = FreeformWindowSnapshot(focusedPackage = rightPkg, visibleBoundsByPackage = expected)
+        assertTrue(canAcceptFreeformPanePlacement(matched, leftPkg, expected))
+        assertTrue(canAcceptFreeformPanePlacement(matched, rightPkg, expected))
+
+        // Each pane is within the 8 px position tolerance, yet they overlap by
+        // 12 px, so both pane passes must fall through to a forced relayout.
+        val seamOverlap = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = mapOf(
+                leftPkg to FreeformWindowRect(0, 70, 645, 672),
+                rightPkg to FreeformWindowRect(633, 70, 1280, 672)
+            )
+        )
+        assertTrue(doesSnapshotMatchExpectedBounds(seamOverlap, expected))
+        assertFalse(canAcceptFreeformPanePlacement(seamOverlap, leftPkg, expected))
+        assertFalse(canAcceptFreeformPanePlacement(seamOverlap, rightPkg, expected))
+
+        // A badly placed counterpart is that pane's own problem: this pane can
+        // be accepted and the other pass will reposition it.
+        val counterpartFullscreen = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = mapOf(
+                leftPkg to expected.getValue(leftPkg),
+                rightPkg to FreeformWindowRect(0, 24, 1280, 672)
+            )
+        )
+        assertTrue(canAcceptFreeformPanePlacement(counterpartFullscreen, leftPkg, expected))
+        assertFalse(canAcceptFreeformPanePlacement(counterpartFullscreen, rightPkg, expected))
+    }
+
+    @Test
+    fun freeformAutoRecoveryTriggersWhenOneAppCoversTheOther() {
+        val leftPkg = "music"
+        val rightPkg = "map"
+        val expected = mapOf(
+            leftPkg to FreeformWindowRect(0, 70, 639, 672),
+            rightPkg to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val matched = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = expected
+        )
+        assertFalse(needsFreeformRelayout(matched, expected))
+
+        // Naver Map returns to fullscreen and covers YouTube Music, so only the
+        // fullscreen window is reported.
+        val mapFullscreen = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = mapOf(rightPkg to FreeformWindowRect(0, 24, 1280, 672))
+        )
+        assertTrue(needsFreeformRelayout(mapFullscreen, expected))
+
+        // One pane disappeared while the other is still where it belongs.
+        val musicMissing = FreeformWindowSnapshot(
+            focusedPackage = rightPkg,
+            visibleBoundsByPackage = mapOf(rightPkg to expected.getValue(rightPkg))
+        )
+        assertTrue(needsFreeformRelayout(musicMissing, expected))
+
+        // The driver is in an unrelated app: neither pane is reported and the
+        // PIP pair must not be forced back to the foreground.
+        val otherAppOnly = FreeformWindowSnapshot(focusedPackage = null, visibleBoundsByPackage = emptyMap())
+        assertFalse(needsFreeformRelayout(otherAppOnly, expected))
+    }
+
+    @Test
+    fun pipLayoutOnlyCompletesWithVisibleMenuButtons() {
+        assertTrue(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = true,
+                barShown = true,
+                barWidthPx = 1280,
+                barHeightPx = 138,
+                settingsButtonShown = true,
+                relayoutButtonShown = true
+            )
+        )
+        assertFalse(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = true,
+                barShown = false,
+                barWidthPx = 1280,
+                barHeightPx = 138,
+                settingsButtonShown = true,
+                relayoutButtonShown = true
+            )
+        )
+        // Overlay permission revoked: the service never attached the bar.
+        assertFalse(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = null,
+                barShown = true,
+                barWidthPx = 1280,
+                barHeightPx = 138,
+                settingsButtonShown = true,
+                relayoutButtonShown = true
+            )
+        )
+        assertFalse(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = true,
+                barShown = true,
+                barWidthPx = 0,
+                barHeightPx = 0,
+                settingsButtonShown = true,
+                relayoutButtonShown = true
+            )
+        )
+        assertFalse(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = true,
+                barShown = true,
+                barWidthPx = 1280,
+                barHeightPx = 138,
+                settingsButtonShown = false,
+                relayoutButtonShown = true
+            )
+        )
+        assertFalse(
+            isFreeformTopBarReady(
+                attachedAsFreeformBar = true,
+                barShown = true,
+                barWidthPx = 1280,
+                barHeightPx = 138,
+                settingsButtonShown = true,
+                relayoutButtonShown = false
+            )
+        )
+    }
+
+    @Test
+    fun freeformPipPairIsNotMistakenForASystemSplit() {
+        val freeformLayout = mapOf(
+            "music" to FreeformWindowRect(0, 70, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val freeformSnapshot = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = freeformLayout
+        )
+        // Pane extents alone look split-like (the original misclassification)...
+        assertTrue(areTwoSystemSplitPanes(freeformLayout["music"], freeformLayout["map"], true, 1280))
+        // ...but the 46 dp top-menu gap keeps freeform PIP out of the split check.
+        assertFalse(isAlreadySystemSplitLayout(freeformSnapshot, freeformLayout, isLandscape = true, splitExtent = 1280))
+
+        val systemSplit = mapOf(
+            "music" to FreeformWindowRect(0, 24, 636, 672),
+            "map" to FreeformWindowRect(644, 24, 1280, 672)
+        )
+        assertTrue(
+            isAlreadySystemSplitLayout(
+                FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = systemSplit),
+                freeformLayout,
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
+    }
+
+    @Test
     fun systemSplitRequiresTwoPanesInConfiguredOrder() {
         val left = FreeformWindowRect(0, 24, 636, 672)
         val right = FreeformWindowRect(644, 24, 1280, 672)
@@ -486,6 +935,13 @@ class ReviewRegressionTest {
         assertFalse(areSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280))
         assertFalse(areSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280))
         assertFalse(areSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280))
+
+        // Before re-entering split the physical order is irrelevant: an
+        // already-open split must be accepted instead of toggled closed.
+        assertTrue(areTwoSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
+        assertTrue(areTwoSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280))
+        assertFalse(areTwoSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280))
+        assertFalse(areTwoSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280))
     }
 
     @Test

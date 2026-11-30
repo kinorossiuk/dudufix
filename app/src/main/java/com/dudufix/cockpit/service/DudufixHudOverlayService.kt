@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -97,6 +98,20 @@ class DudufixHudOverlayService : Service() {
     private var cachedConfig: CockpitConfig = CockpitConfig()
     private var resolvedLeftPkg: String = CockpitConfig.DEFAULT_LEFT_PACKAGE
     private var resolvedRightPkg: String = CockpitConfig.DEFAULT_RIGHT_PACKAGE
+
+    /**
+     * Launcher package, when resolvable. Only a focus move to the home screen
+     * gets the relayout grace; any other app cancels the recovery immediately
+     * so the reopened PIP windows cannot cover the new screen.
+     */
+    private val homePackage: String? by lazy {
+        runCatching {
+            packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY
+            )?.activityInfo?.packageName
+        }.getOrNull()
+    }
     private var screenInteractive: Boolean = true
     private var latestObd: ObdTelemetryState = ObdTelemetryState()
     private var latestWeather: WeatherUiState = WeatherUiState()
@@ -140,7 +155,15 @@ class DudufixHudOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         prefs = CockpitPreferences(this)
+        // Android gives a startForegroundService() call only a short window to
+        // reach startForeground(). Announce the notification first, then run
+        // OBD/accessibility/weather/headlight initialisation: any of those can
+        // block for seconds on a slow head unit and previously pushed the
+        // service past the timeout before the top menu could appear.
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
         reloadConfig()
         screenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
         weatherRepo = WeatherRepository(this)
@@ -152,8 +175,6 @@ class DudufixHudOverlayService : Service() {
         latestWeather = weatherRepo.loadCachedState()
         _sharedWeather.value = latestWeather
 
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
         registerWakeReceiver()
         attachOrUpdateOverlay()
         startTelemetryLoops()
@@ -169,10 +190,22 @@ class DudufixHudOverlayService : Service() {
         focusedPkgCollectJob = scope.launch {
             DudufixSplitAccessibilityService.lastFocusedPackage.collect { pkg ->
                 if (pkg.isNullOrBlank()) return@collect
+                if (isOutsideFreeformPipPair(pkg, resolvedLeftPkg, resolvedRightPkg, packageName)) {
+                    // The driver left the pair. Only the home launcher (which
+                    // can flash while the relayout closes windows) gets the
+                    // grace; another app cancels at once.
+                    SplitScreenOrchestrator.leaveFreeformPipSession(homeFocus = pkg == homePackage)
+                    return@collect
+                }
                 val nextFocusedRight = when (pkg) {
                     resolvedLeftPkg -> false
                     resolvedRightPkg -> true
                     else -> null
+                }
+                if (nextFocusedRight != null) {
+                    // Focus came back to the pair; a leave caused only by the
+                    // relayout's launcher flash must not cancel the recovery.
+                    SplitScreenOrchestrator.onFreeformPairFocused()
                 }
                 if (nextFocusedRight != null && nextFocusedRight != focusedIsRight) {
                     focusedIsRight = nextFocusedRight
@@ -203,11 +236,8 @@ class DudufixHudOverlayService : Service() {
 
     private suspend fun checkFreeformFocusAndDrift() {
         val cfg = cachedConfig
-        val launchResult = SplitScreenOrchestrator.launchResult.value
         if (!screenInteractive ||
             cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP ||
-            launchResult is SplitLaunchResult.Launching ||
-            launchResult is SplitLaunchResult.Error ||
             cockpitVisible.value ||
             temporarilyHidden.value ||
             !Settings.canDrawOverlays(this)
@@ -223,11 +253,27 @@ class DudufixHudOverlayService : Service() {
             service.captureFreeformWindowSnapshot(targetPackages)
         } ?: return
 
+        // Focus outside the pair (home or another app) means the driver left
+        // PIP. End the session and stop any automatic recovery that is still
+        // moving windows. The Cockpit package is not outside: Settings can be
+        // opened and closed over the pair.
+        if (isOutsideFreeformPipPair(snapshot.focusedPackage, leftPkg, rightPkg, packageName)) {
+            SplitScreenOrchestrator.leaveFreeformPipSession(
+                homeFocus = snapshot.focusedPackage == homePackage
+            )
+            return
+        }
+
         val nextFocusedRight = when (snapshot.focusedPackage) {
             leftPkg -> false
             rightPkg -> true
             else -> null
         }
+        if (nextFocusedRight != null) {
+            SplitScreenOrchestrator.onFreeformPairFocused()
+        }
+        if (!SplitScreenOrchestrator.isFreeformPipSessionActive()) return
+
         if (nextFocusedRight != null && nextFocusedRight != focusedIsRight) {
             focusedIsRight = nextFocusedRight
             attachOrUpdateSeamGuard()
@@ -238,13 +284,12 @@ class DudufixHudOverlayService : Service() {
             leftWeight = cfg.splitRatio.leftWeight
         )
         val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
-        if (areAllPackagesInSnapshot(snapshot, targetPackages) &&
-            !doesSnapshotMatchExpectedBounds(snapshot, expectedMap, tolerancePx = 8)
-        ) {
+        if (needsFreeformRelayout(snapshot, expectedMap)) {
             SplitScreenOrchestrator.launchDualSplit(
                 applicationContext,
                 automatic = true,
-                forceResize = true
+                forceResize = true,
+                cancellableRecovery = true
             )
         }
     }
@@ -274,6 +319,7 @@ class DudufixHudOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstance === this) activeInstance = null
         runCatching { unregisterReceiver(wakeReceiver) }
         removeOverlay()
         clockJob?.cancel()
@@ -924,6 +970,8 @@ class DudufixHudOverlayService : Service() {
 
         private val cockpitVisible = MutableStateFlow(false)
         private val temporarilyHidden = MutableStateFlow(false)
+        @Volatile
+        private var activeInstance: DudufixHudOverlayService? = null
         private val seamSyncEvent = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
         private val _sharedWeather = MutableStateFlow(WeatherUiState())
         val sharedWeather: StateFlow<WeatherUiState> = _sharedWeather.asStateFlow()
@@ -940,6 +988,14 @@ class DudufixHudOverlayService : Service() {
             seamSyncEvent.tryEmit(focusedRight)
         }
 
+        /**
+         * True only when the freeform top bar and both action buttons are
+         * attached and visible. Window positions alone are not a successful
+         * PIP launch because the menu is part of the user-facing layout.
+         */
+        fun isFreeformTopBarVisible(): Boolean =
+            activeInstance?.isFreeformTopBarVisibleOnMainThread() == true
+
         fun startOrUpdate(context: Context, action: String = ACTION_SHOW_HUD) {
             val intent = Intent(context, DudufixHudOverlayService::class.java).apply {
                 this.action = action
@@ -947,7 +1003,41 @@ class DudufixHudOverlayService : Service() {
             context.startForegroundService(intent)
         }
     }
+
+    private fun isFreeformTopBarVisibleOnMainThread(): Boolean {
+        val root = hudContainer ?: return false
+        val settings = settingsBtnView
+        val relayout = relayoutBtnView
+        return isFreeformTopBarReady(
+            attachedAsFreeformBar = attachedAsFreeformBar,
+            barShown = root.isShown,
+            barWidthPx = root.width,
+            barHeightPx = root.height,
+            settingsButtonShown = settings?.isShown == true && settings.width > 0 && settings.height > 0,
+            relayoutButtonShown = relayout?.isShown == true && relayout.width > 0 && relayout.height > 0
+        )
+    }
 }
+
+/**
+ * A freeform PIP launch is only complete when the overlay menu is really on
+ * screen, including the Settings and PIP relayout buttons. A window layout
+ * alone is not enough: a missing "display over other apps" permission or a
+ * failed overlay attach leaves the driver without any way back to Settings.
+ */
+internal fun isFreeformTopBarReady(
+    attachedAsFreeformBar: Boolean?,
+    barShown: Boolean,
+    barWidthPx: Int,
+    barHeightPx: Int,
+    settingsButtonShown: Boolean,
+    relayoutButtonShown: Boolean
+): Boolean = attachedAsFreeformBar == true &&
+    barShown &&
+    barWidthPx > 0 &&
+    barHeightPx > 0 &&
+    settingsButtonShown &&
+    relayoutButtonShown
 
 internal fun computeMaxHudOffsetX(screenWidthPx: Int, hudWidthPx: Int): Int =
     (screenWidthPx - hudWidthPx).coerceAtLeast(0)

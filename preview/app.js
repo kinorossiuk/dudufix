@@ -1,48 +1,55 @@
 (function () {
   const root = document.documentElement;
-  const drivingViewBtn = document.getElementById("driving-view-toggle-btn");
   const drivingSimStage = document.getElementById("driving-sim-stage");
-  const headlightSimBtn = document.getElementById("headlight-sim-btn");
   const hudToggleBtn = document.getElementById("hud-toggle-btn");
   const diagnosticsBtn = document.getElementById("diagnostics-toggle-btn");
   const closeDiagnosticsBtn = document.getElementById("close-diagnostics-btn");
   const diagnosticsPanel = document.getElementById("diagnostics-panel");
-  const advancedSettings = document.getElementById("advanced-settings");
-  const voicePreview = document.getElementById("voice-preview");
-  const obdSettings = document.getElementById("obd-settings");
+  const settingsModeButtons = document.querySelectorAll("[data-settings-mode]");
+  const simpleSettings = document.getElementById("simple-settings");
+  const testSettings = document.getElementById("test-settings");
+  const obdConnectionCard = document.getElementById("obd-connection-card");
+  const obdSimpleSlot = document.getElementById("obd-simple-slot");
+  const obdTestSlot = document.getElementById("obd-test-slot");
   const previewTools = document.getElementById("preview-tools");
 
+  const cockpitTelemetry = document.getElementById("cockpit-telemetry");
   const telemetryValues = document.getElementById("telemetry-values");
   const clockEl = document.getElementById("hud-clock");
   const weatherTempEl = document.getElementById("hud-weather-temp");
   const weatherRefreshBtn = document.getElementById("weather-refresh-btn");
+  const weatherCityEl = document.getElementById("weather-city");
+  const weatherCities = document.getElementById("weather-cities");
+  const clockFormatSwitch = document.getElementById("clock-format-switch");
   const weatherStatusEl = document.getElementById("weather-location-status");
-  const weatherLocationNote = document.getElementById("weather-location-note");
 
   const coolantReading = document.getElementById("hud-coolant");
   const coolantTest = document.getElementById("hud-coolant-test");
   const coolantTempEl = document.getElementById("hud-coolant-temp");
+  const obdVoltageEl = document.getElementById("hud-obd-voltage");
 
-  const pipStage = document.getElementById("pip-stage");
   const ratioToggleBtn = document.getElementById("ratio-toggle-btn");
+  const ratioDialog = document.getElementById("ratio-dialog");
+  const ratioDialogMessage = document.getElementById("ratio-dialog-message");
+  const ratioConfirmBtn = document.getElementById("ratio-confirm-btn");
+  const pipBasicMode = document.getElementById("pip-basic-mode");
+  const pipTestMode = document.getElementById("pip-test-mode");
+  const testLastFailure = document.getElementById("test-last-failure");
+  const pipModeStatus = document.getElementById("pip-mode-status");
   const swapPanesBtn = document.getElementById("swap-panes-btn");
-  const leftPaneTitle = document.getElementById("left-pane-title");
-  const rightPaneTitle = document.getElementById("right-pane-title");
+  const pipModeButtons = document.querySelectorAll(".pip-mode-btn");
   const launchDualBtn = document.getElementById("launch-dual-pip-btn");
-  const launchNavBtn = document.getElementById("launch-nav-only-btn");
-  const launchStatusText = document.getElementById("launch-status-text");
+  const relayoutPipBtn = document.getElementById("relayout-pip-btn");
+  const pipFailureBtn = document.getElementById("pip-failure-btn");
+  const pipLaunchStatus = document.getElementById("pip-launch-status");
+  const pipLaunchError = document.getElementById("pip-launch-error");
+  const pipLaunchProgress = document.getElementById("pip-launch-progress");
+  const pipRecoveryActions = document.getElementById("pip-recovery-actions");
+  const pipStatusSettingsBtn = document.getElementById("pip-status-settings-btn");
   const simMapAppName = document.getElementById("sim-map-app-name");
   const simMapDestination = document.getElementById("sim-map-destination");
   const simMapRouteStatus = document.getElementById("sim-map-route-status");
 
-  const playPauseBtn = document.getElementById("play-pause-btn");
-  const playPauseText = document.getElementById("play-pause-text");
-  const playPauseShape = document.getElementById("play-pause-shape");
-  const mediaPlayBadge = document.getElementById("media-play-badge");
-  const prevTrackBtn = document.getElementById("prev-track-btn");
-  const nextTrackBtn = document.getElementById("next-track-btn");
-  const trackTitleEl = document.getElementById("track-title");
-  const trackArtistEl = document.getElementById("track-artist");
   const simPrevTrackBtn = document.getElementById("sim-prev-track-btn");
   const simPlayPauseBtn = document.getElementById("sim-play-pause-btn");
   const simNextTrackBtn = document.getElementById("sim-next-track-btn");
@@ -56,27 +63,27 @@
   const simObdBtns = Array.from(document.querySelectorAll(".sim-obd-btn"));
   const obdConnectBtns = Array.from(document.querySelectorAll(".obd-connect-btn"));
   const obdScanBtn = document.getElementById("obd-scan-btn");
+  const obdTestStopBtn = document.getElementById("obd-test-stop-btn");
   const obdDeviceList = document.getElementById("obd-device-list");
   const obdScanStatus = document.getElementById("obd-scan-status");
   const obdConnectionState = document.getElementById("obd-connection-state");
   const obdConnectedDevice = document.getElementById("obd-connected-device");
-  const cityTrigger = document.getElementById("city-listbox-trigger");
-  const cityListbox = document.getElementById("city-listbox");
-  const cityOptions = Array.from(document.querySelectorAll(".listbox-option"));
+  const obdModeOptions = document.getElementById("obd-mode-options");
+  const openObdDiagnosticsBtn = document.getElementById("open-obd-diagnostics-btn");
+  const obdDiagnostics = document.getElementById("obd-diagnostics");
+  const obdDtcStatus = document.getElementById("obd-dtc-status");
+  const obdDtcCode = document.getElementById("obd-dtc-code");
+  const obdDtcRead = document.getElementById("obd-dtc-read");
+  const obdDtcClear = document.getElementById("obd-dtc-clear");
+  const obdDtcClearDialog = document.getElementById("obd-dtc-clear-dialog");
 
   const leftPkgInput = document.getElementById("left-pkg-input");
   const rightPkgInput = document.getElementById("right-pkg-input");
-  const leftPkgError = document.getElementById("left-pkg-error");
-  const rightPkgError = document.getElementById("right-pkg-error");
-  const mapAppChoices = Array.from(document.querySelectorAll('input[name="map-app"]'));
-  const customMapPackageFields = document.getElementById("custom-map-package");
 
   const disconnectModal = document.getElementById("disconnect-modal");
   const openDisconnectBtn = document.getElementById("open-disconnect-modal-btn");
   const cancelDisconnectBtn = document.getElementById("cancel-disconnect-btn");
   const confirmDisconnectBtn = document.getElementById("confirm-disconnect-btn");
-  const autoBootToggleBtn = document.getElementById("auto-boot-toggle-btn");
-  const autoWakeToggleBtn = document.getElementById("auto-wake-toggle-btn");
 
   const tracks = [
     { title: "Night Drive Telemetry", artist: "Blue Hour", elapsed: 134, duration: 248 },
@@ -86,15 +93,21 @@
   let trackIndex = 0;
   let isPlaying = true;
   const locationAvailable = window.isSecureContext && Boolean(navigator.geolocation);
-  let fallbackCity = cityOptions.find(option => option.getAttribute("aria-selected") === "true").dataset;
+  let fallbackCity = weatherCities.querySelector('[aria-pressed="true"]');
   let useLocation = false;
   let weatherRequest = 0;
-  let showDriving = new URLSearchParams(window.location.search).get("view") === "driving";
+  const freeformError = "좌측 앱이 지정된 자유창에 열리지 않았습니다. FYT 자유창 설정과 재부팅 여부를 확인하세요.";
+  const initialView = new URLSearchParams(window.location.search).get("view");
+  let pipError = initialView === "error" ? freeformError : "";
+  let arranging = false;
+  let pipRatio = "50-50";
+  let pipMode = "freeform";
   let lastTriggerEl = null;
-  let selectedMapApp = mapAppChoices.find(option => option.checked);
-  let customMapPackage = rightPkgInput.value;
+  let leftPackage = leftPkgInput.value;
+  let rightPackage = rightPkgInput.value;
   let connectedObd = null;
   let testCoolantTemp = null;
+  let obdDtcResult = null;
 
   function getBrowserLocation() {
     return new Promise(function (resolve, reject) {
@@ -108,8 +121,8 @@
 
   async function refreshWeather() {
     const request = ++weatherRequest;
-    const city = fallbackCity;
-    weatherStatusEl.textContent = useLocation ? "현재 위치 확인 중" : city.city + " 기온 조회 중";
+    const city = fallbackCity.textContent;
+    weatherStatusEl.textContent = useLocation ? "현재 위치 확인 중" : city + " 기온 조회 중";
     let position;
     let locationError = "";
     if (useLocation) {
@@ -121,9 +134,9 @@
     }
     if (request !== weatherRequest) return;
 
-    const latitude = position ? position.coords.latitude.toFixed(2) : city.latitude;
-    const longitude = position ? position.coords.longitude.toFixed(2) : city.longitude;
-    const source = position ? "현위치 기준" : city.city + " 기준";
+    const latitude = position ? position.coords.latitude.toFixed(2) : fallbackCity.dataset.latitude;
+    const longitude = position ? position.coords.longitude.toFixed(2) : fallbackCity.dataset.longitude;
+    const source = position ? "현위치 기준" : city + " 기준";
     const endpoint = new URL("https://api.open-meteo.com/v1/forecast");
     endpoint.search = new URLSearchParams({ latitude, longitude, current: "temperature_2m" });
     const controller = new AbortController();
@@ -137,6 +150,7 @@
       if (request !== weatherRequest) return;
 
       const rounded = Math.round(temperature);
+      weatherCityEl.textContent = position ? "현위치" : city;
       weatherTempEl.textContent = rounded + "°C";
       weatherTempEl.title = "외기 온도 · " + source;
       weatherStatusEl.textContent = locationError ? locationError + " · 대체 도시 사용" : (position ? source : "");
@@ -150,114 +164,154 @@
     }
   }
 
-  function classifyThermal(temp) {
-    if (temp === null) return { key: "disconnected", label: "미연결" };
-    if (temp < 60) return { key: "cold", label: "냉간" };
-    if (temp >= 105) return { key: "overheat", label: "과열" };
-    return { key: "normal", label: "정상" };
-  }
-
   function updateObd() {
     const temp = testCoolantTemp ?? (connectedObd ? 88 : null);
-    const state = classifyThermal(temp);
     const isTesting = testCoolantTemp !== null;
-    const testLabel = isTesting ? " · 테스트 중" : "";
     coolantTempEl.textContent = temp === null ? "--°C" : temp + "°C";
-    coolantReading.dataset.thermal = state.key;
-    coolantReading.title = "냉각수 온도 · " + state.label + testLabel;
-    coolantTest.hidden = testCoolantTemp === null;
-    obdConnectionState.textContent = (connectedObd ? "연결됨" : "미연결") + testLabel;
-    obdConnectedDevice.textContent = connectedObd ? connectedObd.name + " · " + connectedObd.protocol : "";
+    coolantReading.dataset.hasReading = String(temp !== null);
+    coolantReading.title = isTesting ? "냉각수 온도 · 테스트 중" : "냉각수 온도";
+    coolantTest.hidden = !isTesting;
+    obdVoltageEl.textContent = connectedObd ? "14.2 V" : "-- V";
+    const scanning = obdScanBtn.getAttribute("aria-busy") === "true";
+    obdConnectionState.textContent = scanning ? "검색 중" : connectedObd ? "연결됨" : "미연결";
+    obdTestStopBtn.hidden = !isTesting;
+    obdConnectedDevice.textContent = connectedObd ? " · " + connectedObd.name + " · " + connectedObd.protocol : "";
     openDisconnectBtn.hidden = !connectedObd;
     simObdBtns.forEach(function (btn) {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.temp) === testCoolantTemp));
     });
+    updateObdDiagnosis();
+  }
+
+  function canReadObdDiagnosis() {
+    return connectedObd !== null && !obdModeOptions.querySelector('[data-mode="simulation"][aria-pressed="true"]');
+  }
+
+  function updateObdDiagnosis() {
+    if (!obdDiagnostics) return;
+    const canRead = canReadObdDiagnosis();
+    if (!canRead) obdDtcResult = null;
+    const code = obdDtcResult?.code;
+    obdDtcRead.disabled = !canRead;
+    obdDtcClear.disabled = !canRead || !code;
+    obdDtcCode.hidden = !code;
+    obdDtcCode.textContent = code || "";
+    if (!connectedObd) {
+      obdDtcStatus.textContent = "OBD 연결·수온 테스트에서 예시 기기를 연결한 뒤 조회하세요.";
+    } else if (!canRead) {
+      obdDtcStatus.textContent = "OBD 연결 모드를 선택하면 예시 코드를 조회할 수 있습니다.";
+    } else if (obdDtcResult === null) {
+      obdDtcStatus.textContent = "웹 미리보기에서는 예시 코드를 조회합니다.";
+    } else if (code) {
+      obdDtcStatus.textContent = "저장된 예시 고장코드 1개";
+    } else {
+      obdDtcStatus.textContent = obdDtcResult.afterClear
+        ? "소거 후 조회에서 저장된 예시 코드가 없습니다."
+        : "저장된 예시 고장코드가 없습니다.";
+    }
   }
 
   function updateClock() {
     const now = new Date();
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    clockEl.dateTime = clockEl.textContent = hh + ":" + mm;
+    if (clockFormatSwitch.checked) {
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      clockEl.textContent = hh + ":" + mm;
+    } else {
+      clockEl.textContent = new Intl.DateTimeFormat("ko-KR", {
+        hour: "numeric", minute: "2-digit", hour12: true
+      }).format(now);
+    }
+    clockEl.dateTime = now.toISOString();
   }
   updateClock();
   setInterval(updateClock, 15000);
+  clockFormatSwitch.addEventListener("change", updateClock);
   updateObd();
-  if (locationAvailable) {
-    weatherRefreshBtn.textContent = "현위치 기온 조회";
-  } else {
-    weatherLocationNote.textContent = "현위치 기온은 보안 연결에서 조회할 수 있습니다.";
-  }
   refreshWeather();
   setInterval(refreshWeather, 15 * 60 * 1000);
 
   function updateStage() {
     const settingsOpen = !diagnosticsPanel.hidden;
-    const drivingVisible = showDriving && !settingsOpen;
+    const drivingVisible = !arranging && !pipError && !settingsOpen;
     drivingSimStage.hidden = !drivingVisible;
+    cockpitTelemetry.hidden = !drivingVisible && !settingsOpen;
     telemetryValues.hidden = drivingVisible && hudToggleBtn.getAttribute("aria-pressed") === "false";
     diagnosticsBtn.hidden = settingsOpen;
-    pipStage.hidden = drivingVisible || settingsOpen;
-    previewTools.hidden = drivingVisible || settingsOpen;
-    root.dataset.view = drivingVisible ? "driving" : "cockpit";
-    drivingViewBtn.textContent = showDriving ? "콕핏으로 돌아가기" : "주행 미리보기";
+    relayoutPipBtn.hidden = settingsOpen || pipMode === "system";
+    pipLaunchStatus.hidden = drivingVisible || settingsOpen;
+    pipLaunchProgress.hidden = !arranging;
+    pipRecoveryActions.hidden = arranging;
+    pipStatusSettingsBtn.textContent = pipError ? "테스트 설정" : "설정";
+    pipLaunchError.hidden = !pipError;
+    pipLaunchError.textContent = pipError;
+    testLastFailure.hidden = !pipError;
+    testLastFailure.textContent = pipError;
+    previewTools.hidden = drivingVisible;
+    root.dataset.view = drivingVisible ? "driving" : settingsOpen ? "settings" : "status";
   }
 
   updateStage();
-
-  drivingViewBtn.addEventListener("click", function () {
-    if (!showDriving) {
-      const error = splitPackageError();
-      if (error) {
-        splitSettingsStatus.textContent = error;
-        return;
-      }
-    }
-    showDriving = !showDriving;
-    setDiagnosticsOpen(false);
-    diagnosticsBtn.focus();
-  });
-
-  headlightSimBtn.addEventListener("click", function () {
-    const isDark = root.getAttribute("data-theme") !== "dark";
-    root.setAttribute("data-theme", isDark ? "dark" : "light");
-    headlightSimBtn.setAttribute("aria-pressed", String(isDark));
-    headlightSimBtn.textContent = isDark ? "미등 켜짐 (야간)" : "미등 꺼짐 (주간)";
-  });
 
   hudToggleBtn.addEventListener("click", function () {
     const pressed = hudToggleBtn.getAttribute("aria-pressed") === "true";
     const next = !pressed;
     hudToggleBtn.setAttribute("aria-pressed", String(next));
     updateStage();
-    hudToggleBtn.textContent = next ? "켜짐" : "꺼짐";
+    hudToggleBtn.textContent = next ? "주행 HUD 켜짐" : "주행 HUD 꺼짐";
   });
 
   function setDiagnosticsOpen(open) {
     diagnosticsPanel.hidden = !open;
     diagnosticsBtn.setAttribute("aria-expanded", String(open));
     if (!open) {
-      advancedSettings.open = false;
-      voicePreview.open = false;
-      obdSettings.open = false;
-      closeCityListbox(false);
+      diagnosticsPanel.querySelectorAll("details[open]").forEach(details => { details.open = false; });
     }
     updateStage();
   }
 
-  diagnosticsBtn.addEventListener("click", function () {
+  function setSettingsMode(mode) {
+    const testMode = mode === "test";
+    simpleSettings.hidden = testMode;
+    testSettings.hidden = !testMode;
+    (testMode ? obdTestSlot : obdSimpleSlot).append(obdConnectionCard);
+    if (openObdDiagnosticsBtn) openObdDiagnosticsBtn.hidden = testMode;
+    settingsModeButtons.forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.settingsMode === mode));
+    });
+  }
+
+  function openDiagnostics(mode) {
+    setSettingsMode(mode);
     setDiagnosticsOpen(true);
     closeDiagnosticsBtn.focus();
+    window.scrollTo(0, 0);
+  }
+
+  function showObdDiagnosis() {
+    obdDiagnostics.open = true;
+    obdDiagnostics.scrollIntoView({ block: "center" });
+    obdDiagnostics.querySelector("summary").focus({ preventScroll: true });
+  }
+
+  openObdDiagnosticsBtn?.addEventListener("click", function () {
+    setSettingsMode("test");
+    if (!connectedObd) document.getElementById("obd-test-settings").open = true;
+    showObdDiagnosis();
   });
-  closeDiagnosticsBtn.addEventListener("click", function () {
-    setDiagnosticsOpen(false);
-    diagnosticsBtn.focus();
+
+  settingsModeButtons.forEach(button => {
+    button.addEventListener("click", () => setSettingsMode(button.dataset.settingsMode));
   });
+  diagnosticsBtn.addEventListener("click", () => openDiagnostics("simple"));
+  pipStatusSettingsBtn.addEventListener("click", () => openDiagnostics(pipError ? "test" : "simple"));
+  closeDiagnosticsBtn.addEventListener("click", () => previewPipLaunch());
 
   const wakeWordForm = document.getElementById("wake-word-form");
   const wakeWordInput = document.getElementById("wake-word-input");
   const wakeWordResponse = document.getElementById("wake-word-response");
   const wakeToggle = document.getElementById("voice-wake-toggle");
+  const voiceTestBtn = document.getElementById("voice-test-btn");
   const wakeWord = /^(?:재미\s*나이|제미\s*나이)[\s,，>]*/;
   const volumeStep = 10;
   const naverMapPackage = "com.nhn.android.nmap";
@@ -267,19 +321,21 @@
   let previewMusicVolume = 40;
   let previewHomeCoordinates = null;
   let wakeTimer = null;
-  wakeWordResponse.textContent = "미리보기 음악 볼륨 " + previewMusicVolume + "%";
-
   function closeWakeWindow() {
     if (wakeTimer !== null) clearTimeout(wakeTimer);
     wakeTimer = null;
   }
 
-  wakeToggle.addEventListener("click", function () {
+  wakeToggle.addEventListener("change", function () {
     closeWakeWindow();
-    const enabled = wakeToggle.getAttribute("aria-checked") !== "true";
-    wakeToggle.setAttribute("aria-checked", String(enabled));
-    wakeToggle.textContent = enabled ? "켜짐" : "꺼짐";
-    wakeWordResponse.textContent = enabled ? "‘재미나이’ 호출 대기 중" : "미리보기 음악 볼륨 " + previewMusicVolume + "%";
+    voiceTestBtn.hidden = wakeToggle.checked;
+    wakeWordForm.hidden = !wakeToggle.checked;
+    wakeWordResponse.textContent = wakeToggle.checked ? "‘재미나이’ 호출 대기 중" : "";
+  });
+
+  voiceTestBtn.addEventListener("click", function () {
+    wakeWordForm.hidden = false;
+    wakeWordInput.focus();
   });
 
   function parseKoreanVolume(text) {
@@ -328,7 +384,7 @@
   }
 
   function voiceMapPackage() {
-    return [rightPkgInput.value.trim(), leftPkgInput.value.trim()].find(
+    return [rightPackage, leftPackage].find(
       packageName => packageName === naverMapPackage || packageName === googleMapPackage
     );
   }
@@ -387,7 +443,7 @@
     const text = wakeWordInput.value.normalize("NFKC").trim().replace(/[.!?。！？]+$/, "").trimEnd();
     const command = text.replace(wakeWord, "").replace(/\s+/g, "");
     const isWake = text.length > 0 && command.length === 0;
-    const wakeEnabled = wakeToggle.getAttribute("aria-checked") === "true";
+    const wakeEnabled = wakeToggle.checked;
     let response;
     if (isWake) {
       if (wakeEnabled) {
@@ -442,8 +498,8 @@
 
   function updateTrack() {
     const track = tracks[trackIndex];
-    trackTitleEl.textContent = simTrackTitle.textContent = track.title;
-    trackArtistEl.textContent = simTrackArtist.textContent = track.artist;
+    simTrackTitle.textContent = track.title;
+    simTrackArtist.textContent = track.artist;
     simTrackProgress.max = track.duration;
     simTrackProgress.value = track.elapsed;
     simTrackElapsed.textContent = formatTrackTime(track.elapsed);
@@ -465,13 +521,8 @@
   function setPlayback(playing) {
     isPlaying = playing;
     const action = isPlaying ? "일시정지" : "재생";
-    playPauseBtn.setAttribute("aria-label", action);
-    playPauseBtn.setAttribute("aria-pressed", String(isPlaying));
-    playPauseText.textContent = action;
-    playPauseShape.setAttribute("d", isPlaying ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M8 4l12 8-12 8z");
     simPlayPauseBtn.setAttribute("aria-label", action);
     simPlayPauseBtn.textContent = action;
-    mediaPlayBadge.textContent = isPlaying ? "재생 중" : "일시정지";
   }
 
   function togglePlayback() {
@@ -484,83 +535,114 @@
   }
 
   updateTrack();
-  playPauseBtn.addEventListener("click", togglePlayback);
   simPlayPauseBtn.addEventListener("click", togglePlayback);
-  [prevTrackBtn, simPrevTrackBtn].forEach(function (button) {
-    button.addEventListener("click", function () { skipTrack(-1); });
-  });
-  [nextTrackBtn, simNextTrackBtn].forEach(function (button) {
-    button.addEventListener("click", function () { skipTrack(1); });
-  });
+  simPrevTrackBtn.addEventListener("click", () => skipTrack(-1));
+  simNextTrackBtn.addEventListener("click", () => skipTrack(1));
+
+  function updatePipLayout() {
+    const systemSplit = pipMode === "system";
+    const ratioLabel = pipRatio.replace("-", ":");
+    root.dataset.pipMode = pipMode;
+    drivingSimStage.dataset.ratio = systemSplit ? "50-50" : pipRatio;
+    ratioToggleBtn.textContent = "비율 " + ratioLabel;
+    ratioToggleBtn.hidden = systemSplit;
+    pipModeButtons.forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.mode === pipMode));
+    });
+    const selectedMode = Array.from(pipModeButtons).find(button => button.dataset.mode === pipMode);
+    pipBasicMode.textContent = systemSplit ? "Android 시스템 분할 · 분할선에서 비율 조절" : "자유창 PIP";
+    pipTestMode.textContent = "현재 선택 · " + selectedMode.textContent;
+    pipModeStatus.textContent = selectedMode.textContent + " · 오버레이 권한 허용됨";
+  }
+
+  updatePipLayout();
+  function nextPipRatio() {
+    return pipRatio === "35-65" ? "50-50" : "35-65";
+  }
 
   ratioToggleBtn.addEventListener("click", function () {
-    const cur = pipStage.getAttribute("data-ratio");
-    const next = cur === "35-65" ? "50-50" : "35-65";
-    pipStage.dataset.ratio = drivingSimStage.dataset.ratio = next;
-    ratioToggleBtn.setAttribute("aria-pressed", String(next === "50-50"));
-    ratioToggleBtn.textContent = next === "50-50" ? "비율 50:50" : "비율 35:65";
+    const current = pipRatio.replace("-", ":");
+    const next = nextPipRatio().replace("-", ":");
+    ratioDialogMessage.textContent = "화면 비율을 " + current + "에서 " + next + "로 변경할까요? 실수 방지를 위해 확인 후 적용됩니다.";
+    ratioConfirmBtn.textContent = next + "로 변경";
+    ratioDialog.returnValue = "";
+    ratioDialog.showModal();
+  });
+
+  ratioDialog.addEventListener("close", function () {
+    if (ratioDialog.returnValue === "confirm") {
+      pipRatio = nextPipRatio();
+      updatePipLayout();
+    }
+  });
+
+  pipModeButtons.forEach(button => {
+    button.addEventListener("click", function () {
+      pipMode = button.dataset.mode;
+      pipError = "";
+      updatePipLayout();
+      updateStage();
+    });
   });
 
   swapPanesBtn.addEventListener("click", function () {
-    const swapped = pipStage.getAttribute("data-swapped") === "true";
-    const next = !swapped;
-    pipStage.dataset.swapped = drivingSimStage.dataset.swapped = String(next);
-    swapPanesBtn.setAttribute("aria-pressed", String(next));
-    updatePaneTitles();
+    [leftPackage, rightPackage] = [rightPackage, leftPackage];
+    leftPkgInput.value = leftPackage;
+    rightPkgInput.value = rightPackage;
+    updatePackagePreview();
   });
 
-  function updatePaneTitles() {
-    const swapped = pipStage.dataset.swapped === "true";
-    leftPaneTitle.textContent = (swapped ? "우측" : "좌측") + " PIP · YouTube Music";
-    rightPaneTitle.textContent = (swapped ? "좌측" : "우측") + " PIP · " + selectedMapApp.dataset.appName;
+  function previewPipLaunch(failureMessage = "") {
+    if (arranging) return;
+    pipError = "";
+    arranging = true;
+    setDiagnosticsOpen(false);
+    window.scrollTo(0, 0);
+    setTimeout(function () {
+      arranging = false;
+      pipError = failureMessage;
+      updateStage();
+      (pipError ? launchDualBtn : diagnosticsBtn).focus();
+    }, 350);
   }
 
-  launchDualBtn.addEventListener("click", function () {
-    const error = splitPackageError();
-    if (error) {
-      launchStatusText.textContent = error;
-      return;
-    }
-    launchDualBtn.setAttribute("aria-busy", "true");
-    launchDualBtn.disabled = true;
-    launchStatusText.textContent = "분할 화면을 준비하는 중입니다.";
-    setTimeout(function () {
-      launchDualBtn.removeAttribute("aria-busy");
-      launchDualBtn.disabled = false;
-      const validationError = splitPackageError();
-      if (validationError) {
-        launchStatusText.textContent = validationError;
-        return;
-      }
-      launchStatusText.textContent = "분할 화면 준비 완료";
-      showDriving = true;
-      updateStage();
-      diagnosticsBtn.focus();
-    }, 350);
-  });
-
-  launchNavBtn.addEventListener("click", function () {
-    const packageName = rightPkgInput.value.trim();
-    launchStatusText.textContent = isPackageName(packageName)
-      ? selectedMapApp.dataset.appName + "(" + packageName + ") 단독 실행 미리보기"
-      : "설정에서 지도 앱 패키지명을 확인해 주세요.";
+  launchDualBtn.addEventListener("click", () => previewPipLaunch());
+  relayoutPipBtn.addEventListener("click", () => previewPipLaunch());
+  document.getElementById("pip-test-run-btn").addEventListener("click", () => previewPipLaunch());
+  pipFailureBtn.addEventListener("click", function () {
+    const message = pipMode === "system"
+      ? "첫 앱이 시스템 분할 화면에 들어가지 못했습니다."
+      : freeformError;
+    previewPipLaunch(message);
   });
 
   simObdBtns.forEach(function (btn) {
     btn.addEventListener("click", function () {
       const temp = Number(btn.dataset.temp);
-      testCoolantTemp = temp === testCoolantTemp ? null : temp;
+      testCoolantTemp = temp;
       updateObd();
     });
+  });
+
+  obdTestStopBtn.addEventListener("click", function () {
+    testCoolantTemp = null;
+    updateObd();
+    obdScanBtn.focus();
   });
 
   obdScanBtn.addEventListener("click", function () {
     if (obdScanBtn.getAttribute("aria-busy") === "true") return;
     obdScanBtn.setAttribute("aria-busy", "true");
+    obdScanBtn.disabled = true;
+    obdScanBtn.textContent = "스캔 중...";
+    updateObd();
     obdDeviceList.hidden = true;
     obdScanStatus.textContent = "예시 기기를 검색 중입니다.";
     setTimeout(function () {
       obdScanBtn.removeAttribute("aria-busy");
+      obdScanBtn.disabled = false;
+      obdScanBtn.textContent = "DUDU OBD 검색";
+      updateObd();
       obdDeviceList.hidden = false;
       obdScanStatus.textContent = "연결할 기기를 선택하세요.";
     }, 400);
@@ -568,8 +650,9 @@
 
   obdConnectBtns.forEach(function (button) {
     button.addEventListener("click", function () {
-      connectedObd = { name: button.dataset.name, protocol: button.dataset.protocol };
+      connectedObd = { name: button.dataset.name, protocol: button.dataset.protocol, sampleCode: "P0133" };
       testCoolantTemp = null;
+      obdDtcResult = null;
       obdDeviceList.hidden = true;
       obdScanStatus.textContent = "";
       updateObd();
@@ -577,106 +660,159 @@
     });
   });
 
-  const splitSettingsStatus = document.getElementById("split-settings-status");
-
-  function isPackageName(value) {
-    return /^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(value.trim());
-  }
-
-  function splitPackageError() {
-    if (!isPackageName(leftPkgInput.value) || !isPackageName(rightPkgInput.value)) {
-      return "설정에서 음악 앱과 지도 앱의 패키지명을 확인해 주세요.";
-    }
-    return leftPkgInput.value.trim() === rightPkgInput.value.trim() ? "서로 다른 분할 앱을 선택해 주세요." : "";
-  }
-
-  function validatePackageInput(input, errorEl) {
-    const invalid = !isPackageName(input.value);
-    input.setAttribute("aria-invalid", String(invalid));
-    errorEl.hidden = !invalid;
-    splitSettingsStatus.textContent = "";
-  }
-  leftPkgInput.addEventListener("input", function () {
-    validatePackageInput(leftPkgInput, leftPkgError);
-  });
-  rightPkgInput.addEventListener("input", function () {
-    customMapPackage = rightPkgInput.value;
-    validatePackageInput(rightPkgInput, rightPkgError);
+  obdDtcRead?.addEventListener("click", function () {
+    if (!canReadObdDiagnosis()) return;
+    obdDtcResult = { code: connectedObd.sampleCode, afterClear: false };
+    updateObdDiagnosis();
   });
 
-  function updateMapApp() {
-    const isCustom = selectedMapApp.value === "custom";
-    customMapPackageFields.hidden = !isCustom;
-    rightPkgInput.value = isCustom ? customMapPackage : selectedMapApp.value;
-    validatePackageInput(rightPkgInput, rightPkgError);
-
-    const name = selectedMapApp.dataset.appName;
-    simMapAppName.textContent = name;
-    launchNavBtn.textContent = name + " 단독 실행";
-    updatePaneTitles();
-  }
-
-  mapAppChoices.forEach(function (choice) {
-    choice.addEventListener("change", function () {
-      if (!choice.checked) return;
-      selectedMapApp = choice;
-      updateMapApp();
-      simMapDestination.textContent = initialMapDestination;
-      simMapRouteStatus.textContent = initialMapStatus;
-      launchStatusText.textContent = "듀얼 PIP 실행으로 주행 화면을 열 수 있습니다.";
-    });
-  });
-  updateMapApp();
-
-  // Custom accessible listbox (replaces native select)
-  function closeCityListbox(focusTrigger) {
-    cityListbox.hidden = true;
-    cityTrigger.setAttribute("aria-expanded", "false");
-    if (focusTrigger) cityTrigger.focus();
-  }
-
-  cityTrigger.addEventListener("click", function () {
-    const open = cityListbox.hidden;
-    cityListbox.hidden = !open;
-    cityTrigger.setAttribute("aria-expanded", String(open));
-    if (open) {
-      const selected = cityOptions.find(function (o) {
-        return o.getAttribute("aria-selected") === "true";
-      }) || cityOptions[0];
-      selected.focus();
-    }
+  obdDtcClear?.addEventListener("click", function () {
+    obdDtcClearDialog.returnValue = "";
+    obdDtcClearDialog.showModal();
   });
 
-  cityOptions.forEach(function (opt, idx) {
-    opt.addEventListener("click", function () {
-      cityOptions.forEach(function (o) {
-        o.setAttribute("aria-selected", "false");
+  obdDtcClearDialog?.addEventListener("close", function () {
+    if (obdDtcClearDialog.returnValue !== "confirm" || !canReadObdDiagnosis()) return;
+    connectedObd.sampleCode = "";
+    obdDtcResult = { code: "", afterClear: true };
+    updateObdDiagnosis();
+    obdDtcRead.focus();
+  });
+
+
+  const packageForm = document.getElementById("split-package-form");
+  const packageSaveButton = packageForm.querySelector('button[type="submit"]');
+  const packageStatus = document.getElementById("split-package-status");
+
+  function updatePackagePreview() {
+    const mapNames = { [naverMapPackage]: "네이버지도", [googleMapPackage]: "Google 지도" };
+    drivingSimStage.dataset.swapped = String(Boolean(mapNames[leftPackage]));
+    simMapAppName.textContent = mapNames[voiceMapPackage()] || rightPackage;
+    simMapDestination.textContent = initialMapDestination;
+    simMapRouteStatus.textContent = initialMapStatus;
+    validatePackageDraft();
+  }
+
+  function validatePackageDraft() {
+    const left = leftPkgInput.value.trim();
+    const right = rightPkgInput.value.trim();
+    leftPkgInput.setAttribute("aria-invalid", String(!left));
+    rightPkgInput.setAttribute("aria-invalid", String(!right));
+    packageSaveButton.disabled = !left || !right || left === right;
+    packageStatus.textContent = left && left === right ? "서로 다른 좌우 앱을 지정해 주세요." : "";
+  }
+
+  packageForm.addEventListener("input", validatePackageDraft);
+  packageForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (packageSaveButton.disabled) return;
+    leftPackage = leftPkgInput.value.trim();
+    rightPackage = rightPkgInput.value.trim();
+    updatePackagePreview();
+    packageStatus.textContent = "좌우 앱 패키지를 저장했습니다.";
+  });
+  updatePackagePreview();
+
+  function wireChoices(group, onSelect) {
+    const buttons = Array.from(group.querySelectorAll("button[aria-pressed]"));
+    buttons.forEach(button => {
+      button.addEventListener("click", function () {
+        buttons.forEach(option => option.setAttribute("aria-pressed", String(option === button)));
+        onSelect?.(button);
       });
-      opt.setAttribute("aria-selected", "true");
-      fallbackCity = opt.dataset;
-      cityTrigger.textContent = "대체 도시 " + fallbackCity.city;
-      refreshWeather();
-      closeCityListbox(true);
     });
+  }
 
-    opt.addEventListener("keydown", function (e) {
-      if (e.key === "ArrowDown" || e.key === "ArrowRight") {
-        e.preventDefault();
-        cityOptions[(idx + 1) % cityOptions.length].focus();
-      } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
-        e.preventDefault();
-        cityOptions[(idx - 1 + cityOptions.length) % cityOptions.length].focus();
-      } else if (e.key === "Home") {
-        e.preventDefault();
-        cityOptions[0].focus();
-      } else if (e.key === "End") {
-        e.preventDefault();
-        cityOptions[cityOptions.length - 1].focus();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        closeCityListbox(true);
-      }
+  wireChoices(weatherCities, function (button) {
+    fallbackCity = button;
+    weatherCityEl.textContent = button.textContent;
+    useLocation = false;
+    refreshWeather();
+  });
+  wireChoices(obdModeOptions, updateObdDiagnosis);
+
+  const headlightStatus = document.getElementById("headlight-status");
+  const systemNightPreview = document.getElementById("system-night-preview");
+  const mapNightSync = document.getElementById("map-night-sync");
+  const fytBrightnessSwitch = document.getElementById("fyt-brightness-switch");
+  const mapWindow = document.querySelector(".driving-window-nav");
+  const previewBrightness = 115;
+  const defaultSystemNight = true;
+  let themeMode = "auto";
+  let simulatedHeadlights = "sensor";
+  let threshold = 115;
+  let dimmer = 0;
+
+  function updateHeadlightPreview() {
+    const brightnessNight = fytBrightnessSwitch.checked ? previewBrightness <= threshold : null;
+    const simulatedNight = simulatedHeadlights === "sensor" ? null : simulatedHeadlights === "on";
+    const headlightsNight = simulatedNight ?? brightnessNight;
+    const night = themeMode === "dark" || (themeMode === "auto" && (headlightsNight ?? defaultSystemNight));
+    const requestedSystemNight = mapNightSync.checked ? headlightsNight : null;
+    const systemNight = requestedSystemNight ?? defaultSystemNight;
+    root.dataset.theme = night ? "dark" : "light";
+    mapWindow.dataset.theme = systemNight ? "dark" : "light";
+    drivingSimStage.style.setProperty("--preview-dimmer", night ? dimmer / 100 : 0);
+    const source = simulatedHeadlights === "sensor" ? "미리보기" : "미등 " + (simulatedHeadlights === "on" ? "켜짐" : "꺼짐") + " 테스트";
+    headlightStatus.textContent = "현재 감지: " + source + " · 화면 밝기 " + previewBrightness + "/255 (미등 기준 <= " + threshold + ")";
+    const syncStatus = !mapNightSync.checked ? "연동 꺼짐"
+      : requestedSystemNight === null ? "FYT 밝기 감지 또는 미등 테스트 필요"
+      : "감지 결과와 일치";
+    systemNightPreview.textContent = "Android 테마 예시: " + (systemNight ? "야간" : "주간") + " · " + syncStatus;
+  }
+
+  updateHeadlightPreview();
+  mapNightSync.addEventListener("change", updateHeadlightPreview);
+  fytBrightnessSwitch.addEventListener("change", updateHeadlightPreview);
+  wireChoices(document.getElementById("theme-options"), function (button) {
+    themeMode = button.dataset.themeMode;
+    updateHeadlightPreview();
+  });
+  document.querySelectorAll("button[data-headlights]").forEach(button => {
+    button.addEventListener("click", function () {
+      simulatedHeadlights = button.dataset.headlights;
+      updateHeadlightPreview();
     });
+  });
+  wireChoices(document.getElementById("brightness-options"), function (button) {
+    threshold = Number(button.dataset.threshold);
+    updateHeadlightPreview();
+  });
+  wireChoices(document.getElementById("dimmer-options"), function (button) {
+    dimmer = Number(button.dataset.dimmer);
+    updateHeadlightPreview();
+  });
+
+  const permissionStatus = document.getElementById("permission-status");
+  document.getElementById("permission-controls").addEventListener("click", function (event) {
+    if (event.target.closest("button")) permissionStatus.textContent = "권한은 Android 기기 설정에서 확인하거나 변경할 수 있습니다.";
+  });
+
+  const otaForm = document.getElementById("ota-form");
+  const otaUrl = document.getElementById("ota-url");
+  const otaStatus = document.getElementById("ota-status");
+
+  function validateOtaAddress() {
+    const valid = /^https?:\/\//i.test(otaUrl.value.trim()) && otaUrl.validity.valid;
+    otaUrl.setAttribute("aria-invalid", String(!valid));
+    if (!valid) otaStatus.textContent = "http 또는 https 로 시작하는 올바른 OTA 서버 주소를 입력해 주세요.";
+    return valid;
+  }
+
+  otaForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (validateOtaAddress()) otaStatus.textContent = "미리보기에서 주소를 확인했습니다.";
+  });
+  document.getElementById("ota-reset-btn").addEventListener("click", function () {
+    otaUrl.value = otaUrl.defaultValue;
+    otaUrl.removeAttribute("aria-invalid");
+    otaStatus.textContent = "기본 OTA 주소로 복원했습니다.";
+  });
+  document.getElementById("ota-check-btn").addEventListener("click", function () {
+    if (validateOtaAddress()) otaStatus.textContent = "기기에서 OTA 업데이트를 확인할 수 있습니다.";
+  });
+  document.getElementById("ota-install-btn").addEventListener("click", function () {
+    if (validateOtaAddress()) otaStatus.textContent = "다운로드와 설치는 Android 기기에서 진행합니다.";
   });
 
   // Accessible destructive confirmation modal with focus trap
@@ -692,20 +828,6 @@
   }
 
   openDisconnectBtn.addEventListener("click", openDisconnectModal);
-  if (autoBootToggleBtn) {
-    autoBootToggleBtn.addEventListener("click", function () {
-      const next = autoBootToggleBtn.getAttribute("aria-pressed") !== "true";
-      autoBootToggleBtn.setAttribute("aria-pressed", String(next));
-      autoBootToggleBtn.textContent = "부팅 시 " + (next ? "켜짐" : "꺼짐");
-    });
-  }
-  if (autoWakeToggleBtn) {
-    autoWakeToggleBtn.addEventListener("click", function () {
-      const next = autoWakeToggleBtn.getAttribute("aria-pressed") !== "true";
-      autoWakeToggleBtn.setAttribute("aria-pressed", String(next));
-      autoWakeToggleBtn.textContent = "슬립 복귀 시 " + (next ? "켜짐" : "꺼짐");
-    });
-  }
   cancelDisconnectBtn.addEventListener("click", closeDisconnectModal);
   confirmDisconnectBtn.addEventListener("click", function () {
     connectedObd = null;
@@ -736,4 +858,12 @@
       }
     }
   });
+
+  if (initialView === "settings") {
+    const mode = new URLSearchParams(window.location.search).get("mode");
+    openDiagnostics(mode === "test" ? "test" : "simple");
+    if (mode === "test" && obdDiagnostics && window.location.hash === "#obd-diagnostics") {
+      showObdDiagnosis();
+    }
+  }
 })();

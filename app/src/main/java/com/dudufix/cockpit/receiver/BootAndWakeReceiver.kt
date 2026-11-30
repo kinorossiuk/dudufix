@@ -68,7 +68,15 @@ class BootAndWakeReceiver : BroadcastReceiver() {
 
             val autoLaunch = if (isBoot) cfg.autoLaunchOnBoot else cfg.autoLaunchOnWake
             if (autoLaunch) {
-                SplitScreenOrchestrator.launchDualSplit(context, waitForBootBinding = isBoot, automatic = true)
+                // Not a drift recovery: the launcher can briefly take focus
+                // before the two apps appear on ignition/wake, and this launch
+                // must not be canceled by that focus change.
+                SplitScreenOrchestrator.launchDualSplit(
+                    context,
+                    waitForBootBinding = isBoot,
+                    automatic = true,
+                    queueIfBusy = true
+                )
             }
         }
     }

@@ -72,6 +72,13 @@ data class ObdTelemetryState(
     val deviceAddress: String = "",
     val transportLabel: String = "",
     val lastUpdatedMillis: Long = 0L,
+    /**
+     * When the voltage was last read. Kept separately from
+     * [lastUpdatedMillis] so a working ATRV response still reaches the HUD
+     * while the ECU coolant PID is missing, without keeping a stale coolant
+     * value alive.
+     */
+    val batteryVoltageUpdatedMillis: Long = 0L,
     val errorMessage: String? = null,
     val isSimulated: Boolean = false
 ) {
@@ -101,12 +108,30 @@ internal fun computeReconnectBackoffMillis(attempt: Int): Long = when {
 }
 
 internal fun ObdTelemetryState.expireCoolant(now: Long): ObdTelemetryState {
-    if (now - lastUpdatedMillis < COOLANT_FRESHNESS_MILLIS) return this
-    if (coolantTempC == null && (status != ObdConnectionStatus.CONNECTED || errorMessage != null)) return this
+    // Legacy/simulated states may not carry a voltage timestamp; fall back to
+    // the coolant timestamp in that case. Otherwise each value expires only
+    // from its own last read.
+    val voltageUpdatedAt =
+        if (batteryVoltageUpdatedMillis > 0L) batteryVoltageUpdatedMillis else lastUpdatedMillis
+    val coolantExpired = now - lastUpdatedMillis >= COOLANT_FRESHNESS_MILLIS
+    val voltageExpired = now - voltageUpdatedAt >= COOLANT_FRESHNESS_MILLIS
+    if (!coolantExpired && !voltageExpired) return this
+
+    // A connected adapter that keeps answering ATRV but not 0105 still has a
+    // usable voltage: clear only the stale coolant and keep the live voltage.
+    val coolantCleared = coolantExpired &&
+        (coolantTempC != null || (status == ObdConnectionStatus.CONNECTED && errorMessage == null))
+    val voltageCleared = voltageExpired && batteryVoltage != null
+    if (!coolantCleared && !voltageCleared) return this
+
     return copy(
-        coolantTempC = null,
-        batteryVoltage = null,
-        errorMessage = errorMessage ?: "수온 응답을 받지 못했습니다."
+        coolantTempC = if (coolantCleared) null else coolantTempC,
+        batteryVoltage = if (voltageCleared) null else batteryVoltage,
+        errorMessage = if (coolantCleared) {
+            errorMessage ?: "수온 응답을 받지 못했습니다."
+        } else {
+            errorMessage
+        }
     )
 }
 
@@ -124,9 +149,23 @@ internal fun ObdTelemetryState.withLiveReadings(
 ): ObdTelemetryState = copy(
     coolantTempC = tempC,
     batteryVoltage = if (voltageQueried) voltage else batteryVoltage,
+    batteryVoltageUpdatedMillis = if (voltageQueried) now else batteryVoltageUpdatedMillis,
     status = ObdConnectionStatus.CONNECTED,
     lastUpdatedMillis = now,
     errorMessage = null
+)
+
+/**
+ * Applies a voltage read without touching the coolant freshness timer. Used
+ * when the adapter answers ATRV but the vehicle does not answer the coolant
+ * PID, so the stale coolant still expires while the voltage keeps updating.
+ */
+internal fun ObdTelemetryState.withLiveVoltage(
+    voltage: Double,
+    now: Long
+): ObdTelemetryState = copy(
+    batteryVoltage = voltage,
+    batteryVoltageUpdatedMillis = now
 )
 
 internal fun shouldSkipReconnect(
@@ -141,7 +180,10 @@ internal fun shouldSkipReconnect(
         return live.lastUpdatedMillis == 0L || (now - live.lastUpdatedMillis) < connectTimeoutMillis
     }
     if (!hasTransport || live.status != ObdConnectionStatus.CONNECTED) return false
-    return now - live.lastUpdatedMillis < COOLANT_FRESHNESS_MILLIS
+    // The adapter link is alive while either reading is fresh. A missing
+    // coolant PID must not force a reconnect while ATRV keeps answering.
+    val lastLiveMillis = maxOf(live.lastUpdatedMillis, live.batteryVoltageUpdatedMillis)
+    return now - lastLiveMillis < COOLANT_FRESHNESS_MILLIS
 }
 
 internal fun shouldTriggerWatchdogReconnect(
@@ -149,8 +191,13 @@ internal fun shouldTriggerWatchdogReconnect(
     config: CockpitConfig,
     hasTransport: Boolean,
     now: Long,
-    nextRetryAtMillis: Long
+    nextRetryAtMillis: Long,
+    pollLoopActive: Boolean = false
 ): Boolean {
+    // A slow poll cycle (protocol search + ATRV wait + interval) can outlast
+    // the freshness window; the loop itself handles silent adapters, so the
+    // watchdog must not restart the connection while it is still working.
+    if (pollLoopActive) return false
     if (config.obdAddress.isBlank() || config.obdMode == ObdConnectionMode.SIMULATION) return false
     if (live.status == ObdConnectionStatus.SCANNING) return false
     if (shouldSkipReconnect(live, config.obdAddress, hasTransport, now)) return false
@@ -175,6 +222,20 @@ object ObdCoolantManager {
     private const val SEARCHING_COMMAND_TIMEOUT_MILLIS = 6000L
     private const val BT_STATE_ON_SETTLE_MILLIS = 1500L
     private const val MAX_CONSECUTIVE_MISSES = 6
+
+    /**
+     * A link is only declared dead after this many cycles in which neither the
+     * coolant PID nor ATRV produced a value, even when the coolant miss
+     * counter is already past [MAX_CONSECUTIVE_MISSES].
+     */
+    private const val SILENT_ADAPTER_FAIL_CYCLES = 2
+
+    /**
+     * The watchdog may take over a poll loop that has not refreshed its
+     * heartbeat for this long, even if the loop coroutine is still "active"
+     * (for example stuck in a socket read).
+     */
+    private const val POLL_LOOP_STALL_MILLIS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -212,6 +273,19 @@ object ObdCoolantManager {
     private var activeScanCallback: ScanCallback? = null
     private var scanJob: Job? = null
     private var pollJob: Job? = null
+
+    /**
+     * Connection id of the poll loop currently issuing commands, plus a
+     * heartbeat refreshed every cycle. A slow cycle (coolant protocol search +
+     * ATRV wait + interval) can exceed the data freshness window, so the
+     * watchdog must not reconnect while this loop is making progress. If the
+     * loop stops refreshing the heartbeat (for example a socket read that never
+     * terminates), the watchdog is allowed to recover it again.
+     */
+    @Volatile
+    private var pollLoopConnectionId = -1L
+    @Volatile
+    private var pollLoopHeartbeatMillis = 0L
     private var btRecoveryJob: Job? = null
     private var sppSocket: BluetoothSocket? = null
 
@@ -305,7 +379,15 @@ object ObdCoolantManager {
                 _telemetry.update { it.expireCoolant(now) }
                 val cfg = cachedConfig ?: CockpitPreferences(ctx).load().also { cachedConfig = it }
                 val hasTransport = gatt != null || sppSocket != null
-                if (shouldTriggerWatchdogReconnect(_telemetry.value, cfg, hasTransport, now, nextReconnectAtMillis)) {
+                if (shouldTriggerWatchdogReconnect(
+                        _telemetry.value,
+                        cfg,
+                        hasTransport,
+                        now,
+                        nextReconnectAtMillis,
+                        pollLoopActive = isPollLoopActive()
+                    )
+                ) {
                     val btReady = hasBluetoothPermissions(ctx) && getBluetoothAdapter(ctx)?.isEnabled == true
                     if (!btReady) {
                         scheduleReconnectBackoff(now)
@@ -325,6 +407,7 @@ object ObdCoolantManager {
         _telemetry.update { it.expireCoolant(now) }
         val live = _telemetry.value
         val hasTransport = gatt != null || sppSocket != null
+        if (isPollLoopActive()) return
         if (shouldSkipReconnect(live, config.obdAddress, hasTransport, now)) return
         nextReconnectAtMillis = 0L
         connectInternal(context, config.obdAddress, config.obdName, config.obdMode, isAutoRetry = true)
@@ -735,14 +818,17 @@ object ObdCoolantManager {
         gattReady = true
         pollJob?.cancel()
         pollJob = scope.launch {
+            pollLoopConnectionId = id
+            pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
             try {
                 initElm327OverBle(id)
                 markConnected(device, id, "BLE GATT")
-                var cycle = 0
                 var consecutiveMisses = 0
+                var consecutiveSilentCycles = 0
                 var consecutiveWriteFailures = 0
                 var needsProtocolSearch = true
                 while (isActive && gattReady && connectionId.get() == id) {
+                    pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val coolantRaw = sendBleCommand(id, "0105\r", cmdTimeout)
                     if (coolantRaw == null) {
@@ -755,34 +841,53 @@ object ObdCoolantManager {
                         consecutiveWriteFailures = 0
                     }
                     val tempC = coolantRaw?.let(Elm327Parser::parseCoolantTempCelsius)
-                    val voltageQueried = cycle % 4 == 0 && coolantRaw != null
-                    val voltage = if (voltageQueried) {
+                    // Read the voltage every cycle so it has its own freshness
+                    // window. It must not disappear because the coolant PID is
+                    // slow or unsupported, and an old voltage must not stay on
+                    // screen just because a fresh coolant value arrived.
+                    val voltage = if (coolantRaw != null) {
                         sendBleCommand(id, "ATRV\r")?.let(Elm327Parser::parseBatteryVoltage)
                     } else null
                     if (tempC != null) {
                         consecutiveMisses = 0
+                        consecutiveSilentCycles = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage, voltageQueried)
+                        publishCoolant(id, tempC, voltage, true)
                     } else {
+                        if (voltage != null) {
+                            publishVoltage(id, voltage)
+                            consecutiveSilentCycles = 0
+                        } else {
+                            consecutiveSilentCycles++
+                        }
                         consecutiveMisses++
                         if (consecutiveMisses == 2) {
                             sendBleCommand(id, "ATPC\r")
                             delay(150L)
                             initElm327OverBle(id)
                             needsProtocolSearch = true
-                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) {
+                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
+                            consecutiveSilentCycles >= SILENT_ADAPTER_FAIL_CYCLES
+                        ) {
+                            // Only a silent adapter is a connection failure.
+                            // While ATRV still answers, keep the link and the
+                            // live voltage and keep retrying the coolant PID.
                             failBle(device, id, false, "수온 응답을 받지 못했습니다.")
                             return@launch
                         }
                     }
                     runPendingDiagnosis(id) { sendBleCommand(id, it) }
-                    cycle++
                     delay(POLL_INTERVAL_MILLIS)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 failBle(device, id, false, "BLE OBD 통신 실패: ${error.message ?: "응답 없음"}")
+            } finally {
+                if (pollLoopConnectionId == id) {
+                    pollLoopConnectionId = -1L
+                    pollLoopHeartbeatMillis = 0L
+                }
             }
         }
     }
@@ -809,6 +914,18 @@ object ObdCoolantManager {
         _telemetry.update { state ->
             if (connectionId.get() != id) state else state.withLiveReadings(tempC, voltage, voltageQueried, now)
         }
+    }
+
+    private fun publishVoltage(id: Long, voltage: Double) {
+        val now = SystemClock.elapsedRealtime()
+        _telemetry.update { state ->
+            if (connectionId.get() != id) state else state.withLiveVoltage(voltage, now)
+        }
+    }
+
+    private fun isPollLoopActive(): Boolean {
+        if (pollLoopConnectionId < 0L || pollLoopConnectionId != connectionId.get()) return false
+        return SystemClock.elapsedRealtime() - pollLoopHeartbeatMillis < POLL_LOOP_STALL_MILLIS
     }
 
     private suspend fun initElm327OverBle(id: Long) {
@@ -889,6 +1006,11 @@ object ObdCoolantManager {
                     openSppSocket(device.createRfcommSocketToServiceRecord(BleUartProfileResolver.SPP_UUID), id)
                 }
                 socket = connectedSocket
+                // Mark polling active only after the socket is connected. The
+                // connect() call itself can block past the 12 s CONNECTING
+                // timeout, and the watchdog must still be able to retry then.
+                pollLoopConnectionId = id
+                pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                 val outStream = connectedSocket.outputStream
                 val inStream = connectedSocket.inputStream
 
@@ -901,6 +1023,15 @@ object ObdCoolantManager {
                     val buf = StringBuilder()
                     val readStart = SystemClock.elapsedRealtime()
                     while (isActive) {
+                        val effectiveTimeout = if (buf.contains("SEARCHING", ignoreCase = true)) {
+                            maxOf(timeoutMillis, SEARCHING_COMMAND_TIMEOUT_MILLIS)
+                        } else {
+                            timeoutMillis
+                        }
+                        // Check the timeout on every iteration. An adapter that
+                        // keeps streaming bytes without the '>' terminator
+                        // would otherwise spin here forever and block recovery.
+                        if (SystemClock.elapsedRealtime() - readStart >= effectiveTimeout) break
                         if (inStream.available() > 0) {
                             val b = inStream.read()
                             if (b < 0) break
@@ -908,12 +1039,6 @@ object ObdCoolantManager {
                             buf.append(ch)
                             if (ch == '>') break
                         } else {
-                            val effectiveTimeout = if (buf.contains("SEARCHING", ignoreCase = true)) {
-                                maxOf(timeoutMillis, SEARCHING_COMMAND_TIMEOUT_MILLIS)
-                            } else {
-                                timeoutMillis
-                            }
-                            if (SystemClock.elapsedRealtime() - readStart >= effectiveTimeout) break
                             delay(25L)
                         }
                     }
@@ -931,33 +1056,46 @@ object ObdCoolantManager {
 
                 initSppElm()
                 markConnected(device, id, "RFCOMM SPP")
-                var cycle = 0
                 var consecutiveMisses = 0
+                var consecutiveSilentCycles = 0
                 var needsProtocolSearch = true
                 while (isActive && connectedSocket.isConnected && connectionId.get() == id) {
+                    pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val tempC = Elm327Parser.parseCoolantTempCelsius(sendSpp("0105\r", cmdTimeout))
-                    val voltageQueried = cycle % 4 == 0
-                    val voltage = if (voltageQueried) Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r")) else null
+                    // Voltage is read every cycle with its own freshness; a
+                    // missing coolant PID must not hide the live voltage and a
+                    // fresh coolant must not keep an old voltage.
+                    val voltage = Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r"))
                     if (tempC != null) {
                         consecutiveMisses = 0
+                        consecutiveSilentCycles = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage, voltageQueried)
+                        publishCoolant(id, tempC, voltage, true)
                     } else {
+                        if (voltage != null) {
+                            publishVoltage(id, voltage)
+                            consecutiveSilentCycles = 0
+                        } else {
+                            consecutiveSilentCycles++
+                        }
                         consecutiveMisses++
                         if (consecutiveMisses == 2) {
                             sendSpp("ATPC\r")
                             delay(150L)
                             initSppElm()
                             needsProtocolSearch = true
-                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) {
+                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
+                            consecutiveSilentCycles >= SILENT_ADAPTER_FAIL_CYCLES
+                        ) {
+                            // The adapter answered ATRV: keep the link and the
+                            // voltage. Only a silent adapter fails.
                             updateConnectionError(id, "수온 응답을 받지 못했습니다.")
                             scheduleReconnectBackoff()
                             return@launch
                         }
                     }
                     runPendingDiagnosis(id) { sendSpp(it) }
-                    cycle++
                     delay(POLL_INTERVAL_MILLIS)
                 }
                 if (isActive) {
@@ -970,6 +1108,10 @@ object ObdCoolantManager {
                 updateConnectionError(id, "OBD 연결 실패: ${error.message ?: "응답 없음"}")
                 scheduleReconnectBackoff()
             } finally {
+                if (pollLoopConnectionId == id) {
+                    pollLoopConnectionId = -1L
+                    pollLoopHeartbeatMillis = 0L
+                }
                 socket?.let(::releaseSppSocket)
             }
         }

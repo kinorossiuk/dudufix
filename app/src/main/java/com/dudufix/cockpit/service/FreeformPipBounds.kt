@@ -177,6 +177,38 @@ internal fun boundsRoughlyMatch(
         kotlin.math.abs(actualBottom - expected.bottom) <= tolerancePx
 }
 
+/**
+ * Slack allowed for the status-bar/top-bar rounding difference between the
+ * measured layout and the real overlay window.
+ */
+internal const val TOP_BAR_INTRUSION_TOLERANCE_PX = 2
+
+/**
+ * The bottom edge of the overlay menu is the top edge of the app panes.
+ * Position tolerance may let a pane drift sideways or down, but a pane that
+ * starts above that line covers the Settings / PIP relayout buttons and must
+ * never be accepted as a valid layout.
+ */
+internal fun intrudesTopBar(
+    window: FreeformWindowRect,
+    menuBottomPx: Int,
+    tolerancePx: Int = TOP_BAR_INTRUSION_TOLERANCE_PX
+): Boolean = window.top < menuBottomPx - tolerancePx
+
+/**
+ * Single position tolerance shared by the launch, "PIP relayout" and automatic
+ * drift recovery paths. If these disagree, recovery can request a relayout
+ * that the launch path then skips as "already matching".
+ */
+internal const val FREEFORM_LAYOUT_TOLERANCE_PX = 8
+
+/**
+ * Panes may meet at the seam, but a real overlap would cover part of an app.
+ * The seam guard matters because two panes can each stay within the position
+ * tolerance while overlapping by more than 20 px in the middle.
+ */
+internal const val FREEFORM_SEAM_OVERLAP_TOLERANCE_PX = 2
+
 internal fun measureFreeformScreenSize(context: Context): Pair<Int, Int> {
     val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     if (wm != null) {

@@ -17,7 +17,9 @@ import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,9 +45,23 @@ internal class SplitLaunchGate(private val automaticCooldownMillis: Long) {
         return true
     }
 
+    fun isLaunching(): Boolean = launching
+
     fun finish(now: Long) {
         launching = false
         nextAutomaticLaunchMillis = now + automaticCooldownMillis
+    }
+
+    /**
+     * Releases the gate without starting (and without keeping) an automatic
+     * cooldown. Used when an automatic recovery is canceled by the driver
+     * leaving PIP, and before running a wake/boot launch that was queued while
+     * a relayout was in progress: neither may be ignored by the cooldown
+     * window that belonged to the previous launch.
+     */
+    fun abort() {
+        launching = false
+        nextAutomaticLaunchMillis = 0L
     }
 }
 
@@ -63,6 +79,8 @@ object SplitScreenOrchestrator {
     private const val REBIND_POLL_ATTEMPTS = 14
     private const val BOOT_SYSTEMUI_SETTLE_MILLIS = 1200L
     private const val FREEFORM_PANE_TIMEOUT_MILLIS = 5000L
+    private const val FREEFORM_TOP_BAR_TIMEOUT_MILLIS = 5000L
+    private const val RECOVERY_LEAVE_GRACE_MILLIS = 1500L
     private const val TAG = "DudufixPip"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -73,6 +91,82 @@ object SplitScreenOrchestrator {
     @Volatile
     private var exitingSplitForCockpit: Boolean = false
 
+    /**
+     * True only while this app owns a freeform PIP pair that is still the
+     * driver's active layout. It is cleared as soon as the driver leaves the
+     * pair (home screen, another app) or a new launch starts, so a later
+     * single-app launch is never forced back into PIP.
+     */
+    @Volatile
+    private var freeformPipSessionActive: Boolean = false
+
+    private var launchJob: Job? = null
+    @Volatile
+    private var currentLaunchCancellable: Boolean = false
+    @Volatile
+    private var currentLaunchWakeLike: Boolean = false
+    @Volatile
+    private var automaticLaunchCanceled: Boolean = false
+    @Volatile
+    private var recoveryLeavePending: Boolean = false
+    private var pendingRecoveryCancelJob: Job? = null
+    private var pendingLaunch: (() -> Unit)? = null
+
+    fun isFreeformPipSessionActive(): Boolean = freeformPipSessionActive
+
+    fun clearFreeformPipSession() {
+        freeformPipSessionActive = false
+    }
+
+    /**
+     * The driver left the pair. Drop the session and stop an in-flight drift
+     * recovery, otherwise it keeps moving windows and can open the failure
+     * screen on top of the home screen.
+     *
+     * Boot and wake auto launches are deliberately not cancellable: during
+     * ignition or sleep wake the launcher can briefly get focus before the two
+     * apps appear, and canceling there would drop the scheduled PIP restore.
+     *
+     * [homeFocus] is true only when the outside focus is the home launcher.
+     * The relayout itself can flash the launcher while it closes and reopens
+     * the two windows, so only that case gets a short grace before the cancel.
+     * Switching to any other app cancels immediately, otherwise a recovery
+     * that is reopening the windows could cover the new screen.
+     */
+    fun leaveFreeformPipSession(homeFocus: Boolean) {
+        freeformPipSessionActive = false
+        val job = launchJob ?: return
+        if (!currentLaunchCancellable || !job.isActive) return
+        if (!homeFocus) {
+            pendingRecoveryCancelJob?.cancel()
+            pendingRecoveryCancelJob = null
+            recoveryLeavePending = true
+            automaticLaunchCanceled = true
+            job.cancel()
+            return
+        }
+        recoveryLeavePending = true
+        if (pendingRecoveryCancelJob?.isActive == true) return
+        pendingRecoveryCancelJob = scope.launch {
+            delay(RECOVERY_LEAVE_GRACE_MILLIS)
+            if (job.isActive) {
+                automaticLaunchCanceled = true
+                job.cancel()
+            }
+            recoveryLeavePending = false
+        }
+    }
+
+    /**
+     * Focus returned to one of the PIP apps. A leave-cancellation that was only
+     * caused by the relayout's transient launcher focus is dropped.
+     */
+    fun onFreeformPairFocused() {
+        recoveryLeavePending = false
+        pendingRecoveryCancelJob?.cancel()
+        pendingRecoveryCancelJob = null
+    }
+
     private val _launchResult = MutableStateFlow<SplitLaunchResult>(SplitLaunchResult.Idle)
     val launchResult: StateFlow<SplitLaunchResult> = _launchResult.asStateFlow()
 
@@ -81,6 +175,7 @@ object SplitScreenOrchestrator {
     }
 
     fun clearStatus() {
+        clearFreeformPipSession()
         if (_launchResult.value !is SplitLaunchResult.Launching) {
             _launchResult.value = SplitLaunchResult.Idle
         }
@@ -171,11 +266,44 @@ object SplitScreenOrchestrator {
         context: Context,
         waitForBootBinding: Boolean = false,
         automatic: Boolean = false,
-        forceResize: Boolean = false
+        forceResize: Boolean = false,
+        cancellableRecovery: Boolean = false,
+        queueIfBusy: Boolean = false
     ) {
         val appContext = context.applicationContext
-        scope.launch {
-            if (!launchGate.tryStart(automatic, SystemClock.elapsedRealtime())) return@launch
+        if (launchGate.isLaunching()) {
+            // A screen-on/boot broadcast is delivered to both the HUD and the
+            // accessibility service, so the same wake signal can arrive twice.
+            // If the running launch is itself a wake/boot launch, the duplicate
+            // must be dropped instead of queued: queueing it would run the
+            // split a second time and can toggle system split screen off.
+            if (shouldQueueWakeLaunch(queueIfBusy, currentLaunchWakeLike)) {
+                // A wake/boot signal that arrives while a relayout is closing
+                // and reopening the windows must run once that relayout ends,
+                // instead of being dropped by the launch gate.
+                pendingLaunch = {
+                    launchDualSplit(
+                        context = appContext,
+                        waitForBootBinding = waitForBootBinding,
+                        automatic = automatic,
+                        forceResize = forceResize,
+                        cancellableRecovery = cancellableRecovery,
+                        queueIfBusy = true
+                    )
+                }
+            }
+            return
+        }
+        if (!launchGate.tryStart(automatic, SystemClock.elapsedRealtime())) return
+        currentLaunchCancellable = cancellableRecovery
+        currentLaunchWakeLike = queueIfBusy
+        automaticLaunchCanceled = false
+        recoveryLeavePending = false
+        pendingRecoveryCancelJob?.cancel()
+        pendingRecoveryCancelJob = null
+        // Start synchronously so cancellation always reaches the try/finally
+        // below and the launch gate can never be left locked.
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 requestDualSplit(appContext, waitForBootBinding, forceResize)
             } catch (cancelled: CancellationException) {
@@ -183,9 +311,29 @@ object SplitScreenOrchestrator {
             } catch (error: Exception) {
                 _launchResult.value = SplitLaunchResult.Error("듀얼 분할 실행 오류: ${error.message ?: "알 수 없는 오류"}")
             } finally {
-                launchGate.finish(SystemClock.elapsedRealtime())
+                val canceled = currentLaunchCancellable && automaticLaunchCanceled
+                val queued = pendingLaunch
+                pendingLaunch = null
+                // A queued wake launch continues this work immediately, so it
+                // must not be blocked by the automatic cooldown.
+                if (canceled || queued != null) {
+                    launchGate.abort()
+                } else {
+                    launchGate.finish(SystemClock.elapsedRealtime())
+                }
+                currentLaunchCancellable = false
+                currentLaunchWakeLike = false
+                launchJob = null
+                recoveryLeavePending = false
+                pendingRecoveryCancelJob?.cancel()
+                pendingRecoveryCancelJob = null
+                if (_launchResult.value is SplitLaunchResult.Launching) {
+                    _launchResult.value = SplitLaunchResult.Idle
+                }
+                queued?.invoke()
             }
         }
+        launchJob = job.takeIf { it.isActive }
     }
 
     private suspend fun requestDualSplit(
@@ -194,6 +342,9 @@ object SplitScreenOrchestrator {
         forceResize: Boolean
     ) {
         val appCtx = context.applicationContext
+        // Any new launch starts from scratch; recovery is re-armed only after
+        // the freeform pair actually reaches the finished state below.
+        clearFreeformPipSession()
         val cfg = CockpitPreferences(appCtx).load()
         val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage)
         val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage)
@@ -244,7 +395,7 @@ object SplitScreenOrchestrator {
         val layout = computeActiveFreeformPipLayout(context, cfg.splitRatio.leftWeight)
         val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         val bounds = expected[packageName] ?: return
-        if (!service.doVisibleWindowsMatchBounds(expected)) return
+        if (!service.doVisibleWindowsMatchFreeformLayout(expected)) return
         val intent = freeformLaunchIntent(context, packageName) ?: return
         runCatching { service.startActivity(intent, buildFreeformActivityOptionsBundle(bounds.toAndroidRect())) }
     }
@@ -267,9 +418,15 @@ object SplitScreenOrchestrator {
             _launchResult.value = SplitLaunchResult.Error("런처 인텐트를 생성할 수 없습니다.")
             return
         }
-        if (Settings.canDrawOverlays(service)) {
-            runCatching { DudufixHudOverlayService.startOrUpdate(service) }
+        if (!Settings.canDrawOverlays(service)) {
+            showLaunchFailure(
+                service,
+                "상단 설정·PIP 다시 배치 메뉴를 표시하려면 '다른 앱 위에 표시' 권한이 필요합니다. 권한을 허용한 뒤 듀얼 PIP를 다시 실행하세요."
+            )
+            return
         }
+        runCatching { DudufixHudOverlayService.startOrUpdate(service) }
+            .onFailure { Log.w(TAG, "Could not start the freeform top bar", it) }
 
         val layout = computeActiveFreeformPipLayout(service.applicationContext, cfg.splitRatio.leftWeight)
         val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
@@ -278,19 +435,39 @@ object SplitScreenOrchestrator {
             if (cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
-            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, forceResize)) {
+            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize)) {
                 showLaunchFailure(service, "좌측 앱이 지정된 자유창에 열리지 않았습니다. FYT 자유창 설정과 재부팅 여부를 확인하세요.")
                 return
             }
-            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, forceResize) ||
+            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize) ||
                 !awaitWindowBounds(service, expected)
             ) {
                 showLaunchFailure(service, "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다. FYT 자유창 설정을 확인하세요.")
                 return
             }
 
-            _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+            // The apps are launched while the bar is hidden so it cannot
+            // interfere with their window placement. Reveal it before
+            // reporting success, and require the final state to show both
+            // panes and the actual action buttons together: either one can
+            // change while the other is being awaited.
+            DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
+            val layoutAndMenuVisible = awaitWindowLayout(FREEFORM_TOP_BAR_TIMEOUT_MILLIS) {
+                service.doVisibleWindowsMatchFreeformLayout(expected) &&
+                    DudufixHudOverlayService.isFreeformTopBarVisible()
+            }
+            if (!layoutAndMenuVisible) {
+                showLaunchFailure(service, "두 앱과 상단 설정·PIP 다시 배치 메뉴를 동시에 확인하지 못했습니다. 다른 앱 위에 표시 권한과 FYT 자유창 설정을 확인한 뒤 다시 실행하세요.")
+                return
+            }
+
             val focusedPackage = service.captureFreeformWindowSnapshot(expected.keys)?.focusedPackage
+            _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+            // Boot/wake/user launches arm recovery even if the launcher briefly
+            // holds focus right as the pair appears. Only a drift recovery,
+            // which can be canceled mid-flight, re-checks the focus.
+            freeformPipSessionActive = !currentLaunchCancellable ||
+                shouldArmFreeformPipSession(focusedPackage, leftPkg, rightPkg)
             DudufixHudOverlayService.notifySeamLayoutUpdated(focusedRight = focusedPackage != leftPkg)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -307,16 +484,36 @@ object SplitScreenOrchestrator {
         packageName: String,
         intent: Intent,
         bounds: FreeformWindowRect,
+        expectedLayout: Map<String, FreeformWindowRect>,
         forceResize: Boolean
     ): Boolean {
         val expected = mapOf(packageName to bounds)
-        if (service.doVisibleWindowsMatchBounds(expected)) return true
+        // Decide before opening the app whether this pane needs to be launched
+        // at all. A pane that is already in place must not be restarted just
+        // because the other pane is missing or broken: only the missing pane
+        // is opened. A seam overlap between two placed panes is still rejected
+        // so the shared layout gets a real relayout attempt.
+        val before = service.captureFreeformWindowSnapshot(expectedLayout.keys)
+        if (before != null && canAcceptFreeformPanePlacement(before, packageName, expectedLayout)) {
+            return true
+        }
 
         val options = buildFreeformActivityOptionsBundle(bounds.toAndroidRect())
         service.startActivity(intent, options)
-        if (awaitWindowBounds(service, expected)) return true
+        if (awaitWindowBounds(service, expected)) {
+            val placedSnapshot = service.captureFreeformWindowSnapshot(expectedLayout.keys)
+            if (placedSnapshot != null &&
+                canAcceptFreeformPanePlacement(placedSnapshot, packageName, expectedLayout)
+            ) {
+                return true
+            }
+            // The pane itself is in place but the pair still overlaps at the
+            // seam, so fall through to the forced relayout instead of
+            // reporting success and then failing the combined final check.
+            Log.w(TAG, "Shared layout still invalid after placing $packageName; forcing relayout")
+        }
 
-        val snapshot = service.captureFreeformWindowSnapshot(expected.keys)
+        val snapshot = service.captureFreeformWindowSnapshot(expectedLayout.keys)
         val actual = snapshot?.visibleBoundsByPackage?.get(packageName) ?: return false
         Log.w(TAG, "Unexpected window for ${packageName}: expected=${bounds}, actual=${actual}")
 
@@ -345,10 +542,14 @@ object SplitScreenOrchestrator {
         service: DudufixSplitAccessibilityService,
         expected: Map<String, FreeformWindowRect>
     ): Boolean = awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS) {
-        service.doVisibleWindowsMatchBounds(expected)
+        service.doVisibleWindowsMatchFreeformLayout(expected)
     }
 
     private fun showLaunchFailure(service: DudufixSplitAccessibilityService, message: String) {
+        // A canceled or leaving drift recovery must not reopen the Cockpit
+        // error screen over whatever the driver switched to (for example home).
+        if (currentLaunchCancellable && (automaticLaunchCanceled || recoveryLeavePending)) return
+        clearFreeformPipSession()
         _launchResult.value = SplitLaunchResult.Error(message)
         val cockpitIntent = Intent(service, MainActivity::class.java).apply {
             action = MainActivity.ACTION_SHOW_PIP_STATUS
@@ -389,13 +590,33 @@ object SplitScreenOrchestrator {
         if (cfg.hudEnabled && Settings.canDrawOverlays(appCtx)) {
             runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
         }
+        val (screenWidth, screenHeight) = measureFreeformScreenSize(appCtx)
+        val splitExtent = if (isLandscape) screenWidth else screenHeight
+        val packages = setOf(leftPkg, rightPkg)
+        val currentWindows = service.captureFreeformWindowSnapshot(packages)
+        val freeformLayout = computeActiveFreeformPipLayout(appCtx, cfg.splitRatio.leftWeight)
+        if (currentWindows != null &&
+            isAlreadySystemSplitLayout(
+                snapshot = currentWindows,
+                expectedFreeform = mapOf(
+                    leftPkg to freeformLayout.leftBounds,
+                    rightPkg to freeformLayout.rightBounds
+                ),
+                isLandscape = isLandscape,
+                splitExtent = splitExtent
+            )
+        ) {
+            // The pair survived sleep or was already split. Android 10's split
+            // toggle would close an existing split, so accept the current
+            // layout without calling it again. The app's own freeform PIP pair
+            // is side-by-side too, so isAlreadySystemSplitLayout excludes it.
+            _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+            return
+        }
         if (cockpitInMultiWindow) {
             service.triggerSplitScreen()
             delay(SPLIT_EXIT_SETTLE_MILLIS)
         }
-        val (screenWidth, screenHeight) = measureFreeformScreenSize(appCtx)
-        val splitExtent = if (isLandscape) screenWidth else screenHeight
-        val packages = setOf(leftPkg, rightPkg)
         service.startActivity(firstIntent)
         if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
                 service.resolveFocusedApplicationPackage() == firstPkg
@@ -518,6 +739,29 @@ internal fun isPrimaryDockOnRight(rotation: Int, isLandscape: Boolean): Boolean 
     return rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_270
 }
 
+/**
+ * A screen-on/boot broadcast reaches both the HUD and the accessibility
+ * service, so the same wake signal can be delivered twice. While a wake launch
+ * is already running the duplicate must be dropped; only a wake request that
+ * arrives during a different launch (manual or drift recovery) is queued so it
+ * runs after that launch finishes.
+ */
+internal fun shouldQueueWakeLaunch(queueIfBusy: Boolean, currentLaunchWakeLike: Boolean): Boolean =
+    queueIfBusy && !currentLaunchWakeLike
+
+/**
+ * A finished launch arms drift recovery only when one of the two apps is
+ * focused. If the driver left for the home screen (or another app) while the
+ * launch was still running, the pair must not become recoverable afterwards.
+ * A temporarily unknown focus is treated as success so recovery is not lost on
+ * devices where the root node cannot be read.
+ */
+internal fun shouldArmFreeformPipSession(
+    focusedPackage: String?,
+    leftPackage: String,
+    rightPackage: String
+): Boolean = focusedPackage == null || focusedPackage == leftPackage || focusedPackage == rightPackage
+
 internal fun resolveSplitLaunchOrder(
     leftPkg: String,
     rightPkg: String,
@@ -547,4 +791,53 @@ internal fun areSystemSplitPanes(
     val gap = if (isLandscape) second.left - first.right else second.top - first.bottom
     val totalExtent = if (isLandscape) second.right - first.left else second.bottom - first.top
     return gap in -(splitExtent / 50)..(splitExtent / 10) && totalExtent >= splitExtent * 3 / 4
+}
+
+/**
+ * Order-independent check used before re-entering split screen: the system can
+ * place the two apps in either physical order depending on the dock side, and
+ * toggling an already-open split on Android 10 closes it.
+ */
+internal fun areTwoSystemSplitPanes(
+    first: FreeformWindowRect?,
+    second: FreeformWindowRect?,
+    isLandscape: Boolean,
+    splitExtent: Int
+): Boolean {
+    if (first == null || second == null) return false
+    val left = if (first.left <= second.left) first else second
+    val right = if (first.left <= second.left) second else first
+    return areSystemSplitPanes(left, right, isLandscape, splitExtent)
+}
+
+/**
+ * True only when the two windows really are in an Android system split.
+ *
+ * The app's own freeform PIP pair is also side-by-side, roughly half width and
+ * full height, so pane geometry alone would misclassify it. Freeform panes
+ * start below the 46 dp top menu (and normally match the app's computed
+ * freeform bounds), so those cases are rejected; only windows that sit at the
+ * top of the split area are accepted as an existing system split.
+ */
+internal fun isAlreadySystemSplitLayout(
+    snapshot: FreeformWindowSnapshot,
+    expectedFreeform: Map<String, FreeformWindowRect>,
+    isLandscape: Boolean,
+    splitExtent: Int
+): Boolean {
+    val bounds = snapshot.visibleBoundsByPackage
+    val leftPkg = expectedFreeform.keys.elementAtOrNull(0) ?: return false
+    val rightPkg = expectedFreeform.keys.elementAtOrNull(1) ?: return false
+    val left = bounds[leftPkg] ?: return false
+    val right = bounds[rightPkg] ?: return false
+
+    if (doesSnapshotMatchFreeformLayout(snapshot, expectedFreeform)) return false
+    val freeformTop = minOf(
+        expectedFreeform.getValue(leftPkg).top,
+        expectedFreeform.getValue(rightPkg).top
+    )
+    val actualTop = minOf(left.top, right.top)
+    if (actualTop >= freeformTop - FREEFORM_LAYOUT_TOLERANCE_PX) return false
+
+    return areTwoSystemSplitPanes(left, right, isLandscape, splitExtent)
 }
