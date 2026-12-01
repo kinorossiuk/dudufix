@@ -109,6 +109,14 @@ object SplitScreenOrchestrator {
     private var automaticLaunchCanceled: Boolean = false
     @Volatile
     private var recoveryLeavePending: Boolean = false
+
+    /**
+     * True only after this app itself finished a system split launch. Used to
+     * decide whether side-by-side windows may be treated as an already-open
+     * system split instead of the app's own freeform PIP pair.
+     */
+    @Volatile
+    private var lastLaunchWasSystemSplit: Boolean = false
     private var pendingRecoveryCancelJob: Job? = null
     private var pendingLaunch: (() -> Unit)? = null
 
@@ -174,8 +182,10 @@ object SplitScreenOrchestrator {
         cockpitInMultiWindow = inMultiWindow
     }
 
-    fun clearStatus() {
+    fun clearStatus(prefs: CockpitPreferences? = null) {
         clearFreeformPipSession()
+        lastLaunchWasSystemSplit = false
+        prefs?.setLastLaunchWasSystemSplit(false)
         if (_launchResult.value !is SplitLaunchResult.Launching) {
             _launchResult.value = SplitLaunchResult.Idle
         }
@@ -463,6 +473,8 @@ object SplitScreenOrchestrator {
 
             val focusedPackage = service.captureFreeformWindowSnapshot(expected.keys)?.focusedPackage
             _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
+            lastLaunchWasSystemSplit = false
+            CockpitPreferences(service.applicationContext).setLastLaunchWasSystemSplit(false)
             // Boot/wake/user launches arm recovery even if the launcher briefly
             // holds focus right as the pair appears. Only a drift recovery,
             // which can be canceled mid-flight, re-checks the focus.
@@ -595,6 +607,10 @@ object SplitScreenOrchestrator {
         val packages = setOf(leftPkg, rightPkg)
         val currentWindows = service.captureFreeformWindowSnapshot(packages)
         val freeformLayout = computeActiveFreeformPipLayout(appCtx, cfg.splitRatio.leftWeight)
+        // Survives a process restart: an already-open system split from before
+        // must still be recognised after the HUD/accessibility service is
+        // recreated, otherwise the toggle can close it.
+        val persistedSystemSplit = CockpitPreferences(appCtx).lastLaunchWasSystemSplit()
         if (currentWindows != null &&
             isAlreadySystemSplitLayout(
                 snapshot = currentWindows,
@@ -603,13 +619,17 @@ object SplitScreenOrchestrator {
                     rightPkg to freeformLayout.rightBounds
                 ),
                 isLandscape = isLandscape,
-                splitExtent = splitExtent
+                splitExtent = splitExtent,
+                lastLaunchWasSystemSplit = lastLaunchWasSystemSplit || persistedSystemSplit,
+                freeformChromeDetected = service.hasFreeformWindowChrome(packages)
             )
         ) {
             // The pair survived sleep or was already split. Android 10's split
             // toggle would close an existing split, so accept the current
             // layout without calling it again. The app's own freeform PIP pair
             // is side-by-side too, so isAlreadySystemSplitLayout excludes it.
+            lastLaunchWasSystemSplit = true
+            CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
             _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
             return
         }
@@ -651,6 +671,8 @@ object SplitScreenOrchestrator {
             showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
             return
         }
+        lastLaunchWasSystemSplit = true
+        CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
         _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
     }
 
@@ -813,18 +835,25 @@ internal fun areTwoSystemSplitPanes(
 /**
  * True only when the two windows really are in an Android system split.
  *
- * The app's own freeform PIP pair is also side-by-side, roughly half width and
- * full height, so pane geometry alone would misclassify it. Freeform panes
- * start below the 46 dp top menu (and normally match the app's computed
- * freeform bounds), so those cases are rejected; only windows that sit at the
- * top of the split area are accepted as an existing system split.
+ * Pane geometry alone cannot decide this: the app's own freeform PIP pair is
+ * also side-by-side, full height and roughly half width, and it can be dragged
+ * to the same top position as a split. The caller therefore supplies context:
+ * [lastLaunchWasSystemSplit] (this app's last finished launch was a system
+ * split) and [freeformChromeDetected] (a freeform caption is present). Freeform
+ * panes also normally match the app's computed freeform bounds or keep the
+ * 46 dp top-menu gap, which are rejected here as well.
  */
 internal fun isAlreadySystemSplitLayout(
     snapshot: FreeformWindowSnapshot,
     expectedFreeform: Map<String, FreeformWindowRect>,
     isLandscape: Boolean,
-    splitExtent: Int
+    splitExtent: Int,
+    lastLaunchWasSystemSplit: Boolean = false,
+    freeformChromeDetected: Boolean = false
 ): Boolean {
+    if (!lastLaunchWasSystemSplit) return false
+    if (freeformChromeDetected) return false
+
     val bounds = snapshot.visibleBoundsByPackage
     val leftPkg = expectedFreeform.keys.elementAtOrNull(0) ?: return false
     val rightPkg = expectedFreeform.keys.elementAtOrNull(1) ?: return false
@@ -836,8 +865,11 @@ internal fun isAlreadySystemSplitLayout(
         expectedFreeform.getValue(leftPkg).top,
         expectedFreeform.getValue(rightPkg).top
     )
-    val actualTop = minOf(left.top, right.top)
-    if (actualTop >= freeformTop - FREEFORM_LAYOUT_TOLERANCE_PX) return false
+    val freeformTopThreshold = freeformTop - FREEFORM_LAYOUT_TOLERANCE_PX
+    // Both panes must sit above the freeform PIP top line. If only one pane
+    // was pushed up (for example top 24 while the other is still at 70), this
+    // is a broken freeform pair, not an existing system split.
+    if (left.top >= freeformTopThreshold || right.top >= freeformTopThreshold) return false
 
     return areTwoSystemSplitPanes(left, right, isLandscape, splitExtent)
 }

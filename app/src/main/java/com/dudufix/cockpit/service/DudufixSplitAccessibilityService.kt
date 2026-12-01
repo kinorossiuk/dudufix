@@ -205,6 +205,39 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         return closedCount
     }
 
+    /**
+     * True when at least one window in [targetPackages] shows a freeform
+     * caption (android:id/close_window). System split panes have no such
+     * caption, so this distinguishes the app's own freeform PIP pair from a
+     * real split even when their screen bounds look identical.
+     */
+    internal fun hasFreeformWindowChrome(targetPackages: Set<String>): Boolean {
+        if (targetPackages.isEmpty()) return false
+        return runCatching {
+            val interactiveWindows = windows ?: return@runCatching false
+            for (window in interactiveWindows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
+                try {
+                    val pkg = root.packageName?.toString() ?: continue
+                    if (pkg !in targetPackages) continue
+                    val closeNodes = root.findAccessibilityNodeInfosByViewId("android:id/close_window")
+                    if (!closeNodes.isNullOrEmpty()) {
+                        for (node in closeNodes) {
+                            @Suppress("DEPRECATION")
+                            node.recycle()
+                        }
+                        return@runCatching true
+                    }
+                } finally {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     private suspend fun dispatchTap(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()

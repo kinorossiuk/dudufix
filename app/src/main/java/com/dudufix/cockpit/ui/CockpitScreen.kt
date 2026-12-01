@@ -545,7 +545,7 @@ private fun DiagnosticsAndSettingsPanel(
                     OutlinedButton(
                         onClick = {
                             prefs.swapPackages()
-                            SplitScreenOrchestrator.clearStatus()
+                            SplitScreenOrchestrator.clearStatus(prefs)
                             layoutChangedInSettings = true
                             onConfigChanged(prefs.load())
                         },
@@ -840,7 +840,7 @@ private fun DiagnosticsAndSettingsPanel(
                         OutlinedButton(
                             onClick = {
                                 prefs.setPipLaunchMode(mode)
-                                SplitScreenOrchestrator.clearStatus()
+                                SplitScreenOrchestrator.clearStatus(prefs)
                                 layoutChangedInSettings = true
                                 onConfigChanged(prefs.load())
                                 if (overlayGranted) {
@@ -865,7 +865,7 @@ private fun DiagnosticsAndSettingsPanel(
                 val savePackages = {
                     if (!packageValidationError) {
                         prefs.updatePackages(leftPkgInput, rightPkgInput)
-                        SplitScreenOrchestrator.clearStatus()
+                        SplitScreenOrchestrator.clearStatus(prefs)
                         layoutChangedInSettings = true
                         onConfigChanged(prefs.load())
                     }

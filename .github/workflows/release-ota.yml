@@ -9,12 +9,46 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-ota
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate manual release target
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          TAG_NAME="v${VERSION_NAME}"
+          if ! TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null); then
+            echo "::error::Tag $TAG_NAME does not exist. Create and push the tag at the release commit first."
+            exit 1
+          fi
+          if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
+            TAG_OBJECT=$(jq -r '.object.sha' <<< "$TAG_REF")
+            TAG_COMMIT=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_OBJECT}" --jq '.object.sha')
+          else
+            TAG_COMMIT=$(jq -r '.object.sha' <<< "$TAG_REF")
+          fi
+          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $TAG_NAME points to $TAG_COMMIT but this run builds $GITHUB_SHA. Check out the tagged commit before dispatching."
+            exit 1
+          fi
+          if EXISTING_DRAFT=$(gh release view "$TAG_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [ "$EXISTING_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG_NAME already exists. Bump versionCode/versionName before running the release workflow."
+              exit 1
+            fi
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -86,25 +120,70 @@ jobs:
           PY
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           TITLE="Dudufix Cockpit ${{ steps.meta.outputs.version_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --clobber
-            gh release edit "$TAG" --draft=false --latest --title "$TITLE"
-          else
-            NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
-            TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")
-            if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
-              TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
-              gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
+            IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+            if [ "$IS_DRAFT" = "true" ]; then
+              # gh release create uploads assets into a draft; a run that died
+              # before version.json landed leaves that draft behind. Recreate
+              # it so the same version can be published again.
+              echo "Replacing the draft release $TAG left by a previous failed run."
+              gh release delete "$TAG" --yes
             else
-              git log -1 --format=%B > "$NOTES_FILE"
+              # Never overwrite an already published version with a different
+              # build: devices on the same versionCode would never see it as an
+              # update. Only an identical APK (same sha256) is accepted as a
+              # no-op re-run.
+              EXISTING_DIR="$RUNNER_TEMP/existing-release"
+              rm -rf "$EXISTING_DIR"
+              mkdir -p "$EXISTING_DIR"
+              if gh release download "$TAG" --pattern version.json --dir "$EXISTING_DIR" 2>/dev/null; then
+                EXISTING_SHA=$(jq -r '.sha256 // empty' "$EXISTING_DIR/version.json")
+                NEW_SHA=$(jq -r '.sha256 // empty' dist/version.json)
+                if [ -n "$EXISTING_SHA" ] && [ "$EXISTING_SHA" = "$NEW_SHA" ]; then
+                  echo "Release $TAG already contains this exact APK; keeping the existing assets and the current latest pointer."
+                  # No --latest here: re-running an older release must not move
+                  # the "latest" marker back from a newer version.
+                  gh release edit "$TAG" --draft=false --title "$TITLE"
+                  gh release view "$TAG" --json url,isDraft,tagName
+                  exit 0
+                fi
+              fi
+              echo "::error::Release $TAG already exists with different assets. Bump versionCode/versionName instead of overwriting."
+              exit 1
             fi
-            gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag --latest --title "$TITLE" --notes-file "$NOTES_FILE"
           fi
+          VERSION_CODE="${{ steps.meta.outputs.version_code }}"
+          LATEST_FLAG="--latest"
+          CURRENT_LATEST_TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
+          if [ -n "${CURRENT_LATEST_TAG:-}" ] && [ "$CURRENT_LATEST_TAG" != "$TAG" ]; then
+            LATEST_DIR="$RUNNER_TEMP/latest-release"
+            rm -rf "$LATEST_DIR"
+            mkdir -p "$LATEST_DIR"
+            if gh release download "$CURRENT_LATEST_TAG" --pattern version.json --dir "$LATEST_DIR" 2>/dev/null; then
+              CURRENT_LATEST_CODE=$(jq -r '.versionCode // 0' "$LATEST_DIR/version.json")
+              if [ "${VERSION_CODE:-0}" -le "${CURRENT_LATEST_CODE:-0}" ]; then
+                # Publishing an older build (for example retrying a leaked
+                # draft) must not move the "latest" marker back.
+                LATEST_FLAG="--latest=false"
+              fi
+            fi
+          fi
+          NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
+          TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")
+          if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
+            TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
+            gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
+          else
+            git log -1 --format=%B > "$NOTES_FILE"
+          fi
+          gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag "$LATEST_FLAG" --title "$TITLE" --notes-file "$NOTES_FILE"
           gh release view "$TAG" --json url,isDraft,tagName

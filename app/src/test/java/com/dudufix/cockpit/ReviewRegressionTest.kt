@@ -912,6 +912,47 @@ class ReviewRegressionTest {
         // ...but the 46 dp top-menu gap keeps freeform PIP out of the split check.
         assertFalse(isAlreadySystemSplitLayout(freeformSnapshot, freeformLayout, isLandscape = true, splitExtent = 1280))
 
+        // Only one pane pushed up (24) while the other keeps the freeform top
+        // (70): a broken freeform pair, still not a system split.
+        val mixedTops = mapOf(
+            "music" to FreeformWindowRect(0, 24, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        assertFalse(
+            isAlreadySystemSplitLayout(
+                FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = mixedTops),
+                freeformLayout,
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
+
+        // Both freeform panes pushed up to the split top (24) look identical to
+        // a system split by geometry. They must still be rejected: the app did
+        // not finish a system split launch, and freeform captions are present.
+        val bothPushedUp = mapOf(
+            "music" to FreeformWindowRect(0, 24, 639, 672),
+            "map" to FreeformWindowRect(641, 24, 1280, 672)
+        )
+        assertFalse(
+            isAlreadySystemSplitLayout(
+                FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = bothPushedUp),
+                freeformLayout,
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
+        assertFalse(
+            isAlreadySystemSplitLayout(
+                FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = bothPushedUp),
+                freeformLayout,
+                isLandscape = true,
+                splitExtent = 1280,
+                lastLaunchWasSystemSplit = true,
+                freeformChromeDetected = true
+            )
+        )
+
         val systemSplit = mapOf(
             "music" to FreeformWindowRect(0, 24, 636, 672),
             "map" to FreeformWindowRect(644, 24, 1280, 672)
@@ -921,7 +962,8 @@ class ReviewRegressionTest {
                 FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = systemSplit),
                 freeformLayout,
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                lastLaunchWasSystemSplit = true
             )
         )
     }

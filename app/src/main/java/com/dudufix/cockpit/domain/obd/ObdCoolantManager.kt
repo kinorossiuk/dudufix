@@ -220,6 +220,10 @@ object ObdCoolantManager {
     private const val ATZ_SETTLE_DELAY_MILLIS = 650L
     private const val FIRST_PID_TIMEOUT_MILLIS = 5500L
     private const val SEARCHING_COMMAND_TIMEOUT_MILLIS = 6000L
+
+    /** Bounds the pre-command drain so a streaming adapter cannot spin it. */
+    private const val SPP_DRAIN_MAX_BYTES = 8 * 1024
+    private const val SPP_DRAIN_TIMEOUT_MILLIS = 200L
     private const val BT_STATE_ON_SETTLE_MILLIS = 1500L
     private const val MAX_CONSECUTIVE_MISSES = 6
 
@@ -344,6 +348,7 @@ object ObdCoolantManager {
             val tempC = intent.getIntExtra(EXTRA_TEMP_C, Int.MIN_VALUE)
             if (tempC !in -40..215) return
             val voltage = intent.getDoubleExtra(EXTRA_VOLTAGE, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+            val now = SystemClock.elapsedRealtime()
             _telemetry.value = ObdTelemetryState(
                 coolantTempC = tempC,
                 batteryVoltage = voltage,
@@ -351,7 +356,8 @@ object ObdCoolantManager {
                 deviceName = "Broadcast Bridge",
                 deviceAddress = "INTENT",
                 transportLabel = "INTENT",
-                lastUpdatedMillis = SystemClock.elapsedRealtime(),
+                lastUpdatedMillis = now,
+                batteryVoltageUpdatedMillis = if (voltage != null) now else 0L,
                 errorMessage = null,
                 isSimulated = false
             )
@@ -1015,8 +1021,16 @@ object ObdCoolantManager {
                 val inStream = connectedSocket.inputStream
 
                 suspend fun sendSpp(cmd: String, timeoutMillis: Long = AT_COMMAND_TIMEOUT_MILLIS): String {
-                    while (inStream.available() > 0) {
+                    // Drain stale bytes before the new command, but never spin
+                    // forever on an adapter that streams without a '>' prompt.
+                    var drained = 0
+                    val drainDeadline = SystemClock.elapsedRealtime() + SPP_DRAIN_TIMEOUT_MILLIS
+                    while (inStream.available() > 0 &&
+                        drained < SPP_DRAIN_MAX_BYTES &&
+                        SystemClock.elapsedRealtime() < drainDeadline
+                    ) {
                         if (inStream.read() < 0) break
+                        drained++
                     }
                     outStream.write(cmd.toByteArray(StandardCharsets.US_ASCII))
                     outStream.flush()

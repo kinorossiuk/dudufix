@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,12 +120,25 @@ private fun OtaControls(prefs: CockpitPreferences) {
     // set even when no update exists (or the check failed), so saving a
     // different address can clear a stale "new version available" card.
     var reflectedServerUrl by remember { mutableStateOf<String?>(null) }
-    var cachedApkFile by remember { mutableStateOf<File?>(null) }
-    var cachedApkUrl by remember { mutableStateOf<String?>(null) }
+    // Restore a previously downloaded APK when this settings section is
+    // collapsed and reopened; the APK path itself encodes its source server.
+    val cachedOnDisk = remember(context) { OtaUpdater.cachedApk(context, prefs.loadOtaUrl()) }
+    var cachedApkFile by remember { mutableStateOf(cachedOnDisk?.file) }
+    var cachedApkUrl by remember { mutableStateOf(cachedOnDisk?.serverUrl) }
     var statusMessage by remember {
         mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
     }
     var statusTone by remember { mutableStateOf(OtaStatusTone.INFO) }
+
+    // Keep the "install downloaded APK" button in sync with the URL field: a
+    // server whose APK is still cached shows the button again when selected.
+    val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
+    LaunchedEffect(currentServerUrl, isDownloading) {
+        if (isDownloading || currentServerUrl == null) return@LaunchedEffect
+        val cached = OtaUpdater.cachedApk(context, currentServerUrl)
+        cachedApkFile = cached?.file
+        cachedApkUrl = cached?.serverUrl
+    }
 
     val clearStaleServerResult: (String) -> Unit = { newUrl ->
         if (shouldClearOtaServerResult(reflectedServerUrl, newUrl)) {
@@ -227,7 +241,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                         ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
                     availableRelease = release
                     availableReleaseUrl = url
-                    val apkFile = OtaUpdater.downloadApk(context, release) { downloaded, total ->
+                    val apkFile = OtaUpdater.downloadApk(context, release, url) { downloaded, total ->
                         val mbDown = formatBytesAsMb(downloaded)
                         val progressMsg = if (total > 0L) {
                             val pct = ((downloaded * 100L) / total).coerceIn(0L, 100L)
@@ -251,6 +265,13 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 } finally {
                     isDownloading = false
                     activeJob = null
+                    // The APK and its server sidecar may have been committed
+                    // just before a cancellation. Re-read the disk pair so the
+                    // install button can never pair one server's URL with
+                    // another server's file.
+                    val cached = OtaUpdater.cachedApk(context, url)
+                    cachedApkFile = cached?.file
+                    cachedApkUrl = cached?.serverUrl
                 }
             }
             activeJob = job

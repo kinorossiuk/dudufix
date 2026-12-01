@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -44,8 +45,7 @@ object OtaUpdater {
     private const val MAX_MANIFEST_BYTES = 64 * 1024
     private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
     private const val OTA_SUBDIR = "ota"
-    private const val OTA_PART_FILENAME = "dudufix-update.apk.part"
-    private const val OTA_APK_FILENAME = "dudufix-update.apk"
+    private const val OTA_APK_PREFIX = "dudufix-update"
 
     internal fun isRedirectStatus(code: Int): Boolean =
         code in setOf(301, 302, 303, 307, 308)
@@ -171,17 +171,60 @@ object OtaUpdater {
         }
     }
 
+    /**
+     * APK left in the cache by a previous download, plus the OTA server that
+     * produced it. The server URL is part of the file name, so the APK and its
+     * source can never be mismatched by a failed metadata write or a
+     * cancellation right at completion.
+     */
+    internal data class CachedOtaApk(val file: File, val serverUrl: String?)
+
+    internal fun cachedApk(context: Context, serverUrl: String): CachedOtaApk? {
+        val dir = File(context.cacheDir, OTA_SUBDIR)
+        val apk = otaApkFile(dir, serverUrl)
+        return if (apk.isFile) CachedOtaApk(apk, serverUrl) else null
+    }
+
+    /**
+     * A single file operation (rename into the server-specific name) commits
+     * both the APK and its source. There is no sidecar that can fall out of
+     * sync.
+     */
+    private fun otaApkFile(otaDir: File, serverUrl: String): File =
+        File(otaDir, "$OTA_APK_PREFIX-${otaServerHash(serverUrl)}.apk")
+
+    /**
+     * The partial download gets a unique, server-specific name. A canceled
+     * download must never delete or hand its bytes to a download started for
+     * another server (or the same one) right afterwards.
+     */
+    private fun otaPartFile(otaDir: File, serverUrl: String): File =
+        File(otaDir, "$OTA_APK_PREFIX-${otaServerHash(serverUrl)}-${System.nanoTime()}.apk.part")
+
+    private fun otaServerHash(serverUrl: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(serverUrl.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+
     suspend fun downloadApk(
         context: Context,
         release: OtaReleaseInfo,
+        serverUrl: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val validUrl = validateOtaUrl(release.apkUrl)
             ?: throw IllegalArgumentException("유효하지 않은 APK 다운로드 주소입니다.")
         val otaDir = File(context.cacheDir, OTA_SUBDIR).apply { mkdirs() }
-        val partFile = File(otaDir, OTA_PART_FILENAME)
-        val targetFile = File(otaDir, OTA_APK_FILENAME)
-        if (partFile.exists()) partFile.delete()
+        // Drop partial files from earlier interrupted/canceled downloads so
+        // unique per-download names cannot accumulate in the cache.
+        otaDir.listFiles { file ->
+            file.isFile &&
+                file.name.startsWith("$OTA_APK_PREFIX-") &&
+                file.name.endsWith(".apk.part")
+        }?.forEach { stalePart -> stalePart.delete() }
+        val partFile = otaPartFile(otaDir, serverUrl)
+        val targetFile = otaApkFile(otaDir, serverUrl)
 
         val conn = openHttpGet(validUrl)
         try {

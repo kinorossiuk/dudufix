@@ -71,10 +71,14 @@ class BootAndWakeReceiver : BroadcastReceiver() {
                 // Not a drift recovery: the launcher can briefly take focus
                 // before the two apps appear on ignition/wake, and this launch
                 // must not be canceled by that focus change.
+                // forceResize is required: after sleep Android may keep the
+                // old freeform window size, and without it the close-and-
+                // reopen fallback is skipped so the pair stays misplaced.
                 SplitScreenOrchestrator.launchDualSplit(
                     context,
                     waitForBootBinding = isBoot,
                     automatic = true,
+                    forceResize = true,
                     queueIfBusy = true
                 )
             }

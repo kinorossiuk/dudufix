@@ -249,6 +249,23 @@ class CockpitPreferences(context: Context) {
         prefs.edit().putString(KEY_OTA_URL, url.trim()).apply()
     }
 
+    /**
+     * Remembers that the last successful PIP launch was an Android system
+     * split. It must survive a process restart so wake/boot does not toggle an
+     * already-open split closed.
+     *
+     * A missing value (fresh install or upgrade from a build without this
+     * record) is treated as true: an existing split may still be on screen,
+     * and wrongly toggling it closes it. A freeform launch or a settings
+     * change writes false explicitly.
+     */
+    fun lastLaunchWasSystemSplit(): Boolean =
+        prefs.getBoolean(KEY_LAST_LAUNCH_SYSTEM_SPLIT, true)
+
+    fun setLastLaunchWasSystemSplit(value: Boolean) {
+        prefs.edit().putBoolean(KEY_LAST_LAUNCH_SYSTEM_SPLIT, value).apply()
+    }
+
     companion object {
         private val homeLock = Any()
         private const val PREFS_NAME = "dudufix_cockpit_prefs"
@@ -279,5 +296,6 @@ class CockpitPreferences(context: Context) {
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_WEATHER_TS = "weather_ts"
         private const val KEY_OTA_URL = "ota_manifest_url"
+        private const val KEY_LAST_LAUNCH_SYSTEM_SPLIT = "last_launch_system_split"
     }
 }

@@ -8,3 +8,4 @@ node_modules/
 local.properties
 package-lock.json
 dist/
+.kotlin/

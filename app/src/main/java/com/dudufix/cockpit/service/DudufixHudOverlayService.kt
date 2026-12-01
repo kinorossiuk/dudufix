@@ -10,7 +10,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -100,17 +99,17 @@ class DudufixHudOverlayService : Service() {
     private var resolvedRightPkg: String = CockpitConfig.DEFAULT_RIGHT_PACKAGE
 
     /**
-     * Launcher package, when resolvable. Only a focus move to the home screen
-     * gets the relayout grace; any other app cancels the recovery immediately
-     * so the reopened PIP windows cannot cover the new screen.
+     * All launcher packages. A resolvable single default is not enough: some
+     * head units expose several home activities (or a chooser), and the
+     * relayout's launcher flash must still get the grace period.
      */
-    private val homePackage: String? by lazy {
+    private val homePackages: Set<String> by lazy {
         runCatching {
-            packageManager.resolveActivity(
+            packageManager.queryIntentActivities(
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-                PackageManager.MATCH_DEFAULT_ONLY
-            )?.activityInfo?.packageName
-        }.getOrNull()
+                0
+            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        }.getOrDefault(emptySet())
     }
     private var screenInteractive: Boolean = true
     private var latestObd: ObdTelemetryState = ObdTelemetryState()
@@ -158,24 +157,24 @@ class DudufixHudOverlayService : Service() {
         activeInstance = this
         prefs = CockpitPreferences(this)
         // Android gives a startForegroundService() call only a short window to
-        // reach startForeground(). Announce the notification first, then run
-        // OBD/accessibility/weather/headlight initialisation: any of those can
-        // block for seconds on a slow head unit and previously pushed the
-        // service past the timeout before the top menu could appear.
+        // reach startForeground(). Announce the notification first, attach the
+        // top bar as soon as the cheap state is ready, and leave the potentially
+        // slow OBD/accessibility binder calls for last so the menu is visible
+        // before a PIP launch's top-bar timeout can expire.
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         reloadConfig()
         screenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
         weatherRepo = WeatherRepository(this)
-        ObdCoolantManager.init(this)
-        ObdCoolantManager.reconnectIfNeeded(this, cachedConfig)
-        AccessibilitySelfHealer.ensureAccessibilityEnabled(this)
-        HeadlightNightMonitor.init(this)
-        latestIsNight = HeadlightNightMonitor.state.value.isNight
         latestWeather = weatherRepo.loadCachedState()
         _sharedWeather.value = latestWeather
+        HeadlightNightMonitor.init(this)
+        latestIsNight = HeadlightNightMonitor.state.value.isNight
 
         registerWakeReceiver()
+        // Attach the top bar before the potentially slow binder/settings work
+        // below, so a PIP launch does not wait out its menu timeout on a busy
+        // head unit.
         attachOrUpdateOverlay()
         startTelemetryLoops()
         scope.launch {
@@ -194,7 +193,7 @@ class DudufixHudOverlayService : Service() {
                     // The driver left the pair. Only the home launcher (which
                     // can flash while the relayout closes windows) gets the
                     // grace; another app cancels at once.
-                    SplitScreenOrchestrator.leaveFreeformPipSession(homeFocus = pkg == homePackage)
+                    SplitScreenOrchestrator.leaveFreeformPipSession(homeFocus = pkg in homePackages)
                     return@collect
                 }
                 val nextFocusedRight = when (pkg) {
@@ -232,6 +231,13 @@ class DudufixHudOverlayService : Service() {
                 }
             }
         }
+
+        // Slow initialisation last: the notification and the top bar are
+        // already live, and their collectors receive the first values when
+        // these managers publish them.
+        ObdCoolantManager.init(this)
+        ObdCoolantManager.reconnectIfNeeded(this, cachedConfig)
+        AccessibilitySelfHealer.ensureAccessibilityEnabled(this)
     }
 
     private suspend fun checkFreeformFocusAndDrift() {
@@ -259,7 +265,7 @@ class DudufixHudOverlayService : Service() {
         // opened and closed over the pair.
         if (isOutsideFreeformPipPair(snapshot.focusedPackage, leftPkg, rightPkg, packageName)) {
             SplitScreenOrchestrator.leaveFreeformPipSession(
-                homeFocus = snapshot.focusedPackage == homePackage
+                homeFocus = snapshot.focusedPackage?.let { it in homePackages } == true
             )
             return
         }
@@ -970,6 +976,9 @@ class DudufixHudOverlayService : Service() {
 
         private val cockpitVisible = MutableStateFlow(false)
         private val temporarilyHidden = MutableStateFlow(false)
+        // Cleared in onDestroy(). The service owns the overlay views and the
+        // orchestrator queries this instance for the top-bar visibility.
+        @SuppressLint("StaticFieldLeak")
         @Volatile
         private var activeInstance: DudufixHudOverlayService? = null
         private val seamSyncEvent = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
