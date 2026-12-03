@@ -73,6 +73,22 @@ internal fun reusableOtaRelease(
 ): OtaReleaseInfo? = checkedRelease?.takeIf { checkedUrl != null && checkedUrl == currentUrl }
 
 /**
+ * The checked release used for the install-button guard. A direct APK URL has
+ * no manifest, so its versionCode is only the placeholder installed + 1 while
+ * the downloaded archive can be several versions newer. Requiring an exact
+ * match there would hide the install button after the unknown-sources screen,
+ * so direct downloads rely on the archive version check instead.
+ */
+internal fun checkedOtaReleaseForInstall(
+    checkedRelease: OtaReleaseInfo?,
+    checkedUrl: String?,
+    currentUrl: String?
+): OtaReleaseInfo? {
+    if (currentUrl != null && OtaUpdater.isDirectApkUrl(currentUrl)) return null
+    return reusableOtaRelease(checkedRelease, checkedUrl, currentUrl)
+}
+
+/**
  * A previously downloaded APK is only installable while the server it came
  * from is still the current one and the file is newer than both the installed
  * build and the release that was just checked. After switching A → B, the
@@ -420,7 +436,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
                 cachedVersionCode = cachedApkVersionCode,
                 currentVersionCode = currentCode,
-                checkedRelease = reusableOtaRelease(
+                checkedRelease = checkedOtaReleaseForInstall(
                     availableRelease,
                     availableReleaseUrl,
                     OtaUpdater.validateOtaUrl(otaUrlInput)

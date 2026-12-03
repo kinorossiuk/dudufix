@@ -46,6 +46,7 @@ import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
+import com.dudufix.cockpit.ui.checkedOtaReleaseForInstall
 import com.dudufix.cockpit.ui.installableCachedOtaApk
 import com.dudufix.cockpit.ui.reusableOtaRelease
 import com.dudufix.cockpit.ui.shouldClearOtaServerResult
@@ -232,6 +233,33 @@ class ReviewRegressionTest {
                 cachedVersionCode = 12L,
                 currentVersionCode = 11L,
                 checkedRelease = checked
+            )
+        )
+    }
+
+    @Test
+    fun directApkUrlSkipsTheExactCheckedVersionGuard() {
+        val directUrl = "https://example.com/dudufix-fyt7862s.apk"
+        val placeholder = OtaReleaseInfo(
+            versionCode = 12L,
+            versionName = "직접 지정 APK",
+            apkUrl = directUrl,
+            apkSizeBytes = 0L,
+            sha256 = "",
+            notes = ""
+        )
+        // A direct APK can be several versions newer than the synthetic
+        // installed+1 placeholder, so the exact-match guard must not run.
+        assertNull(checkedOtaReleaseForInstall(placeholder, directUrl, directUrl))
+        // Manifest-based OTA still requires the exact checked release.
+        val manifestUrl = "https://example.com/dudufix/version.json"
+        val release = placeholder.copy(apkUrl = "https://example.com/dist/dudufix-fyt7862s.apk")
+        assertEquals(release, checkedOtaReleaseForInstall(release, manifestUrl, manifestUrl))
+        assertNull(
+            checkedOtaReleaseForInstall(
+                release,
+                manifestUrl,
+                "https://example.com/other/version.json"
             )
         )
     }

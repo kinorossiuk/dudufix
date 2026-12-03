@@ -267,14 +267,13 @@ private fun measureSystemBarHeightsPx(context: Context, realScreenHeightPx: Int)
     val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val insets = wm.currentWindowMetrics.windowInsets
+        // getInsetsIgnoringVisibility also reports an absent bar as 0, so a 0
+        // here means "no status bar on this device", not "unknown". Falling
+        // back to the 24 dp framework resource would push the panes down on
+        // head units that have no status bar at all.
         val statusTop = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
         val navBottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
-        val statusBarH = if (statusTop > 0) {
-            statusTop
-        } else {
-            readSystemBarDimensionPx(context, "status_bar_height")
-        }
-        return statusBarH to navBottom.coerceAtLeast(0)
+        return statusTop.coerceAtLeast(0) to navBottom.coerceAtLeast(0)
     }
 
     val statusBarH = readSystemBarDimensionPx(context, "status_bar_height")
