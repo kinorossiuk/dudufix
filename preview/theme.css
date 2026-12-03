@@ -141,6 +141,8 @@
   --shadow-subtle: 0 2px 6px rgba(17, 24, 39, 0.06);
   --shadow-floating: 0 10px 24px rgba(17, 24, 39, 0.14);
   --max-shell: 1280px;
+  --freeform-topbar-h: 46px;
+  --topbar-action-h: 40px;
   --outline-offset: 2px;
   --modal-max-w: 440px;
   --speed-limit-box: 44px;
@@ -390,7 +392,7 @@ html[data-view="settings"] .cockpit-topbar {
   position: sticky;
   z-index: 3;
   inset-block-start: 0;
-  min-block-size: 44px;
+  min-block-size: var(--control-md);
   border-radius: 0;
   padding-block: 0;
 }
@@ -1132,7 +1134,7 @@ html[data-view="settings"] .cockpit-topbar {
   }
 
   html[data-view="driving"] .cockpit-topbar {
-    flex: 0 0 46px;
+    flex: 0 0 var(--freeform-topbar-h);
     border-radius: 0;
     padding-block: 0;
   }
@@ -1142,12 +1144,12 @@ html[data-view="settings"] .cockpit-topbar {
     z-index: 2;
     inset-block-start: var(--space-2);
     inset-inline-end: var(--space-2);
-    min-height: 44px;
+    min-height: var(--control-md);
     border-radius: var(--radius-md);
   }
 
   html[data-view="driving"] .cockpit-topbar .telemetry-settings {
-    min-height: 40px;
+    min-height: var(--topbar-action-h);
     padding-block: 0;
   }
 
@@ -1157,7 +1159,7 @@ html[data-view="settings"] .cockpit-topbar {
   }
 
   .driving-sim-stage {
-    gap: 2px;
+    gap: var(--border-medium);
   }
 
   .driving-window {

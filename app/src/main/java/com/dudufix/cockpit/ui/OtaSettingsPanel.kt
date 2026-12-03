@@ -74,14 +74,24 @@ internal fun reusableOtaRelease(
 
 /**
  * A previously downloaded APK is only installable while the server it came
- * from is still the current one. After switching A → B, the cached A APK must
- * not be opened by the "내려받은 APK 설치하기" button.
+ * from is still the current one and the file is newer than both the installed
+ * build and the release that was just checked. After switching A → B, the
+ * cached A APK must not be opened by the "내려받은 APK 설치하기" button, and an
+ * APK left over from an older release must not shadow the checked one.
  */
 internal fun installableCachedOtaApk(
     cachedApk: File?,
     cachedUrl: String?,
-    currentUrl: String?
-): File? = cachedApk?.takeIf { cachedUrl != null && cachedUrl == currentUrl }
+    currentUrl: String?,
+    cachedVersionCode: Long = Long.MAX_VALUE,
+    currentVersionCode: Long = 0L,
+    checkedRelease: OtaReleaseInfo? = null
+): File? = cachedApk?.takeIf {
+    cachedUrl != null &&
+        cachedUrl == currentUrl &&
+        cachedVersionCode > currentVersionCode &&
+        (checkedRelease == null || cachedVersionCode == checkedRelease.versionCode)
+}
 
 /**
  * Saving a different OTA address invalidates the status card describing the
@@ -122,9 +132,10 @@ private fun OtaControls(prefs: CockpitPreferences) {
     var reflectedServerUrl by remember { mutableStateOf<String?>(null) }
     // Restore a previously downloaded APK when this settings section is
     // collapsed and reopened; the APK path itself encodes its source server.
-    val cachedOnDisk = remember(context) { OtaUpdater.cachedApk(context, prefs.loadOtaUrl()) }
+    val cachedOnDisk = remember(context) { OtaUpdater.cachedApk(context, prefs.loadOtaUrl(), currentCode) }
     var cachedApkFile by remember { mutableStateOf(cachedOnDisk?.file) }
     var cachedApkUrl by remember { mutableStateOf(cachedOnDisk?.serverUrl) }
+    var cachedApkVersionCode by remember { mutableStateOf(cachedOnDisk?.versionCode ?: 0L) }
     var statusMessage by remember {
         mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
     }
@@ -135,9 +146,10 @@ private fun OtaControls(prefs: CockpitPreferences) {
     val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
     LaunchedEffect(currentServerUrl, isDownloading) {
         if (isDownloading || currentServerUrl == null) return@LaunchedEffect
-        val cached = OtaUpdater.cachedApk(context, currentServerUrl)
+        val cached = OtaUpdater.cachedApk(context, currentServerUrl, currentCode)
         cachedApkFile = cached?.file
         cachedApkUrl = cached?.serverUrl
+        cachedApkVersionCode = cached?.versionCode ?: 0L
     }
 
     val clearStaleServerResult: (String) -> Unit = { newUrl ->
@@ -254,6 +266,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     }
                     cachedApkFile = apkFile
                     cachedApkUrl = url
+                    cachedApkVersionCode = release.versionCode
                     launchInstaller(apkFile)
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.WARNING
@@ -269,9 +282,10 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     // just before a cancellation. Re-read the disk pair so the
                     // install button can never pair one server's URL with
                     // another server's file.
-                    val cached = OtaUpdater.cachedApk(context, url)
+                    val cached = OtaUpdater.cachedApk(context, url, currentCode)
                     cachedApkFile = cached?.file
                     cachedApkUrl = cached?.serverUrl
+                    cachedApkVersionCode = cached?.versionCode ?: 0L
                 }
             }
             activeJob = job
@@ -403,7 +417,14 @@ private fun OtaControls(prefs: CockpitPreferences) {
             val readyApk = installableCachedOtaApk(
                 cachedApk = cachedApkFile?.takeIf { it.exists() },
                 cachedUrl = cachedApkUrl,
-                currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
+                currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
+                cachedVersionCode = cachedApkVersionCode,
+                currentVersionCode = currentCode,
+                checkedRelease = reusableOtaRelease(
+                    availableRelease,
+                    availableReleaseUrl,
+                    OtaUpdater.validateOtaUrl(otaUrlInput)
+                )
             )
             if (readyApk != null && !isDownloading) {
                 Button(

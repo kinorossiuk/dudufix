@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.TypedValue
+import android.view.WindowInsets
 import android.view.WindowManager
 import com.dudufix.cockpit.data.CockpitPreferences
 import kotlin.math.roundToInt
@@ -41,8 +42,7 @@ internal fun computeActiveFreeformPipLayout(
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), dm).roundToInt()
 
     val (screenW, screenH) = measureFreeformScreenSize(context)
-    val statusBarH = readSystemBarDimensionPx(context, "status_bar_height")
-    val navBarH = readSystemBarDimensionPx(context, "navigation_bar_height")
+    val (statusBarH, navBarH) = measureSystemBarHeightsPx(context, screenH)
     val (leftBounds, rightBounds) = computeFreeformPipBounds(
         screenWidthPx = screenW,
         screenHeightPx = screenH,
@@ -231,4 +231,61 @@ internal fun readSystemBarDimensionPx(context: Context, name: String): Int {
     val res = context.resources
     val id = res.getIdentifier(name, "dimen", "android")
     return if (id > 0) res.getDimensionPixelSize(id) else 0
+}
+
+private fun readSystemBoolResource(context: Context, name: String): Boolean {
+    val id = context.resources.getIdentifier(name, "bool", "android")
+    if (id <= 0) return false
+    return runCatching { context.resources.getBoolean(id) }.getOrDefault(false)
+}
+
+/**
+ * Picks the bottom system bar height from the real screen height and the app
+ * area. A head unit without a navigation bar reports appHeight == screenHeight,
+ * so the framework's 48 dp navigation_bar_height resource must not be
+ * subtracted there. Kept free of Android APIs so it can be unit tested.
+ */
+internal fun computeNavigationBarHeightPx(
+    realScreenHeightPx: Int,
+    appHeightPx: Int,
+    hasHardwareNavBar: Boolean,
+    navigationBarResourcePx: Int
+): Int {
+    if (realScreenHeightPx > 0 && appHeightPx in 1..realScreenHeightPx) {
+        return (realScreenHeightPx - appHeightPx).coerceAtLeast(0)
+    }
+    return if (hasHardwareNavBar) navigationBarResourcePx.coerceAtLeast(0) else 0
+}
+
+/**
+ * Real system bar heights for the freeform bounds. On API 30+ the window
+ * insets are authoritative; on Android 10 the app display metrics are compared
+ * with the real display size because getMetrics() excludes only the bottom
+ * navigation bar.
+ */
+private fun measureSystemBarHeightsPx(context: Context, realScreenHeightPx: Int): Pair<Int, Int> {
+    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val insets = wm.currentWindowMetrics.windowInsets
+        val statusTop = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        val navBottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        val statusBarH = if (statusTop > 0) {
+            statusTop
+        } else {
+            readSystemBarDimensionPx(context, "status_bar_height")
+        }
+        return statusBarH to navBottom.coerceAtLeast(0)
+    }
+
+    val statusBarH = readSystemBarDimensionPx(context, "status_bar_height")
+    val appDm = DisplayMetrics()
+    @Suppress("DEPRECATION")
+    wm?.defaultDisplay?.getMetrics(appDm)
+    val navBarH = computeNavigationBarHeightPx(
+        realScreenHeightPx = realScreenHeightPx,
+        appHeightPx = appDm.heightPixels,
+        hasHardwareNavBar = readSystemBoolResource(context, "config_showNavigationBar"),
+        navigationBarResourcePx = readSystemBarDimensionPx(context, "navigation_bar_height")
+    )
+    return statusBarH to navBarH
 }

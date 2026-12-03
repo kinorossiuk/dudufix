@@ -46,6 +46,7 @@ object OtaUpdater {
     private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
     private const val OTA_SUBDIR = "ota"
     private const val OTA_APK_PREFIX = "dudufix-update"
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
     internal fun isRedirectStatus(code: Int): Boolean =
         code in setOf(301, 302, 303, 307, 308)
@@ -71,6 +72,26 @@ object OtaUpdater {
         val parsed = runCatching { URI(trimmed) }.getOrNull()
         if (parsed != null && !parsed.scheme.isNullOrBlank()) return trimmed
         return runCatching { URI(manifestUrl.trim()).resolve(trimmed).toString() }.getOrDefault(trimmed)
+    }
+
+    /**
+     * Resolves an HTTP redirect target and rejects any downgrade from https to
+     * plain http. Following a redirect from a secure manifest URL must never
+     * silently serve the APK over cleartext transport.
+     */
+    internal fun resolveSafeRedirectUrl(currentUrl: String, location: String): String? {
+        val resolved = runCatching {
+            URI(currentUrl).resolve(location.trim()).toString()
+        }.getOrNull() ?: return null
+        val safe = validateOtaUrl(resolved) ?: return null
+        val currentIsHttps = runCatching { URI(currentUrl).scheme }
+            .getOrNull()
+            ?.equals("https", ignoreCase = true) == true
+        val targetIsHttp = runCatching { URI(safe).scheme }
+            .getOrNull()
+            ?.equals("http", ignoreCase = true) == true
+        if (currentIsHttps && targetIsHttp) return null
+        return safe
     }
 
     fun hasZipApkMagic(firstFourBytes: ByteArray, readCount: Int): Boolean {
@@ -111,6 +132,9 @@ object OtaUpdater {
 
         val apkSizeBytes = extractJsonLong(jsonText, "apkSizeBytes")?.coerceAtLeast(0L) ?: 0L
         val sha256 = extractJsonString(jsonText, "sha256").orEmpty().trim().lowercase()
+        if (!SHA256_HEX_REGEX.matches(sha256)) {
+            throw IllegalArgumentException("유효한 OTA SHA-256 해시가 필요합니다.")
+        }
         val notes = extractJsonString(jsonText, "notes").orEmpty().trim()
 
         return OtaReleaseInfo(
@@ -177,12 +201,37 @@ object OtaUpdater {
      * source can never be mismatched by a failed metadata write or a
      * cancellation right at completion.
      */
-    internal data class CachedOtaApk(val file: File, val serverUrl: String?)
+    internal data class CachedOtaApk(
+        val file: File,
+        val serverUrl: String?,
+        val versionCode: Long
+    )
 
-    internal fun cachedApk(context: Context, serverUrl: String): CachedOtaApk? {
+    /**
+     * Returns the cached APK only while it is still newer than the installed
+     * build. The file name carries only the server hash, so an APK left behind
+     * after an in-place update would otherwise keep offering itself for
+     * installation. A cache file that is unreadable, belongs to another
+     * package, or is not newer than the installed build is deleted.
+     */
+    internal fun cachedApk(
+        context: Context,
+        serverUrl: String,
+        currentVersionCode: Long
+    ): CachedOtaApk? {
         val dir = File(context.cacheDir, OTA_SUBDIR)
         val apk = otaApkFile(dir, serverUrl)
-        return if (apk.isFile) CachedOtaApk(apk, serverUrl) else null
+        if (!apk.isFile) return null
+        val archiveInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+        val archiveVersionCode = archiveInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 0L
+        if (archiveInfo == null ||
+            archiveInfo.packageName != context.packageName ||
+            archiveVersionCode <= currentVersionCode
+        ) {
+            apk.delete()
+            return null
+        }
+        return CachedOtaApk(apk, serverUrl, archiveVersionCode)
     }
 
     /**
@@ -216,6 +265,8 @@ object OtaUpdater {
         val validUrl = validateOtaUrl(release.apkUrl)
             ?: throw IllegalArgumentException("유효하지 않은 APK 다운로드 주소입니다.")
         val otaDir = File(context.cacheDir, OTA_SUBDIR).apply { mkdirs() }
+        val partFile = otaPartFile(otaDir, serverUrl)
+        val targetFile = otaApkFile(otaDir, serverUrl)
         // Drop partial files from earlier interrupted/canceled downloads so
         // unique per-download names cannot accumulate in the cache.
         otaDir.listFiles { file ->
@@ -223,8 +274,15 @@ object OtaUpdater {
                 file.name.startsWith("$OTA_APK_PREFIX-") &&
                 file.name.endsWith(".apk.part")
         }?.forEach { stalePart -> stalePart.delete() }
-        val partFile = otaPartFile(otaDir, serverUrl)
-        val targetFile = otaApkFile(otaDir, serverUrl)
+        // An APK cached for a different OTA server can never be installed
+        // while this server is saved, and a complete APK is large, so keep
+        // only the file this download is about to replace.
+        otaDir.listFiles { file ->
+            file.isFile &&
+                file.name.startsWith("$OTA_APK_PREFIX-") &&
+                file.name.endsWith(".apk") &&
+                file.name != targetFile.name
+        }?.forEach { staleApk -> staleApk.delete() }
 
         val conn = openHttpGet(validUrl)
         try {
@@ -274,6 +332,18 @@ object OtaUpdater {
             if (!hasZipApkMagic(magic, magicCount)) {
                 partFile.delete()
                 throw IllegalStateException("올바른 APK 파일이 아닙니다. 다운로드 주소를 확인하세요.")
+            }
+
+            // A truncated transfer can still start with the ZIP magic bytes,
+            // so compare the received length with both the HTTP header and the
+            // manifest before the file is committed to the cache.
+            if (headerLength > 0L && downloaded != headerLength) {
+                partFile.delete()
+                throw IllegalStateException("APK 다운로드 크기가 일치하지 않습니다 ($downloaded / $headerLength bytes).")
+            }
+            if (release.apkSizeBytes > 0L && downloaded != release.apkSizeBytes) {
+                partFile.delete()
+                throw IllegalStateException("APK 파일 크기가 매니페스트와 일치하지 않습니다 ($downloaded / ${release.apkSizeBytes} bytes).")
             }
 
             val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
@@ -340,9 +410,8 @@ object OtaUpdater {
             if (location.isNullOrEmpty()) {
                 throw IllegalStateException("리다이렉트 위치가 비어 있습니다 (HTTP $code)")
             }
-            val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
-                ?.let(::validateOtaUrl)
-                ?: throw IllegalStateException("유효하지 않은 리다이렉트 주소입니다.")
+            val nextUrl = resolveSafeRedirectUrl(currentUrl, location)
+                ?: throw IllegalStateException("유효하지 않거나 보안이 약화된 리다이렉트 주소입니다.")
             currentUrl = nextUrl
         }
         throw IllegalStateException("리다이렉트 횟수가 너무 많습니다.")
@@ -396,10 +465,18 @@ object OtaUpdater {
         return null
     }
 
+    /**
+     * Finds the value start of a top-level manifest field. Depth tracking keeps
+     * a nested object such as `"previous": { "versionCode": 99 }` from hiding
+     * the real top-level `versionCode`.
+     */
     private fun findJsonKeyValueStart(json: String, key: String): Int? {
         var i = 0
         var inString = false
         var stringStart = -1
+        var braceDepth = 0
+        var bracketDepth = 0
+        var expectingKey = false
         while (i < json.length) {
             val c = json[i]
             if (inString) {
@@ -408,17 +485,43 @@ object OtaUpdater {
                     continue
                 }
                 if (c == '"') {
+                    inString = false
                     val token = json.substring(stringStart + 1, i)
                     var j = i + 1
                     while (j < json.length && json[j].isWhitespace()) j++
-                    if (token == key && j < json.length && json[j] == ':') {
-                        return j + 1
+                    val isKey = expectingKey && j < json.length && json[j] == ':'
+                    if (isKey) {
+                        expectingKey = false
+                        if (braceDepth == 1 && bracketDepth == 0 && token == key) {
+                            return j + 1
+                        }
                     }
-                    inString = false
                 }
-            } else if (c == '"') {
-                inString = true
-                stringStart = i
+            } else {
+                when (c) {
+                    '"' -> {
+                        inString = true
+                        stringStart = i
+                    }
+                    '{' -> {
+                        braceDepth++
+                        expectingKey = braceDepth == 1
+                    }
+                    '[' -> {
+                        bracketDepth++
+                        expectingKey = false
+                    }
+                    '}' -> {
+                        braceDepth--
+                        expectingKey = false
+                    }
+                    ']' -> {
+                        bracketDepth--
+                        expectingKey = false
+                    }
+                    ',' -> expectingKey = braceDepth == 1 && bracketDepth == 0
+                    ':' -> expectingKey = false
+                }
             }
             i++
         }

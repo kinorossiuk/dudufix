@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -83,8 +84,8 @@ import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -119,10 +120,10 @@ fun CockpitScreen(
 
     LaunchedEffect(config.use24Hour, lifecycleOwner) {
         val timePattern = if (config.use24Hour) "HH:mm" else "a h:mm"
-        val formatter = SimpleDateFormat(timePattern, Locale.KOREA)
+        val formatter = DateTimeFormatter.ofPattern(timePattern, Locale.KOREA)
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                nowText = formatter.format(Date())
+                nowText = ZonedDateTime.now().format(formatter)
                 delay(1000L)
             }
         }
@@ -445,6 +446,7 @@ private fun DiagnosticsAndSettingsPanel(
                     onClick = {
                         prefs.setSplitRatio(nextRatio)
                         onConfigChanged(prefs.load())
+                        if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
                         layoutChangedInSettings = true
                         showRatioConfirmDialog = false
                     },
@@ -548,6 +550,7 @@ private fun DiagnosticsAndSettingsPanel(
                             SplitScreenOrchestrator.clearStatus(prefs)
                             layoutChangedInSettings = true
                             onConfigChanged(prefs.load())
+                            if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
                         },
                         modifier = Modifier.heightIn(min = tokens.controlMd),
                         border = BorderStroke(tokens.borderThin, tokens.borderStrong)
@@ -664,39 +667,30 @@ private fun DiagnosticsAndSettingsPanel(
                     horizontalArrangement = Arrangement.spacedBy(tokens.space4),
                     verticalArrangement = Arrangement.spacedBy(tokens.space2)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = config.autoLaunchOnAppOpen,
-                            onCheckedChange = { enabled ->
-                                prefs.setAutoLaunchOnAppOpen(enabled)
-                                onConfigChanged(prefs.load())
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(tokens.space2))
-                        Text("앱을 열 때", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = config.autoLaunchOnBoot,
-                            onCheckedChange = { boot ->
-                                prefs.setAutoLaunch(boot, config.autoLaunchOnWake)
-                                onConfigChanged(prefs.load())
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(tokens.space2))
-                        Text("기기 부팅 후", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = config.autoLaunchOnWake,
-                            onCheckedChange = { wake ->
-                                prefs.setAutoLaunch(config.autoLaunchOnBoot, wake)
-                                onConfigChanged(prefs.load())
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(tokens.space2))
-                        Text("절전 복귀 후", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                    }
+                    LabeledSwitchRow(
+                        label = "앱을 열 때",
+                        checked = config.autoLaunchOnAppOpen,
+                        onCheckedChange = { enabled ->
+                            prefs.setAutoLaunchOnAppOpen(enabled)
+                            onConfigChanged(prefs.load())
+                        }
+                    )
+                    LabeledSwitchRow(
+                        label = "기기 부팅 후",
+                        checked = config.autoLaunchOnBoot,
+                        onCheckedChange = { boot ->
+                            prefs.setAutoLaunch(boot, config.autoLaunchOnWake)
+                            onConfigChanged(prefs.load())
+                        }
+                    )
+                    LabeledSwitchRow(
+                        label = "절전 복귀 후",
+                        checked = config.autoLaunchOnWake,
+                        onCheckedChange = { wake ->
+                            prefs.setAutoLaunch(config.autoLaunchOnBoot, wake)
+                            onConfigChanged(prefs.load())
+                        }
+                    )
                 }
 
                 if (!config.autoLaunchOnAppOpen) {
@@ -746,7 +740,9 @@ private fun DiagnosticsAndSettingsPanel(
                                     DudufixHudOverlayService.ACTION_REFRESH_WEATHER
                                 )
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -779,7 +775,9 @@ private fun DiagnosticsAndSettingsPanel(
                                 HeadlightNightMonitor.refreshFromPrefs(context)
                                 DudufixHudOverlayService.startOrUpdate(context)
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -792,23 +790,20 @@ private fun DiagnosticsAndSettingsPanel(
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = config.syncSystemNightOnBrightness,
-                        onCheckedChange = { syncSys ->
-                            prefs.setHeadlightOptions(
-                                config.fytBrightnessDetect,
-                                config.illBrightnessThreshold,
-                                syncSys,
-                                config.nightDimmerPercent
-                            )
-                            onConfigChanged(prefs.load())
-                            HeadlightNightMonitor.refreshFromPrefs(context)
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(tokens.space2))
-                    Text("네이버지도 야간모드 연동", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                }
+                LabeledSwitchRow(
+                    label = "네이버지도 야간모드 연동",
+                    checked = config.syncSystemNightOnBrightness,
+                    onCheckedChange = { syncSys ->
+                        prefs.setHeadlightOptions(
+                            config.fytBrightnessDetect,
+                            config.illBrightnessThreshold,
+                            syncSys,
+                            config.nightDimmerPercent
+                        )
+                        onConfigChanged(prefs.load())
+                        HeadlightNightMonitor.refreshFromPrefs(context)
+                    }
+                )
                 Text(
                     "미등에 맞춰 Android 테마를 바꿉니다. 네이버지도 화면 테마는 기기 설정을 따르도록 선택하세요.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -847,7 +842,9 @@ private fun DiagnosticsAndSettingsPanel(
                                     DudufixHudOverlayService.startOrUpdate(context)
                                 }
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -868,6 +865,7 @@ private fun DiagnosticsAndSettingsPanel(
                         SplitScreenOrchestrator.clearStatus(prefs)
                         layoutChangedInSettings = true
                         onConfigChanged(prefs.load())
+                        if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
                     }
                 }
                 val saveBtnColors = ButtonDefaults.buttonColors(
@@ -956,7 +954,9 @@ private fun DiagnosticsAndSettingsPanel(
                                 ObdCoolantManager.updateConfig(updated)
                                 onConfigChanged(updated)
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -1088,7 +1088,9 @@ private fun DiagnosticsAndSettingsPanel(
                                 onConfigChanged(prefs.load())
                                 HeadlightNightMonitor.refreshFromPrefs(context)
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -1113,7 +1115,9 @@ private fun DiagnosticsAndSettingsPanel(
                                 onConfigChanged(prefs.load())
                                 DudufixHudOverlayService.startOrUpdate(context)
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            modifier = Modifier
+                                .heightIn(min = tokens.controlMd)
+                                .semantics { this.selected = selected },
                             border = BorderStroke(
                                 tokens.borderThin,
                                 if (selected) tokens.selectedBorder else tokens.borderStrong
@@ -1136,35 +1140,29 @@ private fun DiagnosticsAndSettingsPanel(
                     horizontalArrangement = Arrangement.spacedBy(tokens.space4),
                     verticalArrangement = Arrangement.spacedBy(tokens.space2)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = config.fytBrightnessDetect,
-                            onCheckedChange = { detect ->
-                                prefs.setHeadlightOptions(
-                                    detect,
-                                    config.illBrightnessThreshold,
-                                    config.syncSystemNightOnBrightness,
-                                    config.nightDimmerPercent
-                                )
-                                onConfigChanged(prefs.load())
-                                HeadlightNightMonitor.refreshFromPrefs(context)
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(tokens.space2))
-                        Text("FYT 밝기 감쇠로 미등 감지", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = config.use24Hour,
-                            onCheckedChange = { use24 ->
-                                prefs.setUse24Hour(use24)
-                                onConfigChanged(prefs.load())
-                                DudufixHudOverlayService.startOrUpdate(context)
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(tokens.space2))
-                        Text("24시간 시계", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                    }
+                    LabeledSwitchRow(
+                        label = "FYT 밝기 감쇠로 미등 감지",
+                        checked = config.fytBrightnessDetect,
+                        onCheckedChange = { detect ->
+                            prefs.setHeadlightOptions(
+                                detect,
+                                config.illBrightnessThreshold,
+                                config.syncSystemNightOnBrightness,
+                                config.nightDimmerPercent
+                            )
+                            onConfigChanged(prefs.load())
+                            HeadlightNightMonitor.refreshFromPrefs(context)
+                        }
+                    )
+                    LabeledSwitchRow(
+                        label = "24시간 시계",
+                        checked = config.use24Hour,
+                        onCheckedChange = { use24 ->
+                            prefs.setUse24Hour(use24)
+                            onConfigChanged(prefs.load())
+                            DudufixHudOverlayService.startOrUpdate(context)
+                        }
+                    )
                 }
             }
             SettingsDisclosure("기기 권한·복구") {
@@ -1357,5 +1355,33 @@ internal fun SettingsDisclosure(title: String, content: @Composable () -> Unit) 
                 content()
             }
         }
+    }
+}
+
+/**
+ * A switch row that exposes one toggle target to TalkBack: the whole row is the
+ * clickable target with the Switch role, and the inner Switch is decorative so
+ * the screen reader does not announce two separate controls.
+ */
+@Composable
+private fun LabeledSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val tokens = LocalDsTokens.current
+    Row(
+        modifier = Modifier
+            .heightIn(min = tokens.controlMd)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Switch(checked = checked, onCheckedChange = null)
+        Spacer(modifier = Modifier.width(tokens.space2))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
     }
 }

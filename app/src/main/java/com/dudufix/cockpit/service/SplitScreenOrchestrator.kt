@@ -118,7 +118,13 @@ object SplitScreenOrchestrator {
     @Volatile
     private var lastLaunchWasSystemSplit: Boolean = false
     private var pendingRecoveryCancelJob: Job? = null
-    private var pendingLaunch: (() -> Unit)? = null
+    /**
+     * A queued boot/wake launch is stored as data, not as a lambda. A boot
+     * request must keep [PendingWakeLaunch.waitForBootBinding] even when a
+     * screen-on signal that does not need the binding arrives afterwards.
+     */
+    private var pendingWakeLaunch: PendingWakeLaunch? = null
+    private var pendingWakeContext: Context? = null
 
     fun isFreeformPipSessionActive(): Boolean = freeformPipSessionActive
 
@@ -290,17 +296,18 @@ object SplitScreenOrchestrator {
             if (shouldQueueWakeLaunch(queueIfBusy, currentLaunchWakeLike)) {
                 // A wake/boot signal that arrives while a relayout is closing
                 // and reopening the windows must run once that relayout ends,
-                // instead of being dropped by the launch gate.
-                pendingLaunch = {
-                    launchDualSplit(
-                        context = appContext,
+                // instead of being dropped by the launch gate. Merging keeps a
+                // boot binding request even when a screen-on signal follows.
+                pendingWakeLaunch = mergePendingWakeLaunch(
+                    pendingWakeLaunch,
+                    PendingWakeLaunch(
                         waitForBootBinding = waitForBootBinding,
                         automatic = automatic,
                         forceResize = forceResize,
-                        cancellableRecovery = cancellableRecovery,
-                        queueIfBusy = true
+                        cancellableRecovery = cancellableRecovery
                     )
-                }
+                )
+                pendingWakeContext = appContext
             }
             return
         }
@@ -322,8 +329,10 @@ object SplitScreenOrchestrator {
                 _launchResult.value = SplitLaunchResult.Error("듀얼 분할 실행 오류: ${error.message ?: "알 수 없는 오류"}")
             } finally {
                 val canceled = currentLaunchCancellable && automaticLaunchCanceled
-                val queued = pendingLaunch
-                pendingLaunch = null
+                val queued = pendingWakeLaunch
+                val queuedContext = pendingWakeContext
+                pendingWakeLaunch = null
+                pendingWakeContext = null
                 // A queued wake launch continues this work immediately, so it
                 // must not be blocked by the automatic cooldown.
                 if (canceled || queued != null) {
@@ -340,7 +349,16 @@ object SplitScreenOrchestrator {
                 if (_launchResult.value is SplitLaunchResult.Launching) {
                     _launchResult.value = SplitLaunchResult.Idle
                 }
-                queued?.invoke()
+                if (queued != null && queuedContext != null) {
+                    launchDualSplit(
+                        context = queuedContext,
+                        waitForBootBinding = queued.waitForBootBinding,
+                        automatic = queued.automatic,
+                        forceResize = queued.forceResize,
+                        cancellableRecovery = queued.cancellableRecovery,
+                        queueIfBusy = true
+                    )
+                }
             }
         }
         launchJob = job.takeIf { it.isActive }
@@ -461,6 +479,11 @@ object SplitScreenOrchestrator {
             // reporting success, and require the final state to show both
             // panes and the actual action buttons together: either one can
             // change while the other is being awaited.
+            // The cockpit is no longer in front once both freeform panes are
+            // placed, but Android 10 freeform windows may leave MainActivity
+            // paused instead of stopped, so release the cockpit visibility
+            // explicitly or the top bar stays hidden until the timeout.
+            DudufixHudOverlayService.setCockpitVisible(false)
             DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
             val layoutAndMenuVisible = awaitWindowLayout(FREEFORM_TOP_BAR_TIMEOUT_MILLIS) {
                 service.doVisibleWindowsMatchFreeformLayout(expected) &&
@@ -816,6 +839,38 @@ internal fun areSystemSplitPanes(
 }
 
 /**
+ * A wake/boot launch request that arrived while another launch was running.
+ * Storing the flags instead of a ready-made lambda lets two signals merge
+ * without losing the boot binding, which [launchDualSplit] must keep.
+ */
+internal data class PendingWakeLaunch(
+    val waitForBootBinding: Boolean,
+    val automatic: Boolean,
+    val forceResize: Boolean,
+    val cancellableRecovery: Boolean
+)
+
+/**
+ * Merges a newly queued wake launch into one already waiting. Any request that
+ * needs the boot binding keeps it, and optional behaviours only stay when both
+ * requests asked for them so one aggressive signal cannot widen another's
+ * scope.
+ */
+internal fun mergePendingWakeLaunch(
+    existing: PendingWakeLaunch?,
+    incoming: PendingWakeLaunch
+): PendingWakeLaunch = if (existing == null) {
+    incoming
+} else {
+    PendingWakeLaunch(
+        waitForBootBinding = existing.waitForBootBinding || incoming.waitForBootBinding,
+        automatic = existing.automatic && incoming.automatic,
+        forceResize = existing.forceResize || incoming.forceResize,
+        cancellableRecovery = existing.cancellableRecovery && incoming.cancellableRecovery
+    )
+}
+
+/**
  * Order-independent check used before re-entering split screen: the system can
  * place the two apps in either physical order depending on the dock side, and
  * toggling an already-open split on Android 10 closes it.
@@ -827,9 +882,12 @@ internal fun areTwoSystemSplitPanes(
     splitExtent: Int
 ): Boolean {
     if (first == null || second == null) return false
-    val left = if (first.left <= second.left) first else second
-    val right = if (first.left <= second.left) second else first
-    return areSystemSplitPanes(left, right, isLandscape, splitExtent)
+    // In portrait the panes are stacked, so the leading pane is decided by the
+    // top edge; comparing left edges there would always pick the wrong order.
+    val firstLeads = if (isLandscape) first.left <= second.left else first.top <= second.top
+    val primary = if (firstLeads) first else second
+    val secondary = if (firstLeads) second else first
+    return areSystemSplitPanes(primary, secondary, isLandscape, splitExtent)
 }
 
 /**
@@ -866,10 +924,15 @@ internal fun isAlreadySystemSplitLayout(
         expectedFreeform.getValue(rightPkg).top
     )
     val freeformTopThreshold = freeformTop - FREEFORM_LAYOUT_TOLERANCE_PX
-    // Both panes must sit above the freeform PIP top line. If only one pane
-    // was pushed up (for example top 24 while the other is still at 70), this
-    // is a broken freeform pair, not an existing system split.
-    if (left.top >= freeformTopThreshold || right.top >= freeformTopThreshold) return false
+    // In landscape both panes share the same top edge, so both must sit above
+    // the freeform PIP top line. In portrait the panes are stacked: only the
+    // upper pane can clear that line, while the lower pane starts mid screen.
+    val aboveFreeformTop = if (isLandscape) {
+        left.top < freeformTopThreshold && right.top < freeformTopThreshold
+    } else {
+        minOf(left.top, right.top) < freeformTopThreshold
+    }
+    if (!aboveFreeformTop) return false
 
     return areTwoSystemSplitPanes(left, right, isLandscape, splitExtent)
 }

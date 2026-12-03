@@ -99,19 +99,29 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk dist/dudufix-fyt7862s.apk
           APK_SIZE=$(stat -c%s dist/dudufix-fyt7862s.apk)
           APK_SHA256=$(sha256sum dist/dudufix-fyt7862s.apk | awk '{print $1}')
-          python3 - <<PY
+          VERSION_CODE="$VERSION_CODE" \
+          VERSION_NAME="$VERSION_NAME" \
+          TAG_NAME="$TAG_NAME" \
+          APK_SIZE="$APK_SIZE" \
+          APK_SHA256="$APK_SHA256" \
+          GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+          GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+          python3 - <<'PY'
           import json
-          version_name = "${VERSION_NAME}"
+          import os
+
+          version_name = os.environ["VERSION_NAME"]
           notes = f"Dudufix Cockpit {version_name} (GitHub Actions Release)"
           if version_name == "1.0.7-fyt7862s":
               notes = "GitHub에서 받은 1.0.6을 사용 중이면 기존 앱을 제거한 뒤 1.0.7을 한 번 설치해야 합니다. 앱 설정은 초기화됩니다."
+          tag = os.environ["TAG_NAME"]
           data = {
-              "versionCode": int("${VERSION_CODE}"),
+              "versionCode": int(os.environ["VERSION_CODE"]),
               "versionName": version_name,
               "apkFile": "dudufix-fyt7862s.apk",
-              "apkUrl": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/dudufix-fyt7862s.apk",
-              "apkSizeBytes": int("${APK_SIZE}"),
-              "sha256": "${APK_SHA256}",
+              "apkUrl": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/dudufix-fyt7862s.apk",
+              "apkSizeBytes": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["APK_SHA256"],
               "notes": notes
           }
           with open("dist/version.json", "w", encoding="utf-8") as f:
@@ -168,13 +178,22 @@ jobs:
             LATEST_DIR="$RUNNER_TEMP/latest-release"
             rm -rf "$LATEST_DIR"
             mkdir -p "$LATEST_DIR"
-            if gh release download "$CURRENT_LATEST_TAG" --pattern version.json --dir "$LATEST_DIR" 2>/dev/null; then
-              CURRENT_LATEST_CODE=$(jq -r '.versionCode // 0' "$LATEST_DIR/version.json")
-              if [ "${VERSION_CODE:-0}" -le "${CURRENT_LATEST_CODE:-0}" ]; then
-                # Publishing an older build (for example retrying a leaked
-                # draft) must not move the "latest" marker back.
-                LATEST_FLAG="--latest=false"
-              fi
+            # Fail closed: if the current latest release cannot be inspected,
+            # a retried older build must not be promoted to "latest" by
+            # accident. A transient network error is not a reason to guess.
+            if ! gh release download "$CURRENT_LATEST_TAG" --pattern version.json --dir "$LATEST_DIR" 2>/dev/null; then
+              echo "::error::Failed to read versionCode from current latest release $CURRENT_LATEST_TAG."
+              exit 1
+            fi
+            CURRENT_LATEST_CODE=$(jq -r '.versionCode // empty' "$LATEST_DIR/version.json" 2>/dev/null || true)
+            if ! [[ "${CURRENT_LATEST_CODE:-}" =~ ^[0-9]+$ ]] || [ "${CURRENT_LATEST_CODE:-0}" -le 0 ]; then
+              echo "::error::Failed to read versionCode from current latest release $CURRENT_LATEST_TAG."
+              exit 1
+            fi
+            if [ "${VERSION_CODE:-0}" -le "$CURRENT_LATEST_CODE" ]; then
+              # Publishing an older build (for example retrying a leaked
+              # draft) must not move the "latest" marker back.
+              LATEST_FLAG="--latest=false"
             fi
           fi
           NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"

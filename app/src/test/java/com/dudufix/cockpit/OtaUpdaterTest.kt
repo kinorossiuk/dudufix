@@ -40,7 +40,7 @@ class OtaUpdaterTest {
               "versionName": "1.0.5-fyt7862s",
               "apkFile": "dudufix-fyt7862s.apk",
               "apkSizeBytes": 107173047,
-              "sha256": "ABCDEF0123456789",
+              "sha256": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
               "notes": "접근성 자동복구 및 \"OTA\" 업데이트 추가"
             }
         """.trimIndent()
@@ -50,8 +50,80 @@ class OtaUpdaterTest {
         assertEquals("1.0.5-fyt7862s", release.versionName)
         assertEquals("http://192.168.0.50:10002/dist/dudufix-fyt7862s.apk", release.apkUrl)
         assertEquals(107173047L, release.apkSizeBytes)
-        assertEquals("abcdef0123456789", release.sha256)
+        assertEquals("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", release.sha256)
         assertEquals("접근성 자동복구 및 \"OTA\" 업데이트 추가", release.notes)
+    }
+
+    @Test
+    fun requiresAValidSha256InTheManifest() {
+        val base = """
+            {
+              "versionCode": 11,
+              "versionName": "1.0.9-fyt7862s",
+              "apkFile": "dudufix-fyt7862s.apk",
+              "apkSizeBytes": 107173047,
+              "sha256": %s
+            }
+        """.trimIndent()
+        val manifestUrl = "https://example.com/dudufix/version.json"
+        listOf(
+            "\"\"",
+            "\"abcdef0123456789\"",
+            "\"${"z".repeat(64)}\"",
+            "\"${"a".repeat(63)}\"",
+            "\"${"a".repeat(65)}\""
+        ).forEach { hash ->
+            val thrown = runCatching {
+                OtaUpdater.parseManifestJson(base.format(hash), manifestUrl)
+            }.exceptionOrNull()
+            assertTrue(
+                "Expected sha256 rejection for $hash but got a parsed release",
+                thrown is IllegalArgumentException
+            )
+        }
+        val release = OtaUpdater.parseManifestJson(
+            base.format("\"${"a".repeat(64)}\""),
+            manifestUrl
+        )
+        assertEquals("a".repeat(64), release.sha256)
+    }
+
+    @Test
+    fun manifestParserIgnoresNestedPreviousObjects() {
+        val json = """
+            {
+              "previous": { "versionCode": 99, "versionName": "old" },
+              "versionCode": 11,
+              "versionName": "1.0.9-fyt7862s",
+              "apkFile": "dudufix-fyt7862s.apk",
+              "apkSizeBytes": 107173047,
+              "sha256": "${"b".repeat(64)}",
+              "notes": "최상위 필드만 읽는다"
+            }
+        """.trimIndent()
+        val release = OtaUpdater.parseManifestJson(json, "https://example.com/dudufix/version.json")
+        assertEquals(11L, release.versionCode)
+        assertEquals("1.0.9-fyt7862s", release.versionName)
+        assertEquals("최상위 필드만 읽는다", release.notes)
+    }
+
+    @Test
+    fun resolvesRedirectsWithoutDowngradingTransport() {
+        assertEquals(
+            "https://example.com/b.apk",
+            OtaUpdater.resolveSafeRedirectUrl("https://example.com/a.apk", "https://example.com/b.apk")
+        )
+        assertEquals(
+            "https://example.com/b.apk",
+            OtaUpdater.resolveSafeRedirectUrl("http://example.com/a.apk", "https://example.com/b.apk")
+        )
+        assertEquals(
+            "https://example.com/dist/b.apk",
+            OtaUpdater.resolveSafeRedirectUrl("https://example.com/dist/version.json", "b.apk")
+        )
+        assertNull(OtaUpdater.resolveSafeRedirectUrl("https://example.com/a.apk", "http://example.com/b.apk"))
+        assertNull(OtaUpdater.resolveSafeRedirectUrl("https://example.com/a.apk", "ftp://example.com/b.apk"))
+        assertNull(OtaUpdater.resolveSafeRedirectUrl("https://example.com/a.apk", "http:///missing-host"))
     }
 
     @Test

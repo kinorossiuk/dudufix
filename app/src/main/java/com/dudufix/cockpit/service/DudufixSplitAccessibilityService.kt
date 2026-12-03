@@ -133,7 +133,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             addAction(BootAndWakeReceiver.ACTION_FYT_WAKEUP)
             addAction(BootAndWakeReceiver.ACTION_FYT_ACCON)
         }
-        safeRegisterReceiver(fytWakeReceiver, fytFilter, exported = true)
+        safeRegisterReceiver(fytWakeReceiver, fytFilter, exported = true, broadcastPermission = "android.permission.DEVICE_POWER")
         wakeReceiversRegistered = true
     }
 

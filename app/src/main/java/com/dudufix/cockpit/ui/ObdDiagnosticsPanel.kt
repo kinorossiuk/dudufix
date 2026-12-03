@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,7 +12,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,11 +78,16 @@ internal fun ObdDiagnosticsPanel(canDiagnose: Boolean) {
         ) {
             Text("고장코드 조회")
         }
-        OutlinedButton(
+        Button(
             onClick = { confirmClear = true },
             enabled = canDiagnose && !result?.codes.isNullOrEmpty(),
             modifier = Modifier.heightIn(min = tokens.controlMd),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = tokens.errorText)
+            colors = ButtonDefaults.buttonColors(
+                containerColor = tokens.actionDestructive,
+                contentColor = tokens.textOnAction,
+                disabledContainerColor = tokens.surfaceDisabled,
+                disabledContentColor = tokens.textDisabled
+            )
         ) {
             Text("고장코드 소거")
         }
@@ -98,7 +103,12 @@ internal fun ObdDiagnosticsPanel(canDiagnose: Boolean) {
                 Text("차량을 정차한 상태에서 진행하세요. 소거하면 고장 발생 당시 기록과 배출가스 점검 준비 상태도 초기화될 수 있습니다.")
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("취소") }
+                OutlinedButton(
+                    onClick = { confirmClear = false },
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("취소", color = tokens.textPrimary)
+                }
             },
             confirmButton = {
                 Button(

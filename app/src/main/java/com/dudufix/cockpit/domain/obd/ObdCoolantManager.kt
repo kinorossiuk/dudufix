@@ -205,6 +205,24 @@ internal fun shouldTriggerWatchdogReconnect(
 }
 
 /**
+ * Passive broadcast values are accepted only while no hardware session owns the
+ * telemetry. A broadcast that arrives mid-connection would replace the device
+ * address with the synthetic "INTENT" address and make the watchdog reconnect.
+ */
+internal fun shouldAcceptPassiveObdBroadcast(
+    hasActiveHardwareTransport: Boolean,
+    pollLoopActive: Boolean,
+    currentStatus: ObdConnectionStatus,
+    configuredAddress: String,
+    configuredMode: ObdConnectionMode
+): Boolean {
+    if (hasActiveHardwareTransport || pollLoopActive) return false
+    val hardwareConfigured = configuredAddress.isNotBlank() && configuredMode != ObdConnectionMode.SIMULATION
+    if (hardwareConfigured && currentStatus == ObdConnectionStatus.CONNECTING) return false
+    return true
+}
+
+/**
  * Shared singleton managing DUDU Wireless OBD (BLE GATT UART), Classic ELM327 RFCOMM SPP,
  * passive broadcast input, and bench simulation states.
  */
@@ -241,6 +259,16 @@ object ObdCoolantManager {
      */
     private const val POLL_LOOP_STALL_MILLIS = 30_000L
 
+    /**
+     * After a prompt, a default-write GATT link still needs its write callback
+     * before the next characteristic write can be accepted. Waiting briefly
+     * avoids a failed ATRV write that clears the live voltage.
+     */
+    private const val BLE_WRITE_SETTLE_TIMEOUT_MILLIS = 300L
+
+    /** Caps a runaway adapter stream so the response buffer cannot grow. */
+    private const val MAX_RESPONSE_CHARS = 16 * 1024
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _telemetry = MutableStateFlow(ObdTelemetryState())
@@ -267,8 +295,14 @@ object ObdCoolantManager {
     @Volatile private var uartChannel: BleUartChannel? = null
     @Volatile private var gattReady = false
     private val bleResponseBuffer = StringBuilder()
-    @Volatile
-    private var lastBlePromptMillis = 0L
+    /**
+     * A monotonic prompt counter instead of a timestamp: an adapter can answer
+     * within the same millisecond as the command, which made a millisecond
+     * comparison miss the prompt and wait for the full timeout.
+     */
+    private val blePromptSeq = AtomicLong(0)
+    /** Incremented by the GATT write callback so the next write can wait. */
+    private val bleWriteSeq = AtomicLong(0)
     @Volatile
     private var reconnectAttempt = 0
     @Volatile
@@ -345,6 +379,19 @@ object ObdCoolantManager {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != ACTION_PASSIVE_OBD_COOLANT) return
             if (!intent.hasExtra(EXTRA_TEMP_C)) return
+            // On Android 10-12 this dynamically registered receiver is
+            // implicitly exported, so any app can send the passive broadcast.
+            // It must never overwrite a live Bluetooth session: the watchdog
+            // would see the INTENT address and restart the real connection.
+            val cfg = cachedConfig
+            val accepted = shouldAcceptPassiveObdBroadcast(
+                hasActiveHardwareTransport = gatt != null || sppSocket != null,
+                pollLoopActive = isPollLoopActive(),
+                currentStatus = _telemetry.value.status,
+                configuredAddress = cfg?.obdAddress.orEmpty(),
+                configuredMode = cfg?.obdMode ?: ObdConnectionMode.SIMULATION
+            )
+            if (!accepted) return
             val tempC = intent.getIntExtra(EXTRA_TEMP_C, Int.MIN_VALUE)
             if (tempC !in -40..215) return
             val voltage = intent.getDoubleExtra(EXTRA_VOLTAGE, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
@@ -754,6 +801,14 @@ object ObdCoolantManager {
                 else failBle(device, id, fallbackToSpp, "BLE OBD 알림 설정 실패 ($status)")
             }
 
+            override fun onCharacteristicWrite(
+                g: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                if (connectionId.get() == id) bleWriteSeq.incrementAndGet()
+            }
+
             @Deprecated("Deprecated in Android 13; required for Android 10 FYT 7862S")
             override fun onCharacteristicChanged(
                 g: BluetoothGatt,
@@ -810,9 +865,12 @@ object ObdCoolantManager {
         synchronized(bleResponseBuffer) {
             if (connectionId.get() != id) return
             val text = String(bytes, StandardCharsets.US_ASCII)
-            bleResponseBuffer.append(text)
+            val room = MAX_RESPONSE_CHARS - bleResponseBuffer.length
+            if (room > 0) {
+                bleResponseBuffer.append(if (text.length <= room) text else text.substring(0, room))
+            }
             if (text.contains(">")) {
-                lastBlePromptMillis = SystemClock.elapsedRealtime()
+                blePromptSeq.incrementAndGet()
             }
         }
     }
@@ -872,7 +930,13 @@ object ObdCoolantManager {
                             delay(150L)
                             initElm327OverBle(id)
                             needsProtocolSearch = true
-                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
+                        } else if (consecutiveMisses >= 3) {
+                            // The vehicle never answers 0105, so stop paying the
+                            // long first-PID timeout on every cycle while still
+                            // keeping ATRV voltage live.
+                            needsProtocolSearch = false
+                        }
+                        if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
                             consecutiveSilentCycles >= SILENT_ADAPTER_FAIL_CYCLES
                         ) {
                             // Only a silent adapter is a connection failure.
@@ -923,6 +987,8 @@ object ObdCoolantManager {
     }
 
     private fun publishVoltage(id: Long, voltage: Double) {
+        reconnectAttempt = 0
+        nextReconnectAtMillis = 0L
         val now = SystemClock.elapsedRealtime()
         _telemetry.update { state ->
             if (connectionId.get() != id) state else state.withLiveVoltage(voltage, now)
@@ -957,7 +1023,7 @@ object ObdCoolantManager {
         val beforePrompt = synchronized(bleResponseBuffer) {
             if (connectionId.get() != id) return null
             bleResponseBuffer.clear()
-            lastBlePromptMillis
+            blePromptSeq.get()
         }
         val payload = command.toByteArray(StandardCharsets.US_ASCII)
         val writeChar = channel.writeCharacteristic
@@ -971,6 +1037,7 @@ object ObdCoolantManager {
         }
         @Suppress("DEPRECATION")
         writeChar.value = payload
+        val beforeWriteSeq = bleWriteSeq.get()
         @Suppress("DEPRECATION")
         val writing = g.writeCharacteristic(writeChar)
         if (!writing) return null
@@ -978,7 +1045,7 @@ object ObdCoolantManager {
         val start = SystemClock.elapsedRealtime()
         while (true) {
             val now = SystemClock.elapsedRealtime()
-            val promptReceived = lastBlePromptMillis > beforePrompt
+            val promptReceived = blePromptSeq.get() != beforePrompt
             if (promptReceived) break
             val isSearching = synchronized(bleResponseBuffer) {
                 bleResponseBuffer.contains("SEARCHING", ignoreCase = true)
@@ -986,6 +1053,17 @@ object ObdCoolantManager {
             val effectiveTimeout = if (isSearching) maxOf(timeoutMillis, SEARCHING_COMMAND_TIMEOUT_MILLIS) else timeoutMillis
             if (now - start >= effectiveTimeout) break
             delay(40L)
+        }
+        // Android 10's BluetoothGatt still reports the characteristic as busy
+        // until onCharacteristicWrite arrives, so a prompt alone is not enough
+        // before the next command is written.
+        if (writeChar.writeType == BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) {
+            val settleStart = SystemClock.elapsedRealtime()
+            while (bleWriteSeq.get() == beforeWriteSeq &&
+                SystemClock.elapsedRealtime() - settleStart < BLE_WRITE_SETTLE_TIMEOUT_MILLIS
+            ) {
+                delay(20L)
+            }
         }
         return synchronized(bleResponseBuffer) { bleResponseBuffer.toString() }
     }
@@ -1035,9 +1113,10 @@ object ObdCoolantManager {
                     outStream.write(cmd.toByteArray(StandardCharsets.US_ASCII))
                     outStream.flush()
                     val buf = StringBuilder()
+                    var sawSearching = false
                     val readStart = SystemClock.elapsedRealtime()
                     while (isActive) {
-                        val effectiveTimeout = if (buf.contains("SEARCHING", ignoreCase = true)) {
+                        val effectiveTimeout = if (sawSearching) {
                             maxOf(timeoutMillis, SEARCHING_COMMAND_TIMEOUT_MILLIS)
                         } else {
                             timeoutMillis
@@ -1050,7 +1129,14 @@ object ObdCoolantManager {
                             val b = inStream.read()
                             if (b < 0) break
                             val ch = b.toChar()
-                            buf.append(ch)
+                            if (buf.length < MAX_RESPONSE_CHARS) buf.append(ch)
+                            // Rescanning the whole buffer on every byte is
+                            // quadratic; only check at line/packet boundaries.
+                            if (!sawSearching &&
+                                (ch == '\r' || ch == '\n' || ch == '.' || buf.length % 16 == 0)
+                            ) {
+                                sawSearching = buf.contains("SEARCHING", ignoreCase = true)
+                            }
                             if (ch == '>') break
                         } else {
                             delay(25L)
@@ -1099,7 +1185,13 @@ object ObdCoolantManager {
                             delay(150L)
                             initSppElm()
                             needsProtocolSearch = true
-                        } else if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
+                        } else if (consecutiveMisses >= 3) {
+                            // The vehicle never answers 0105, so stop paying the
+                            // long first-PID timeout on every cycle while still
+                            // keeping ATRV voltage live.
+                            needsProtocolSearch = false
+                        }
+                        if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES &&
                             consecutiveSilentCycles >= SILENT_ADAPTER_FAIL_CYCLES
                         ) {
                             // The adapter answered ATRV: keep the link and the

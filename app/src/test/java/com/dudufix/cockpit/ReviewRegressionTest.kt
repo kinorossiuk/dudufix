@@ -11,6 +11,7 @@ import com.dudufix.cockpit.domain.obd.ObdConnectionStatus
 import com.dudufix.cockpit.domain.obd.ObdTelemetryState
 import com.dudufix.cockpit.domain.obd.computeReconnectBackoffMillis
 import com.dudufix.cockpit.domain.obd.expireCoolant
+import com.dudufix.cockpit.domain.obd.shouldAcceptPassiveObdBroadcast
 import com.dudufix.cockpit.domain.obd.shouldSkipReconnect
 import com.dudufix.cockpit.domain.obd.shouldTriggerWatchdogReconnect
 import com.dudufix.cockpit.domain.obd.withLiveReadings
@@ -20,6 +21,7 @@ import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
+import com.dudufix.cockpit.service.PendingWakeLaunch
 import com.dudufix.cockpit.service.SplitLaunchGate
 import com.dudufix.cockpit.service.areAllPackagesInSnapshot
 import com.dudufix.cockpit.service.areSystemSplitPanes
@@ -29,6 +31,7 @@ import com.dudufix.cockpit.service.canAcceptFreeformPanePlacement
 import com.dudufix.cockpit.service.clampHudOffsetX
 import com.dudufix.cockpit.service.computeFreeformPipBounds
 import com.dudufix.cockpit.service.computeMaxHudOffsetX
+import com.dudufix.cockpit.service.computeNavigationBarHeightPx
 import com.dudufix.cockpit.service.computeSeamGuardRect
 import com.dudufix.cockpit.service.doesSnapshotMatchExpectedBounds
 import com.dudufix.cockpit.service.doesSnapshotMatchFreeformLayout
@@ -38,6 +41,7 @@ import com.dudufix.cockpit.service.isFreeformTopBarReady
 import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
+import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
@@ -181,6 +185,55 @@ class ReviewRegressionTest {
         assertNull(installableCachedOtaApk(apk, null, "https://a.example/"))
         assertNull(installableCachedOtaApk(null, "https://a.example/", "https://a.example/"))
         assertNull(installableCachedOtaApk(apk, "https://a.example/", null))
+    }
+
+    @Test
+    fun cachedOtaApkMustBeNewerThanInstalledAndCheckedRelease() {
+        val apk = File("app-release.apk")
+        val url = "https://a.example/"
+        // A cached file that is not newer than the installed build can never
+        // be installed, even when the server still matches.
+        assertNull(
+            installableCachedOtaApk(apk, url, url, cachedVersionCode = 11L, currentVersionCode = 11L)
+        )
+        assertNull(
+            installableCachedOtaApk(apk, url, url, cachedVersionCode = 10L, currentVersionCode = 11L)
+        )
+        assertEquals(
+            apk,
+            installableCachedOtaApk(apk, url, url, cachedVersionCode = 12L, currentVersionCode = 11L)
+        )
+        // An APK left over from an older release must not shadow the release
+        // that was just checked.
+        val checked = OtaReleaseInfo(
+            versionCode = 12L,
+            versionName = "1.0.10",
+            apkUrl = "https://a.example/app.apk",
+            apkSizeBytes = 1024L,
+            sha256 = "",
+            notes = ""
+        )
+        assertNull(
+            installableCachedOtaApk(
+                apk,
+                url,
+                url,
+                cachedVersionCode = 11L,
+                currentVersionCode = 10L,
+                checkedRelease = checked
+            )
+        )
+        assertEquals(
+            apk,
+            installableCachedOtaApk(
+                apk,
+                url,
+                url,
+                cachedVersionCode = 12L,
+                currentVersionCode = 11L,
+                checkedRelease = checked
+            )
+        )
     }
 
     @Test
@@ -1022,6 +1075,176 @@ class ReviewRegressionTest {
                 targetAddress = target,
                 hasTransport = false,
                 now = sppFallbackAt + CONNECT_TIMEOUT_MILLIS
+            )
+        )
+    }
+
+    @Test
+    fun passiveObdBroadcastNeverReplacesAnActiveBluetoothSession() {
+        // The BLE/SPP session owns the telemetry.
+        assertFalse(
+            shouldAcceptPassiveObdBroadcast(
+                hasActiveHardwareTransport = true,
+                pollLoopActive = false,
+                currentStatus = ObdConnectionStatus.CONNECTED,
+                configuredAddress = "AA:BB:CC:DD:EE:FF",
+                configuredMode = ObdConnectionMode.BLE_GATT
+            )
+        )
+        assertFalse(
+            shouldAcceptPassiveObdBroadcast(
+                hasActiveHardwareTransport = false,
+                pollLoopActive = true,
+                currentStatus = ObdConnectionStatus.CONNECTED,
+                configuredAddress = "AA:BB:CC:DD:EE:FF",
+                configuredMode = ObdConnectionMode.CLASSIC_SPP
+            )
+        )
+        // A hardware device is configured but still connecting.
+        assertFalse(
+            shouldAcceptPassiveObdBroadcast(
+                hasActiveHardwareTransport = false,
+                pollLoopActive = false,
+                currentStatus = ObdConnectionStatus.CONNECTING,
+                configuredAddress = "AA:BB:CC:DD:EE:FF",
+                configuredMode = ObdConnectionMode.AUTO_BLE_THEN_SPP
+            )
+        )
+        // No hardware configured: the broadcast bridge is the only source.
+        assertTrue(
+            shouldAcceptPassiveObdBroadcast(
+                hasActiveHardwareTransport = false,
+                pollLoopActive = false,
+                currentStatus = ObdConnectionStatus.IDLE,
+                configuredAddress = "",
+                configuredMode = ObdConnectionMode.SIMULATION
+            )
+        )
+    }
+
+    @Test
+    fun navigationBarHeightUsesTheAppAreaOnlyWhenItDiffers() {
+        // Head unit without a bottom navigation bar: the app area is the whole
+        // screen, so the framework's 48 dp resource must be ignored.
+        assertEquals(
+            0,
+            computeNavigationBarHeightPx(
+                realScreenHeightPx = 1280,
+                appHeightPx = 1280,
+                hasHardwareNavBar = false,
+                navigationBarResourcePx = 96
+            )
+        )
+        assertEquals(
+            0,
+            computeNavigationBarHeightPx(
+                realScreenHeightPx = 1280,
+                appHeightPx = 1280,
+                hasHardwareNavBar = true,
+                navigationBarResourcePx = 96
+            )
+        )
+        // The app area is shorter than the real display: that gap is the bar.
+        assertEquals(
+            96,
+            computeNavigationBarHeightPx(
+                realScreenHeightPx = 1280,
+                appHeightPx = 1184,
+                hasHardwareNavBar = false,
+                navigationBarResourcePx = 0
+            )
+        )
+        // Unusable metrics fall back to the resource only on hardware that
+        // actually shows a navigation bar.
+        assertEquals(
+            96,
+            computeNavigationBarHeightPx(
+                realScreenHeightPx = 1280,
+                appHeightPx = 0,
+                hasHardwareNavBar = true,
+                navigationBarResourcePx = 96
+            )
+        )
+        assertEquals(
+            0,
+            computeNavigationBarHeightPx(
+                realScreenHeightPx = 1280,
+                appHeightPx = 0,
+                hasHardwareNavBar = false,
+                navigationBarResourcePx = 96
+            )
+        )
+    }
+
+    @Test
+    fun mergingWakeLaunchesKeepsTheBootBinding() {
+        val boot = PendingWakeLaunch(
+            waitForBootBinding = true,
+            automatic = true,
+            forceResize = false,
+            cancellableRecovery = false
+        )
+        val screenOn = PendingWakeLaunch(
+            waitForBootBinding = false,
+            automatic = true,
+            forceResize = true,
+            cancellableRecovery = true
+        )
+        val merged = mergePendingWakeLaunch(boot, screenOn)
+        assertTrue(merged.waitForBootBinding)
+        assertTrue(merged.automatic)
+        assertTrue(merged.forceResize)
+        assertFalse(merged.cancellableRecovery)
+        assertEquals(boot, mergePendingWakeLaunch(null, boot))
+        // Two non-cancellable requests stay non-cancellable when merged.
+        assertFalse(
+            mergePendingWakeLaunch(boot, screenOn.copy(cancellableRecovery = false)).cancellableRecovery
+        )
+    }
+
+    @Test
+    fun portraitSystemSplitIsDetectedInEitherPaneOrder() {
+        val top = FreeformWindowRect(0, 24, 720, 636)
+        val bottom = FreeformWindowRect(0, 644, 720, 1280)
+        assertTrue(areTwoSystemSplitPanes(top, bottom, isLandscape = false, splitExtent = 1280))
+        assertTrue(areTwoSystemSplitPanes(bottom, top, isLandscape = false, splitExtent = 1280))
+        // The same stacked geometry is not a landscape split.
+        assertFalse(areTwoSystemSplitPanes(top, bottom, isLandscape = true, splitExtent = 1280))
+    }
+
+    @Test
+    fun portraitStackedPanesAreRecognizedAsAnExistingSplit() {
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 70, 720, 636),
+            "map" to FreeformWindowRect(0, 644, 720, 1280)
+        )
+        // The lower pane differs from the expected freeform bound, so the
+        // snapshot never counts as the app's own freeform pair.
+        fun snapshot(top: Int) = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = mapOf(
+                "music" to FreeformWindowRect(0, top, 720, 636),
+                "map" to FreeformWindowRect(0, 644, 720, 1200)
+            )
+        )
+        assertTrue(
+            isAlreadySystemSplitLayout(
+                snapshot = snapshot(24),
+                expectedFreeform = expected,
+                isLandscape = false,
+                splitExtent = 1280,
+                lastLaunchWasSystemSplit = true
+            )
+        )
+        // The upper pane still starts at the freeform top line, so this is a
+        // freeform pair rather than a system split.
+        assertFalse(
+            isAlreadySystemSplitLayout(
+                snapshot = snapshot(70),
+                expectedFreeform = expected,
+                isLandscape = false,
+                splitExtent = 1280,
+                lastLaunchWasSystemSplit = true
             )
         )
     }

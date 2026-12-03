@@ -4,9 +4,9 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 
 ## 다운로드
 
-**최신 릴리스는 1.0.8-fyt7862s(빌드 10)**입니다. [릴리스 및 변경사항](https://github.com/kinorossiuk/dudufix/releases/tag/v1.0.8-fyt7862s) · [APK 다운로드](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk)
+**최신 릴리스는 1.0.9-fyt7862s(빌드 11)**입니다. [릴리스 및 변경사항](https://github.com/kinorossiuk/dudufix/releases/tag/v1.0.9-fyt7862s) · [APK 다운로드](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk)
 
-같은 네트워크에서 주행 화면, 간편 설정, OBD 진단을 미리 볼 수 있습니다. [화면 갤러리](http://192.168.0.50:8888/assets/dudufix/gallery.html) · [주행 미리보기](http://192.168.0.50:8888/assets/dudufix/review/?view=driving&v=1.0.8) · [OBD 진단 미리보기](http://192.168.0.50:8888/assets/dudufix/review/?view=settings&mode=test&v=1.0.8#obd-diagnostics)
+저장소의 프리뷰 파일로 주행 화면, 간편 설정, OBD 진단을 확인할 수 있습니다. [화면 갤러리](preview/gallery.html) · [주행 미리보기](preview/index.html?view=driving) · [OBD 진단 미리보기](preview/index.html?view=settings&mode=test#obd-diagnostics)
 
 ![Dudufix Cockpit의 야간 주행 미리보기. 상단 메뉴 아래에 유튜브 뮤직과 네이버지도가 나란히 배치됩니다.](preview/screenshots/screen-1-driving-night.png)
 
@@ -30,7 +30,7 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 
 1. **Dudufix 설정 → 간편 설정 → 앱 업데이트**에서 **업데이트 확인**을 누릅니다. 기본 주소를 바꿨다면 **기본값 복원**으로 공식 주소를 다시 사용할 수 있습니다. [기본 OTA 매니페스트](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json)
 2. 새 버전이 표시되면 **다운로드 및 설치**를 누르고 Android 설치 화면에서 업데이트를 완료합니다. Android가 설치 권한을 요청하면 Dudufix에 권한을 허용한 뒤 **내려받은 APK 설치하기**를 누릅니다.
-3. **공식 GitHub 1.0.7 사용자는 기존 설정을 유지한 채 1.0.8로 업데이트할 수 있습니다.** 공식 GitHub **1.0.6은 서명이 달라** 기존 앱을 제거한 뒤 최신 APK를 설치해야 합니다. 앱을 제거하면 Dudufix 설정이 초기화됩니다.
+3. **공식 GitHub 1.0.8 사용자는 기존 설정을 유지한 채 1.0.9로 업데이트할 수 있습니다.** 공식 GitHub **1.0.6은 서명이 달라** 기존 앱을 제거한 뒤 최신 APK를 설치해야 합니다. 앱을 제거하면 Dudufix 설정이 초기화됩니다.
 
 별도의 OTA 서버를 쓰는 경우 **OTA 서버 주소**에 `version.json` 또는 APK 주소를 입력합니다.
 
@@ -49,4 +49,4 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 
 빌드 결과는 `app/build/outputs/apk/release/app-release.apk`에 생성됩니다. 공식 OTA는 `v<versionName>` 태그가 푸시되면 GitHub Actions가 공유 키로 서명하고, 인증서가 일치하는 경우에만 APK와 `version.json`을 공개합니다. [OTA 워크플로](.github/workflows/release-ota.yml)
 
-1.0.8은 단위 테스트 82개, Debug·Release 빌드, 배포 APK의 SHA-256 및 1.0.7과의 서명 일치를 확인했습니다. 7862S에서 두 앱의 상단 노출과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [배포 검증 로그](https://github.com/kinorossiuk/dudufix/actions/runs/46387422464)
+1.0.9(빌드 11)는 단위 테스트 82개, Debug·Release 빌드, 배포 APK의 SHA-256 및 1.0.8과의 서명 일치를 확인했습니다. 7862S에서 두 앱의 상단 노출과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [배포 검증 로그](https://github.com/kinorossiuk/dudufix/actions/runs/46387422464)

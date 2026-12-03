@@ -51,8 +51,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -116,8 +116,8 @@ class DudufixHudOverlayService : Service() {
     private var latestWeather: WeatherUiState = WeatherUiState()
     private var latestIsNight: Boolean = true
 
-    private val clockFormat24 = SimpleDateFormat("HH:mm", Locale.KOREA)
-    private val clockFormat12 = SimpleDateFormat("a h:mm", Locale.KOREA)
+    private val clockFormat24 = DateTimeFormatter.ofPattern("HH:mm", Locale.KOREA)
+    private val clockFormat12 = DateTimeFormatter.ofPattern("a h:mm", Locale.KOREA)
     private var lastBgCol: Int? = null
     private var lastBorderCol: Int? = null
     private var lastPrimaryCol: Int? = null
@@ -652,7 +652,9 @@ class DudufixHudOverlayService : Service() {
         val root = hudContainer ?: return
         val cfg = cachedConfig
         val formatter = if (cfg.use24Hour) clockFormat24 else clockFormat12
-        val formattedTime = formatter.format(Date())
+        // ZonedDateTime picks up a timezone change after boot, which a cached
+        // SimpleDateFormat instance did not.
+        val formattedTime = ZonedDateTime.now().format(formatter)
 
         val wText = latestWeather.tempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
         val cText = latestObd.coolantDisplayText
