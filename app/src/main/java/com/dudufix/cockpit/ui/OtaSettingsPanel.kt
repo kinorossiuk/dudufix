@@ -101,11 +101,13 @@ internal fun installableCachedOtaApk(
     currentUrl: String?,
     cachedVersionCode: Long = Long.MAX_VALUE,
     currentVersionCode: Long = 0L,
-    checkedRelease: OtaReleaseInfo? = null
+    checkedRelease: OtaReleaseInfo? = null,
+    allowSameVersion: Boolean = false
 ): File? = cachedApk?.takeIf {
     cachedUrl != null &&
         cachedUrl == currentUrl &&
-        cachedVersionCode > currentVersionCode &&
+        (cachedVersionCode > currentVersionCode ||
+            (allowSameVersion && cachedVersionCode == currentVersionCode)) &&
         (checkedRelease == null || cachedVersionCode == checkedRelease.versionCode)
 }
 
@@ -152,6 +154,10 @@ private fun OtaControls(prefs: CockpitPreferences) {
     var cachedApkFile by remember { mutableStateOf(cachedOnDisk?.file) }
     var cachedApkUrl by remember { mutableStateOf(cachedOnDisk?.serverUrl) }
     var cachedApkVersionCode by remember { mutableStateOf(cachedOnDisk?.versionCode ?: 0L) }
+    // Reinstalling the installed version keeps the install button visible while
+    // the driver visits the Android unknown-sources screen. Reset when the
+    // server changes, since the cached file then belongs to another source.
+    var allowSameVersionInstall by remember { mutableStateOf(false) }
     var statusMessage by remember {
         mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
     }
@@ -160,6 +166,9 @@ private fun OtaControls(prefs: CockpitPreferences) {
     // Keep the "install downloaded APK" button in sync with the URL field: a
     // server whose APK is still cached shows the button again when selected.
     val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
+    LaunchedEffect(currentServerUrl) {
+        allowSameVersionInstall = false
+    }
     LaunchedEffect(currentServerUrl, isDownloading) {
         if (isDownloading || currentServerUrl == null) return@LaunchedEffect
         val cached = OtaUpdater.cachedApk(context, currentServerUrl, currentCode)
@@ -283,6 +292,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     cachedApkFile = apkFile
                     cachedApkUrl = url
                     cachedApkVersionCode = release.versionCode
+                    allowSameVersionInstall = true
                     launchInstaller(apkFile)
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.WARNING
@@ -440,7 +450,8 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     availableRelease,
                     availableReleaseUrl,
                     OtaUpdater.validateOtaUrl(otaUrlInput)
-                )
+                ),
+                allowSameVersion = allowSameVersionInstall
             )
             if (readyApk != null && !isDownloading) {
                 Button(

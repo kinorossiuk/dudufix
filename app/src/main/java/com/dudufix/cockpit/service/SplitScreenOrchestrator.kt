@@ -679,7 +679,9 @@ object SplitScreenOrchestrator {
 
         if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
                 val bounds = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage?.get(firstPkg)
-                bounds != null && isSystemSplitPane(bounds, isLandscape, splitExtent)
+                bounds != null &&
+                    isSystemSplitPane(bounds, isLandscape, splitExtent) &&
+                    !service.hasFreeformWindowChrome(packages)
             }
         ) {
             showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
@@ -688,7 +690,13 @@ object SplitScreenOrchestrator {
         service.startActivity(secondIntent)
         if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
                 val windows = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage.orEmpty()
-                areSystemSplitPanes(windows[leftPkg], windows[rightPkg], isLandscape, splitExtent)
+                isSystemSplitTransitionComplete(
+                    first = windows[leftPkg],
+                    second = windows[rightPkg],
+                    isLandscape = isLandscape,
+                    splitExtent = splitExtent,
+                    freeformChromeDetected = service.hasFreeformWindowChrome(packages)
+                )
             }
         ) {
             showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
@@ -868,6 +876,22 @@ internal fun mergePendingWakeLaunch(
         forceResize = existing.forceResize || incoming.forceResize,
         cancellableRecovery = existing.cancellableRecovery && incoming.cancellableRecovery
     )
+}
+
+/**
+ * Final acceptance of a system split transition. Bounds alone also match the
+ * app's own freeform PIP pair, so a still-open freeform caption keeps the old
+ * pair from being recorded as a successful system split.
+ */
+internal fun isSystemSplitTransitionComplete(
+    first: FreeformWindowRect?,
+    second: FreeformWindowRect?,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    freeformChromeDetected: Boolean
+): Boolean {
+    if (freeformChromeDetected) return false
+    return areSystemSplitPanes(first, second, isLandscape, splitExtent)
 }
 
 /**

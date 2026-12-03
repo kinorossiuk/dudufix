@@ -174,7 +174,16 @@ jobs:
           VERSION_CODE="${{ steps.meta.outputs.version_code }}"
           LATEST_FLAG="--latest"
           CURRENT_LATEST_TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
-          if [ -n "${CURRENT_LATEST_TAG:-}" ] && [ "$CURRENT_LATEST_TAG" != "$TAG" ]; then
+          if [ -z "${CURRENT_LATEST_TAG:-}" ]; then
+            # Fail closed: an API error is not "no releases yet". Without this
+            # check a transient failure would fall through to --latest and
+            # promote an older build.
+            RELEASE_COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false)] | length' 2>/dev/null || true)
+            if [ "${RELEASE_COUNT:-}" != "0" ]; then
+              echo "::error::Could not determine the current latest release. Refusing to publish $TAG with an unknown latest pointer."
+              exit 1
+            fi
+          elif [ "$CURRENT_LATEST_TAG" != "$TAG" ]; then
             LATEST_DIR="$RUNNER_TEMP/latest-release"
             rm -rf "$LATEST_DIR"
             mkdir -p "$LATEST_DIR"

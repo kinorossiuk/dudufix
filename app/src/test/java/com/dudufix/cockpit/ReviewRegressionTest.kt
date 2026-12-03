@@ -41,6 +41,7 @@ import com.dudufix.cockpit.service.isFreeformTopBarReady
 import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
+import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
@@ -1200,6 +1201,76 @@ class ReviewRegressionTest {
                 appHeightPx = 0,
                 hasHardwareNavBar = false,
                 navigationBarResourcePx = 96
+            )
+        )
+    }
+
+    @Test
+    fun systemSplitTransitionRejectsFreeformChromeWithSplitLikeBounds() {
+        val left = FreeformWindowRect(0, 24, 639, 720)
+        val right = FreeformWindowRect(641, 24, 1280, 720)
+        // Bounds alone look like a system split...
+        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
+        assertTrue(
+            isSystemSplitTransitionComplete(
+                left,
+                right,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = false
+            )
+        )
+        // ...but a still-open freeform pair must not be recorded as success.
+        assertFalse(
+            isSystemSplitTransitionComplete(
+                left,
+                right,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = true
+            )
+        )
+        assertFalse(
+            isSystemSplitTransitionComplete(
+                null,
+                right,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = false
+            )
+        )
+    }
+
+    @Test
+    fun equalVersionCacheSurvivesTheReinstallPermissionRoundTrip() {
+        // Older than installed: leftover from an in-place update.
+        assertTrue(OtaUpdater.shouldDiscardCachedApk(10L, 11L, 0L))
+        // Same version: kept for the reinstall window, then cleaned up.
+        assertFalse(OtaUpdater.shouldDiscardCachedApk(11L, 11L, 60_000L))
+        assertTrue(
+            OtaUpdater.shouldDiscardCachedApk(
+                11L,
+                11L,
+                OtaUpdater.EQUAL_VERSION_CACHE_TTL_MILLIS + 1L
+            )
+        )
+        // Newer than installed: always kept.
+        assertFalse(OtaUpdater.shouldDiscardCachedApk(12L, 11L, 24L * 60L * 60L * 1000L))
+
+        val apk = File("app-release.apk")
+        val url = "https://a.example/"
+        assertNull(
+            installableCachedOtaApk(apk, url, url, cachedVersionCode = 11L, currentVersionCode = 11L)
+        )
+        assertEquals(
+            apk,
+            installableCachedOtaApk(
+                apk,
+                url,
+                url,
+                cachedVersionCode = 11L,
+                currentVersionCode = 11L,
+                allowSameVersion = true
             )
         )
     }

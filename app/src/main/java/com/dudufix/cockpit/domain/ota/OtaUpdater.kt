@@ -48,6 +48,28 @@ object OtaUpdater {
     private const val OTA_APK_PREFIX = "dudufix-update"
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
+    /**
+     * How long an APK matching the installed version stays cached. A reinstall
+     * goes through the Android unknown-sources screen, so the file must survive
+     * that round trip before it is cleaned up.
+     */
+    internal const val EQUAL_VERSION_CACHE_TTL_MILLIS = 60 * 60 * 1000L
+
+    /**
+     * Older than the installed build is a leftover from an in-place update.
+     * Same version is kept for a short reinstall window, then removed so a
+     * finished update does not keep offering itself.
+     */
+    internal fun shouldDiscardCachedApk(
+        archiveVersionCode: Long,
+        installedVersionCode: Long,
+        ageMillis: Long
+    ): Boolean = when {
+        archiveVersionCode < installedVersionCode -> true
+        archiveVersionCode > installedVersionCode -> false
+        else -> ageMillis > EQUAL_VERSION_CACHE_TTL_MILLIS
+    }
+
     internal fun isRedirectStatus(code: Int): Boolean =
         code in setOf(301, 302, 303, 307, 308)
 
@@ -208,11 +230,13 @@ object OtaUpdater {
     )
 
     /**
-     * Returns the cached APK only while it is still newer than the installed
-     * build. The file name carries only the server hash, so an APK left behind
-     * after an in-place update would otherwise keep offering itself for
-     * installation. A cache file that is unreadable, belongs to another
-     * package, or is not newer than the installed build is deleted.
+     * Returns the cached APK unless it has been superseded. The file name
+     * carries only the server hash, so an APK left behind after an in-place
+     * update would otherwise keep offering itself for installation.
+     *
+     * An APK for the installed version is kept: the driver may have downloaded
+     * the latest build to reinstall it and still be in the Android
+     * unknown-sources screen. It is cleaned up once that window has passed.
      */
     internal fun cachedApk(
         context: Context,
@@ -224,9 +248,10 @@ object OtaUpdater {
         if (!apk.isFile) return null
         val archiveInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
         val archiveVersionCode = archiveInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 0L
+        val ageMillis = (System.currentTimeMillis() - apk.lastModified()).coerceAtLeast(0L)
         if (archiveInfo == null ||
             archiveInfo.packageName != context.packageName ||
-            archiveVersionCode <= currentVersionCode
+            shouldDiscardCachedApk(archiveVersionCode, currentVersionCode, ageMillis)
         ) {
             apk.delete()
             return null

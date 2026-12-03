@@ -45,6 +45,35 @@ if [ ! -f "$RELEASE_APK" ]; then
   echo "Release APK not found at $RELEASE_APK" >&2
   exit 1
 fi
+
+# The manifest version comes from Gradle, but with --skip-build the APK may be
+# a stale artifact from an older build. Publishing that pair would tell devices
+# on the old build that an update exists and then hand them the same APK
+# forever, so the archive's own version must match the manifest source.
+resolve_aapt2() {
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [ -z "$sdk" ] && [ -f local.properties ]; then
+    sdk=$(sed -n 's/^sdk\.dir=//p' local.properties | head -n1)
+  fi
+  [ -n "$sdk" ] || return 1
+  ls -d "$sdk"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n1
+}
+
+AAPT2_BIN=$(resolve_aapt2 || true)
+if [ -z "$AAPT2_BIN" ] || [ ! -x "$AAPT2_BIN" ]; then
+  echo "aapt2 not found. Set ANDROID_HOME or sdk.dir in local.properties so the APK version can be verified." >&2
+  exit 1
+fi
+PACKAGE_LINE=$("$AAPT2_BIN" dump badging "$RELEASE_APK" 2>/dev/null | grep '^package:' | head -n1)
+APK_VERSION_CODE=$(printf '%s\n' "$PACKAGE_LINE" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
+APK_VERSION_NAME=$(printf '%s\n' "$PACKAGE_LINE" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+if [ "$APK_VERSION_CODE" != "$VERSION_CODE" ] || [ "$APK_VERSION_NAME" != "$VERSION_NAME" ]; then
+  echo "Release APK is ${APK_VERSION_NAME:-unknown} (code ${APK_VERSION_CODE:-unknown}) but app/build.gradle.kts declares ${VERSION_NAME} (code ${VERSION_CODE})." >&2
+  echo "The APK is stale (for example after --skip-build). Run ./gradlew assembleRelease first." >&2
+  exit 1
+fi
+echo "[1/4] APK version verified: ${APK_VERSION_NAME} (code ${APK_VERSION_CODE})"
+
 if [ -n "${DUDUFIX_OTA_KEYSTORE:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
   bash scripts/verify-ota-signer.sh "$RELEASE_APK"
 else
@@ -114,8 +143,11 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
     exit 0
   fi
 
+  # Draft-first publishing: the release stays invisible until both assets are
+  # uploaded. A failed upload leaves a retryable draft instead of an empty
+  # public release that releases/latest could already point at.
   if [ -z "$RELEASE_ID" ]; then
-    CREATE_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"tag_name": sys.argv[1], "name": sys.argv[2], "body": sys.argv[3], "draft": False, "prerelease": False}))' "$TAG" "Dudufix Cockpit ${VERSION_NAME}" "$NOTES")
+    CREATE_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"tag_name": sys.argv[1], "name": sys.argv[2], "body": sys.argv[3], "draft": True, "prerelease": False}))' "$TAG" "Dudufix Cockpit ${VERSION_NAME}" "$NOTES")
     RELEASE_JSON=$(curl -fsSL -X POST -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases" -d "$CREATE_PAYLOAD")
     RELEASE_ID=$(python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' <<< "$RELEASE_JSON")
   fi
@@ -132,6 +164,37 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
   curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: application/vnd.android.package-archive" --data-binary @"$TARGET_APK" "${UPLOAD_BASE}?name=dudufix-fyt7862s.apk" >/dev/null
   curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: application/json" --data-binary @"dist/version.json" "${UPLOAD_BASE}?name=version.json" >/dev/null
+
+  # Decide the latest pointer before publishing. If the current latest release
+  # cannot be inspected, publishing must stop: an API hiccup is not a reason to
+  # promote an older build to latest.
+  LATEST_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest" || true)
+  LATEST_TAG=$(python3 -c 'import sys, json; print(json.loads(sys.stdin.read() or "{}").get("tag_name", ""))' <<< "$LATEST_JSON")
+  MAKE_LATEST="true"
+  if [ -z "$LATEST_TAG" ]; then
+    RELEASES_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100" || true)
+    PUBLISHED_COUNT=$(python3 -c 'import sys, json; data = json.loads(sys.stdin.read() or "[]"); print(len([r for r in data if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")]) if isinstance(data, list) else -1)' <<< "$RELEASES_JSON")
+    if [ "$PUBLISHED_COUNT" != "0" ]; then
+      echo "Could not determine the current latest release. Refusing to publish ${TAG} with an unknown latest pointer." >&2
+      exit 1
+    fi
+  elif [ "$LATEST_TAG" != "$TAG" ]; then
+    LATEST_VERSION_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin).get("assets", []); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == "version.json"), ""))' <<< "$LATEST_JSON")
+    LATEST_CODE=""
+    if [ -n "$LATEST_VERSION_URL" ]; then
+      LATEST_CODE=$(curl -fsSL "$LATEST_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
+    fi
+    if ! [[ "${LATEST_CODE:-}" =~ ^[0-9]+$ ]]; then
+      echo "Could not read versionCode from the current latest release ${LATEST_TAG}. Refusing to publish ${TAG}." >&2
+      exit 1
+    fi
+    if [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
+      MAKE_LATEST="false"
+    fi
+  fi
+
+  PUBLISH_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"draft": False, "name": sys.argv[1], "body": sys.argv[2], "make_latest": sys.argv[3]}))' "Dudufix Cockpit ${VERSION_NAME}" "$NOTES" "$MAKE_LATEST")
+  curl -fsSL -X PATCH -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}" -d "$PUBLISH_PAYLOAD" >/dev/null
   echo "Published! OTA URL: https://github.com/${REPO}/releases/latest/download/version.json"
 else
   echo "[3/4] GITHUB_TOKEN not set; skipping remote upload."
