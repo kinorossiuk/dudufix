@@ -178,8 +178,8 @@ jobs:
             # Fail closed: an API error is not "no releases yet". Without this
             # check a transient failure would fall through to --latest and
             # promote an older build.
-            RELEASE_COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false)] | length' 2>/dev/null || true)
-            if [ "${RELEASE_COUNT:-}" != "0" ]; then
+            if ! PUBLISHED_RELEASES=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .id') ||
+              [ -n "$PUBLISHED_RELEASES" ]; then
               echo "::error::Could not determine the current latest release. Refusing to publish $TAG with an unknown latest pointer."
               exit 1
             fi

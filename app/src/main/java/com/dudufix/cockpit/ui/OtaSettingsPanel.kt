@@ -299,7 +299,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                         ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
                     availableRelease = release
                     availableReleaseUrl = url
-                    val apkFile = OtaUpdater.downloadApk(context, release, url) { downloaded, total ->
+                    val downloadedApk = OtaUpdater.downloadApk(context, release, url) { downloaded, total ->
                         val mbDown = formatBytesAsMb(downloaded)
                         val progressMsg = if (total > 0L) {
                             val pct = ((downloaded * 100L) / total).coerceIn(0L, 100L)
@@ -310,18 +310,18 @@ private fun OtaControls(prefs: CockpitPreferences) {
                         }
                         scope.launch { statusMessage = progressMsg }
                     }
-                    cachedApkFile = apkFile
-                    cachedApkUrl = url
-                    cachedApkVersionCode = release.versionCode
+                    cachedApkFile = downloadedApk.file
+                    cachedApkUrl = downloadedApk.serverUrl
+                    cachedApkVersionCode = downloadedApk.versionCode
                     val marker = OtaReinstallMarker(
-                        versionCode = release.versionCode,
+                        versionCode = downloadedApk.versionCode,
                         installedVersionCode = currentCode,
-                        serverUrl = url,
+                        serverUrl = downloadedApk.serverUrl,
                         downloadedAtMillis = System.currentTimeMillis()
                     )
                     prefs.setOtaReinstallMarker(marker)
                     reinstallMarker = marker
-                    launchInstaller(apkFile)
+                    launchInstaller(downloadedApk.file)
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.WARNING
                     statusMessage = "OTA 다운로드를 취소했습니다."
@@ -332,10 +332,8 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 } finally {
                     isDownloading = false
                     activeJob = null
-                    // The APK and its server sidecar may have been committed
-                    // just before a cancellation. Re-read the disk pair so the
-                    // install button can never pair one server's URL with
-                    // another server's file.
+                    // A download may have reached the server-specific cache
+                    // just before cancellation. Refresh the install button.
                     val cached = OtaUpdater.cachedApk(context, url, currentCode)
                     cachedApkFile = cached?.file
                     cachedApkUrl = cached?.serverUrl

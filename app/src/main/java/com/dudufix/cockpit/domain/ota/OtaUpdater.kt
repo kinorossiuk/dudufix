@@ -8,6 +8,8 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -15,6 +17,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -46,7 +50,10 @@ object OtaUpdater {
     private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
     private const val OTA_SUBDIR = "ota"
     private const val OTA_APK_PREFIX = "dudufix-update"
+    private const val OTA_PART_PREFIX = "$OTA_APK_PREFIX-part-"
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+    private val downloadLock = Mutex()
+    private val cacheLock = Any()
 
     /**
      * How long an APK matching the installed version stays cached. A reinstall
@@ -225,7 +232,7 @@ object OtaUpdater {
      */
     internal data class CachedOtaApk(
         val file: File,
-        val serverUrl: String?,
+        val serverUrl: String,
         val versionCode: Long
     )
 
@@ -242,21 +249,26 @@ object OtaUpdater {
         context: Context,
         serverUrl: String,
         currentVersionCode: Long
-    ): CachedOtaApk? {
+    ): CachedOtaApk? = synchronized(cacheLock) {
         val dir = File(context.cacheDir, OTA_SUBDIR)
         val apk = otaApkFile(dir, serverUrl)
         if (!apk.isFile) return null
-        val archiveInfo = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-        val archiveVersionCode = archiveInfo?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 0L
+        val archiveVersionCode = readArchiveVersionCode(context, apk)
         val ageMillis = (System.currentTimeMillis() - apk.lastModified()).coerceAtLeast(0L)
-        if (archiveInfo == null ||
-            archiveInfo.packageName != context.packageName ||
+        if (archiveVersionCode == null ||
             shouldDiscardCachedApk(archiveVersionCode, currentVersionCode, ageMillis)
         ) {
             apk.delete()
             return null
         }
-        return CachedOtaApk(apk, serverUrl, archiveVersionCode)
+        CachedOtaApk(apk, serverUrl, archiveVersionCode)
+    }
+
+    private fun readArchiveVersionCode(context: Context, file: File): Long? {
+        val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            ?: return null
+        if (archive.packageName != context.packageName) return null
+        return PackageInfoCompat.getLongVersionCode(archive).takeIf { it > 0L }
     }
 
     /**
@@ -267,127 +279,135 @@ object OtaUpdater {
     private fun otaApkFile(otaDir: File, serverUrl: String): File =
         File(otaDir, "$OTA_APK_PREFIX-${otaServerHash(serverUrl)}.apk")
 
-    /**
-     * The partial download gets a unique, server-specific name. A canceled
-     * download must never delete or hand its bytes to a download started for
-     * another server (or the same one) right afterwards.
-     */
-    private fun otaPartFile(otaDir: File, serverUrl: String): File =
-        File(otaDir, "$OTA_APK_PREFIX-${otaServerHash(serverUrl)}-${System.nanoTime()}.apk.part")
-
     private fun otaServerHash(serverUrl: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(serverUrl.toByteArray(StandardCharsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
             .take(16)
 
-    suspend fun downloadApk(
+    internal suspend fun downloadApk(
         context: Context,
         release: OtaReleaseInfo,
         serverUrl: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): File = withContext(Dispatchers.IO) {
+    ): CachedOtaApk = withContext(Dispatchers.IO) {
+        downloadLock.withLock { downloadApkToCache(context, release, serverUrl, onProgress) }
+    }
+
+    private suspend fun downloadApkToCache(
+        context: Context,
+        release: OtaReleaseInfo,
+        serverUrl: String,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): CachedOtaApk {
         val validUrl = validateOtaUrl(release.apkUrl)
             ?: throw IllegalArgumentException("유효하지 않은 APK 다운로드 주소입니다.")
         val otaDir = File(context.cacheDir, OTA_SUBDIR).apply { mkdirs() }
-        val partFile = otaPartFile(otaDir, serverUrl)
         val targetFile = otaApkFile(otaDir, serverUrl)
-        // Drop partial files from earlier interrupted/canceled downloads so
-        // unique per-download names cannot accumulate in the cache.
+        // Only one writer holds the download lock, so these partial files
+        // belong to an interrupted download and can be discarded.
         otaDir.listFiles { file ->
-            file.isFile &&
-                file.name.startsWith("$OTA_APK_PREFIX-") &&
-                file.name.endsWith(".apk.part")
+            file.isFile && (file.name.startsWith(OTA_PART_PREFIX) ||
+                (file.name.startsWith("$OTA_APK_PREFIX-") && file.name.endsWith(".apk.part")))
         }?.forEach { stalePart -> stalePart.delete() }
-        // An APK cached for a different OTA server can never be installed
-        // while this server is saved, and a complete APK is large, so keep
-        // only the file this download is about to replace.
-        otaDir.listFiles { file ->
-            file.isFile &&
-                file.name.startsWith("$OTA_APK_PREFIX-") &&
-                file.name.endsWith(".apk") &&
-                file.name != targetFile.name
-        }?.forEach { staleApk -> staleApk.delete() }
 
-        val conn = openHttpGet(validUrl)
+        // Keep the APK extension so Android can read its package metadata
+        // before the download replaces the current cache.
+        val partFile = File.createTempFile(OTA_PART_PREFIX, ".apk", otaDir)
         try {
-            val code = conn.responseCode
-            if (code != HTTP_OK) {
-                throw IllegalStateException("APK 다운로드 실패 (HTTP $code)")
+            val conn = openHttpGet(validUrl)
+            try {
+                streamApk(conn, partFile, release, onProgress)
+            } finally {
+                conn.disconnect()
             }
-            val headerLength = conn.contentLengthLong
-            val expectedTotal = when {
-                headerLength > 0L -> headerLength
-                release.apkSizeBytes > 0L -> release.apkSizeBytes
-                else -> -1L
+            val versionCode = readArchiveVersionCode(context, partFile)
+                ?: throw IllegalStateException("Dudufix APK의 패키지 정보를 읽을 수 없습니다.")
+            if (release.sha256.isNotBlank() && versionCode != release.versionCode) {
+                throw IllegalStateException("APK 버전이 매니페스트와 일치하지 않습니다 ($versionCode / ${release.versionCode}).")
             }
-
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-            val magic = ByteArray(4)
-            var magicCount = 0
-            var downloaded = 0L
-            var lastProgressNanos = 0L
-
-            conn.inputStream.use { input ->
-                FileOutputStream(partFile).use { output ->
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        if (magicCount < 4) {
-                            val toCopy = minOf(4 - magicCount, read)
-                            System.arraycopy(buffer, 0, magic, magicCount, toCopy)
-                            magicCount += toCopy
-                        }
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloaded += read
-                        val nowNanos = System.nanoTime()
-                        if (shouldEmitProgress(lastProgressNanos, nowNanos, downloaded, expectedTotal)) {
-                            lastProgressNanos = nowNanos
-                            onProgress(downloaded, expectedTotal)
-                        }
-                    }
-                    onProgress(downloaded, expectedTotal)
-                    output.fd.sync()
-                }
+            coroutineContext.ensureActive()
+            synchronized(cacheLock) {
+                Files.move(partFile.toPath(), targetFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                otaDir.listFiles { file ->
+                    file.isFile &&
+                        file.name.startsWith("$OTA_APK_PREFIX-") &&
+                        file.name.endsWith(".apk") &&
+                        file != targetFile
+                }?.forEach { staleApk -> staleApk.delete() }
             }
-
-            if (!hasZipApkMagic(magic, magicCount)) {
-                partFile.delete()
-                throw IllegalStateException("올바른 APK 파일이 아닙니다. 다운로드 주소를 확인하세요.")
-            }
-
-            // A truncated transfer can still start with the ZIP magic bytes,
-            // so compare the received length with both the HTTP header and the
-            // manifest before the file is committed to the cache.
-            if (headerLength > 0L && downloaded != headerLength) {
-                partFile.delete()
-                throw IllegalStateException("APK 다운로드 크기가 일치하지 않습니다 ($downloaded / $headerLength bytes).")
-            }
-            if (release.apkSizeBytes > 0L && downloaded != release.apkSizeBytes) {
-                partFile.delete()
-                throw IllegalStateException("APK 파일 크기가 매니페스트와 일치하지 않습니다 ($downloaded / ${release.apkSizeBytes} bytes).")
-            }
-
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (release.sha256.isNotBlank() && !actualSha.equals(release.sha256, ignoreCase = true)) {
-                partFile.delete()
-                throw IllegalStateException("APK 무결성 검증(SHA-256)에 실패했습니다.")
-            }
-
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
-            targetFile
-        } catch (t: Throwable) {
-            if (partFile.exists()) partFile.delete()
-            throw t
+            return CachedOtaApk(targetFile, serverUrl, versionCode)
         } finally {
-            conn.disconnect()
+            partFile.delete()
+        }
+    }
+
+    private suspend fun streamApk(
+        conn: HttpURLConnection,
+        partFile: File,
+        release: OtaReleaseInfo,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ) {
+        val code = conn.responseCode
+        if (code != HTTP_OK) {
+            throw IllegalStateException("APK 다운로드 실패 (HTTP $code)")
+        }
+        val headerLength = conn.contentLengthLong
+        val expectedTotal = when {
+            headerLength > 0L -> headerLength
+            release.apkSizeBytes > 0L -> release.apkSizeBytes
+            else -> -1L
+        }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+        val magic = ByteArray(4)
+        var magicCount = 0
+        var downloaded = 0L
+        var lastProgressNanos = 0L
+
+        conn.inputStream.use { input ->
+            FileOutputStream(partFile).use { output ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (magicCount < 4) {
+                        val toCopy = minOf(4 - magicCount, read)
+                        System.arraycopy(buffer, 0, magic, magicCount, toCopy)
+                        magicCount += toCopy
+                    }
+                    output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    downloaded += read
+                    val nowNanos = System.nanoTime()
+                    if (shouldEmitProgress(lastProgressNanos, nowNanos, downloaded, expectedTotal)) {
+                        lastProgressNanos = nowNanos
+                        onProgress(downloaded, expectedTotal)
+                    }
+                }
+                onProgress(downloaded, expectedTotal)
+                output.fd.sync()
+            }
+        }
+
+        if (!hasZipApkMagic(magic, magicCount)) {
+            throw IllegalStateException("올바른 APK 파일이 아닙니다. 다운로드 주소를 확인하세요.")
+        }
+
+        // A truncated transfer can still start with the ZIP magic bytes,
+        // so compare the received length with both the HTTP header and the
+        // manifest before the file is committed to the cache.
+        if (headerLength > 0L && downloaded != headerLength) {
+            throw IllegalStateException("APK 다운로드 크기가 일치하지 않습니다 ($downloaded / $headerLength bytes).")
+        }
+        if (release.apkSizeBytes > 0L && downloaded != release.apkSizeBytes) {
+            throw IllegalStateException("APK 파일 크기가 매니페스트와 일치하지 않습니다 ($downloaded / ${release.apkSizeBytes} bytes).")
+        }
+
+        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+        if (release.sha256.isNotBlank() && !actualSha.equals(release.sha256, ignoreCase = true)) {
+            throw IllegalStateException("APK 무결성 검증(SHA-256)에 실패했습니다.")
         }
     }
 

@@ -122,36 +122,43 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   echo "[3/4] Creating or fetching GitHub release ${TAG} on ${REPO}..."
   API_BASE="https://api.github.com/repos/${REPO}"
   AUTH_HEADER="Authorization: Bearer ${GITHUB_TOKEN}"
-  RELEASE_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/tags/${TAG}" || true)
-  RELEASE_ID=$(python3 -c 'import sys, json; d=json.loads(sys.stdin.read() or "{}"); print(d.get("id", ""))' <<< "$RELEASE_JSON")
-  RELEASE_DRAFT=$(python3 -c 'import sys, json; d=json.loads(sys.stdin.read() or "{}"); print(str(d.get("draft", "")).lower())' <<< "$RELEASE_JSON")
+  # The list API includes drafts for users with push access. With no tag,
+  # look for any published stable release to double-check a missing latest.
+  find_release() {
+    local tag="${1:-}" page=1 releases match
+    while true; do
+      releases=$(curl -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${page}") || return 1
+      match=$(python3 -c '
+import json, sys
 
-  # GET /releases/tags/<tag> returns only published releases. A draft left by
-  # an interrupted upload is invisible to it, so retrying would send another
-  # create request and GitHub would reject it because the tag is already
-  # attached to that draft. Find the release through the list endpoint instead.
-  if [ -z "$RELEASE_ID" ]; then
-    PAGE=1
-    while [ "$PAGE" -le 10 ] && [ -z "$RELEASE_ID" ]; do
-      RELEASES_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${PAGE}" || true)
-      MATCH=$(MATCH_TAG="$TAG" python3 -c '
-import json, os, sys
-tag = os.environ["MATCH_TAG"]
-data = json.loads(sys.stdin.read() or "[]")
-match = next((r for r in data if isinstance(r, dict) and r.get("tag_name") == tag), None)
-print(str(match.get("id", "")) + ":" + str(bool(match.get("draft"))).lower() if match else "")
-' <<< "$RELEASES_JSON")
-      if [ -n "$MATCH" ]; then
-        RELEASE_ID="${MATCH%%:*}"
-        RELEASE_DRAFT="${MATCH##*:}"
-        echo "Found existing release ${TAG} (draft=${RELEASE_DRAFT}); reusing it."
-      else
-        PAGE_COUNT=$(python3 -c 'import json, sys; d = json.loads(sys.stdin.read() or "[]"); print(len(d) if isinstance(d, list) else 0)' <<< "$RELEASES_JSON")
-        if [ "${PAGE_COUNT:-0}" -lt 100 ]; then break; fi
-        PAGE=$((PAGE + 1))
+tag = sys.argv[1]
+releases = json.load(sys.stdin)
+if not isinstance(releases, list):
+    raise ValueError("Expected a GitHub release list")
+for release in releases:
+    if tag and release["tag_name"] != tag:
+        continue
+    if not tag and (release["draft"] or release["prerelease"]):
+        continue
+    print(release["id"], str(release["draft"]).lower(), sep=":")
+    break
+else:
+    print("next" if len(releases) == 100 else "")
+' "$tag" <<< "$releases") || return 1
+      if [ "$match" != "next" ]; then
+        printf '%s\n' "$match"
+        return
       fi
+      page=$((page + 1))
     done
+  }
+
+  if ! MATCH=$(find_release "$TAG"); then
+    echo "Could not check for an existing release ${TAG}." >&2
+    exit 1
   fi
+  RELEASE_ID="${MATCH%%:*}"
+  RELEASE_DRAFT="${MATCH##*:}"
 
   # A published release must never be overwritten with a different build:
   # devices already on that versionCode would never see it as an update.
@@ -195,29 +202,31 @@ print(str(match.get("id", "")) + ":" + str(bool(match.get("draft"))).lower() if 
   # Decide the latest pointer before publishing. If the current latest release
   # cannot be inspected, publishing must stop: an API hiccup is not a reason to
   # promote an older build to latest.
-  LATEST_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest" || true)
-  LATEST_TAG=$(python3 -c 'import sys, json; print(json.loads(sys.stdin.read() or "{}").get("tag_name", ""))' <<< "$LATEST_JSON")
+  LATEST_RESPONSE=$(curl -sS -w '\n%{http_code}' -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest")
+  LATEST_HTTP_STATUS=${LATEST_RESPONSE##*$'\n'}
   MAKE_LATEST="true"
-  if [ -z "$LATEST_TAG" ]; then
-    RELEASES_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100" || true)
-    PUBLISHED_COUNT=$(python3 -c 'import sys, json; data = json.loads(sys.stdin.read() or "[]"); print(len([r for r in data if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")]) if isinstance(data, list) else -1)' <<< "$RELEASES_JSON")
-    if [ "$PUBLISHED_COUNT" != "0" ]; then
+  if [ "$LATEST_HTTP_STATUS" = "404" ]; then
+    if ! EXISTING_PUBLISHED=$(find_release) || [ -n "$EXISTING_PUBLISHED" ]; then
       echo "Could not determine the current latest release. Refusing to publish ${TAG} with an unknown latest pointer." >&2
       exit 1
     fi
-  elif [ "$LATEST_TAG" != "$TAG" ]; then
-    LATEST_VERSION_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin).get("assets", []); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == "version.json"), ""))' <<< "$LATEST_JSON")
+  elif [ "$LATEST_HTTP_STATUS" = "200" ]; then
+    LATEST_JSON=${LATEST_RESPONSE%$'\n'*}
+    LATEST_VERSION_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin)["assets"]; print(next((a["browser_download_url"] for a in items if a["name"] == "version.json"), ""))' <<< "$LATEST_JSON")
     LATEST_CODE=""
     if [ -n "$LATEST_VERSION_URL" ]; then
       LATEST_CODE=$(curl -fsSL "$LATEST_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
     fi
-    if ! [[ "${LATEST_CODE:-}" =~ ^[0-9]+$ ]]; then
-      echo "Could not read versionCode from the current latest release ${LATEST_TAG}. Refusing to publish ${TAG}." >&2
+    if ! [[ "${LATEST_CODE:-}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "Could not read versionCode from the current latest release. Refusing to publish ${TAG}." >&2
       exit 1
     fi
     if [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
       MAKE_LATEST="false"
     fi
+  else
+    echo "Could not determine the current latest release (HTTP ${LATEST_HTTP_STATUS}). Refusing to publish ${TAG}." >&2
+    exit 1
   fi
 
   PUBLISH_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"draft": False, "name": sys.argv[1], "body": sys.argv[2], "make_latest": sys.argv[3]}))' "Dudufix Cockpit ${VERSION_NAME}" "$NOTES" "$MAKE_LATEST")

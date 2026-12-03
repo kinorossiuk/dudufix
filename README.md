@@ -4,7 +4,7 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 
 ## 다운로드
 
-**최신 릴리스는 1.0.9-fyt7862s(빌드 11)**입니다. [릴리스 및 변경사항](https://github.com/kinorossiuk/dudufix/releases/tag/v1.0.9-fyt7862s) · [APK 다운로드](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk)
+GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있습니다. [최신 릴리스](https://github.com/kinorossiuk/dudufix/releases/latest) · [APK 다운로드](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk)
 
 저장소의 프리뷰 파일로 주행 화면, 간편 설정, OBD 진단을 확인할 수 있습니다. [화면 갤러리](preview/gallery.html) · [주행 미리보기](preview/index.html?view=driving) · [OBD 진단 미리보기](preview/index.html?view=settings&mode=test#obd-diagnostics)
 
@@ -30,7 +30,7 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 
 1. **Dudufix 설정 → 간편 설정 → 앱 업데이트**에서 **업데이트 확인**을 누릅니다. 기본 주소를 바꿨다면 **기본값 복원**으로 공식 주소를 다시 사용할 수 있습니다. [기본 OTA 매니페스트](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json)
 2. 새 버전이 표시되면 **다운로드 및 설치**를 누르고 Android 설치 화면에서 업데이트를 완료합니다. Android가 설치 권한을 요청하면 Dudufix에 권한을 허용한 뒤 **내려받은 APK 설치하기**를 누릅니다.
-3. **공식 GitHub 1.0.8 사용자는 기존 설정을 유지한 채 1.0.9로 업데이트할 수 있습니다.** 공식 GitHub **1.0.6은 서명이 달라** 기존 앱을 제거한 뒤 최신 APK를 설치해야 합니다. 앱을 제거하면 Dudufix 설정이 초기화됩니다.
+3. **공식 GitHub 1.0.7 이후 버전은 기존 설정을 유지한 채 업데이트할 수 있습니다.** 공식 GitHub **1.0.6은 서명이 달라** 기존 앱을 제거한 뒤 최신 APK를 설치해야 합니다. 앱을 제거하면 Dudufix 설정이 초기화됩니다.
 
 별도의 OTA 서버를 쓰는 경우 **OTA 서버 주소**에 `version.json` 또는 APK 주소를 입력합니다.
 
