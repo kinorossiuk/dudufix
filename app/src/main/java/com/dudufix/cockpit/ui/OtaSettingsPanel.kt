@@ -43,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.data.OtaReinstallMarker
 import com.dudufix.cockpit.domain.ota.OtaInstallOutcome
 import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
@@ -112,6 +113,30 @@ internal fun installableCachedOtaApk(
 }
 
 /**
+ * A same-version reinstall is allowed only while the marker written at download
+ * time still describes this install, this server, and the cache retention
+ * window. The marker lives in preferences because the driver leaves the screen
+ * for the Android unknown-sources permission and the activity may be recreated
+ * (or the process restarted) before they return.
+ */
+internal fun isReinstallMarkerValid(
+    marker: OtaReinstallMarker?,
+    currentVersionCode: Long,
+    currentUrl: String?,
+    nowMillis: Long
+): Boolean {
+    if (marker == null || currentUrl == null) return false
+    if (marker.versionCode != currentVersionCode) return false
+    // After an in-place update the installed build no longer matches the build
+    // that was installed when the APK was downloaded, so the leftover cache is
+    // not offered again.
+    if (marker.installedVersionCode != currentVersionCode) return false
+    if (marker.serverUrl != currentUrl) return false
+    val age = nowMillis - marker.downloadedAtMillis
+    return age in 0..OtaUpdater.EQUAL_VERSION_CACHE_TTL_MILLIS
+}
+
+/**
  * Saving a different OTA address invalidates the status card describing the
  * previous server (for example "new version available" checked from A).
  */
@@ -154,10 +179,9 @@ private fun OtaControls(prefs: CockpitPreferences) {
     var cachedApkFile by remember { mutableStateOf(cachedOnDisk?.file) }
     var cachedApkUrl by remember { mutableStateOf(cachedOnDisk?.serverUrl) }
     var cachedApkVersionCode by remember { mutableStateOf(cachedOnDisk?.versionCode ?: 0L) }
-    // Reinstalling the installed version keeps the install button visible while
-    // the driver visits the Android unknown-sources screen. Reset when the
-    // server changes, since the cached file then belongs to another source.
-    var allowSameVersionInstall by remember { mutableStateOf(false) }
+    // Persisted so a reinstall survives the permission screen and an activity
+    // recreation while the driver is away.
+    var reinstallMarker by remember { mutableStateOf(prefs.otaReinstallMarker()) }
     var statusMessage by remember {
         mutableStateOf("업데이트 확인을 누르면 서버의 새 버전을 조회합니다.")
     }
@@ -166,9 +190,6 @@ private fun OtaControls(prefs: CockpitPreferences) {
     // Keep the "install downloaded APK" button in sync with the URL field: a
     // server whose APK is still cached shows the button again when selected.
     val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
-    LaunchedEffect(currentServerUrl) {
-        allowSameVersionInstall = false
-    }
     LaunchedEffect(currentServerUrl, isDownloading) {
         if (isDownloading || currentServerUrl == null) return@LaunchedEffect
         val cached = OtaUpdater.cachedApk(context, currentServerUrl, currentCode)
@@ -292,7 +313,14 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     cachedApkFile = apkFile
                     cachedApkUrl = url
                     cachedApkVersionCode = release.versionCode
-                    allowSameVersionInstall = true
+                    val marker = OtaReinstallMarker(
+                        versionCode = release.versionCode,
+                        installedVersionCode = currentCode,
+                        serverUrl = url,
+                        downloadedAtMillis = System.currentTimeMillis()
+                    )
+                    prefs.setOtaReinstallMarker(marker)
+                    reinstallMarker = marker
                     launchInstaller(apkFile)
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.WARNING
@@ -451,7 +479,12 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     availableReleaseUrl,
                     OtaUpdater.validateOtaUrl(otaUrlInput)
                 ),
-                allowSameVersion = allowSameVersionInstall
+                allowSameVersion = isReinstallMarkerValid(
+                    marker = reinstallMarker,
+                    currentVersionCode = currentCode,
+                    currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
+                    nowMillis = System.currentTimeMillis()
+                )
             )
             if (readyApk != null && !isDownloading) {
                 Button(

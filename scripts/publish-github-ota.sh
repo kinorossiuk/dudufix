@@ -126,6 +126,33 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   RELEASE_ID=$(python3 -c 'import sys, json; d=json.loads(sys.stdin.read() or "{}"); print(d.get("id", ""))' <<< "$RELEASE_JSON")
   RELEASE_DRAFT=$(python3 -c 'import sys, json; d=json.loads(sys.stdin.read() or "{}"); print(str(d.get("draft", "")).lower())' <<< "$RELEASE_JSON")
 
+  # GET /releases/tags/<tag> returns only published releases. A draft left by
+  # an interrupted upload is invisible to it, so retrying would send another
+  # create request and GitHub would reject it because the tag is already
+  # attached to that draft. Find the release through the list endpoint instead.
+  if [ -z "$RELEASE_ID" ]; then
+    PAGE=1
+    while [ "$PAGE" -le 10 ] && [ -z "$RELEASE_ID" ]; do
+      RELEASES_JSON=$(curl -sS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${PAGE}" || true)
+      MATCH=$(MATCH_TAG="$TAG" python3 -c '
+import json, os, sys
+tag = os.environ["MATCH_TAG"]
+data = json.loads(sys.stdin.read() or "[]")
+match = next((r for r in data if isinstance(r, dict) and r.get("tag_name") == tag), None)
+print(str(match.get("id", "")) + ":" + str(bool(match.get("draft"))).lower() if match else "")
+' <<< "$RELEASES_JSON")
+      if [ -n "$MATCH" ]; then
+        RELEASE_ID="${MATCH%%:*}"
+        RELEASE_DRAFT="${MATCH##*:}"
+        echo "Found existing release ${TAG} (draft=${RELEASE_DRAFT}); reusing it."
+      else
+        PAGE_COUNT=$(python3 -c 'import json, sys; d = json.loads(sys.stdin.read() or "[]"); print(len(d) if isinstance(d, list) else 0)' <<< "$RELEASES_JSON")
+        if [ "${PAGE_COUNT:-0}" -lt 100 ]; then break; fi
+        PAGE=$((PAGE + 1))
+      fi
+    done
+  fi
+
   # A published release must never be overwritten with a different build:
   # devices already on that versionCode would never see it as an update.
   if [ -n "$RELEASE_ID" ] && [ "$RELEASE_DRAFT" = "false" ]; then

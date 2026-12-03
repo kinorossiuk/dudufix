@@ -62,6 +62,19 @@ data class CockpitConfig(
     }
 }
 
+/**
+ * A downloaded APK that matches the installed version and is waiting for the
+ * install button. It is persisted because the driver leaves the screen for the
+ * Android unknown-sources permission and the activity can be recreated while
+ * they are away.
+ */
+data class OtaReinstallMarker(
+    val versionCode: Long,
+    val installedVersionCode: Long,
+    val serverUrl: String,
+    val downloadedAtMillis: Long
+)
+
 class CockpitPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -249,6 +262,39 @@ class CockpitPreferences(context: Context) {
         prefs.edit().putString(KEY_OTA_URL, url.trim()).apply()
     }
 
+    fun otaReinstallMarker(): OtaReinstallMarker? {
+        if (!prefs.contains(KEY_OTA_REINSTALL_VERSION)) return null
+        val versionCode = prefs.getLong(KEY_OTA_REINSTALL_VERSION, 0L)
+        val installedVersionCode = prefs.getLong(KEY_OTA_REINSTALL_INSTALLED, 0L)
+        val serverUrl = prefs.getString(KEY_OTA_REINSTALL_URL, "").orEmpty()
+        val downloadedAtMillis = prefs.getLong(KEY_OTA_REINSTALL_AT, 0L)
+        if (versionCode <= 0L || serverUrl.isBlank() || downloadedAtMillis <= 0L) return null
+        return OtaReinstallMarker(
+            versionCode = versionCode,
+            installedVersionCode = installedVersionCode,
+            serverUrl = serverUrl,
+            downloadedAtMillis = downloadedAtMillis
+        )
+    }
+
+    fun setOtaReinstallMarker(marker: OtaReinstallMarker) {
+        prefs.edit()
+            .putLong(KEY_OTA_REINSTALL_VERSION, marker.versionCode)
+            .putLong(KEY_OTA_REINSTALL_INSTALLED, marker.installedVersionCode)
+            .putString(KEY_OTA_REINSTALL_URL, marker.serverUrl)
+            .putLong(KEY_OTA_REINSTALL_AT, marker.downloadedAtMillis)
+            .apply()
+    }
+
+    fun clearOtaReinstallMarker() {
+        prefs.edit()
+            .remove(KEY_OTA_REINSTALL_VERSION)
+            .remove(KEY_OTA_REINSTALL_INSTALLED)
+            .remove(KEY_OTA_REINSTALL_URL)
+            .remove(KEY_OTA_REINSTALL_AT)
+            .apply()
+    }
+
     /**
      * Remembers that the last successful PIP launch was an Android system
      * split. It must survive a process restart so wake/boot does not toggle an
@@ -296,6 +342,10 @@ class CockpitPreferences(context: Context) {
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_WEATHER_TS = "weather_ts"
         private const val KEY_OTA_URL = "ota_manifest_url"
+        private const val KEY_OTA_REINSTALL_VERSION = "ota_reinstall_version"
+        private const val KEY_OTA_REINSTALL_INSTALLED = "ota_reinstall_installed_version"
+        private const val KEY_OTA_REINSTALL_URL = "ota_reinstall_server_url"
+        private const val KEY_OTA_REINSTALL_AT = "ota_reinstall_at"
         private const val KEY_LAST_LAUNCH_SYSTEM_SPLIT = "last_launch_system_split"
     }
 }

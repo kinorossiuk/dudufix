@@ -3,6 +3,7 @@ package com.dudufix.cockpit
 import android.view.Surface
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.ObdConnectionMode
+import com.dudufix.cockpit.data.OtaReinstallMarker
 import com.dudufix.cockpit.data.PipLaunchMode
 import com.dudufix.cockpit.data.SplitRatioPreset
 import com.dudufix.cockpit.domain.obd.CONNECT_TIMEOUT_MILLIS
@@ -49,6 +50,7 @@ import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
 import com.dudufix.cockpit.ui.checkedOtaReleaseForInstall
 import com.dudufix.cockpit.ui.installableCachedOtaApk
+import com.dudufix.cockpit.ui.isReinstallMarkerValid
 import com.dudufix.cockpit.ui.reusableOtaRelease
 import com.dudufix.cockpit.ui.shouldClearOtaServerResult
 import org.junit.Assert.assertEquals
@@ -1271,6 +1273,62 @@ class ReviewRegressionTest {
                 cachedVersionCode = 11L,
                 currentVersionCode = 11L,
                 allowSameVersion = true
+            )
+        )
+    }
+
+    @Test
+    fun reinstallMarkerSurvivesRecreationForTheSameInstallOnly() {
+        val downloadedAt = 1_000L
+        val marker = OtaReinstallMarker(
+            versionCode = 11L,
+            installedVersionCode = 11L,
+            serverUrl = "https://a.example/",
+            downloadedAtMillis = downloadedAt
+        )
+        // Activity recreation while the driver is in the permission screen
+        // re-reads the same persisted marker, so the button must still show.
+        assertTrue(
+            isReinstallMarkerValid(
+                marker,
+                currentVersionCode = 11L,
+                currentUrl = "https://a.example/",
+                nowMillis = downloadedAt + 1L
+            )
+        )
+        // After an in-place update the installed build no longer matches the
+        // build that was installed at download time.
+        assertFalse(
+            isReinstallMarkerValid(
+                marker.copy(installedVersionCode = 10L),
+                currentVersionCode = 11L,
+                currentUrl = "https://a.example/",
+                nowMillis = downloadedAt
+            )
+        )
+        assertFalse(
+            isReinstallMarkerValid(
+                marker,
+                currentVersionCode = 12L,
+                currentUrl = "https://a.example/",
+                nowMillis = downloadedAt
+            )
+        )
+        assertFalse(
+            isReinstallMarkerValid(
+                marker,
+                currentVersionCode = 11L,
+                currentUrl = "https://b.example/",
+                nowMillis = downloadedAt
+            )
+        )
+        assertFalse(isReinstallMarkerValid(null, 11L, "https://a.example/", downloadedAt))
+        assertFalse(
+            isReinstallMarkerValid(
+                marker,
+                currentVersionCode = 11L,
+                currentUrl = "https://a.example/",
+                nowMillis = downloadedAt + OtaUpdater.EQUAL_VERSION_CACHE_TTL_MILLIS + 1L
             )
         )
     }
