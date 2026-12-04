@@ -45,6 +45,7 @@ import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
 import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
+import com.dudufix.cockpit.service.placeFreeformPane
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
@@ -53,6 +54,7 @@ import com.dudufix.cockpit.ui.installableCachedOtaApk
 import com.dudufix.cockpit.ui.isReinstallMarkerValid
 import com.dudufix.cockpit.ui.reusableOtaRelease
 import com.dudufix.cockpit.ui.shouldClearOtaServerResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -879,6 +881,89 @@ class ReviewRegressionTest {
         )
         assertTrue(canAcceptFreeformPanePlacement(counterpartFullscreen, leftPkg, expected))
         assertFalse(canAcceptFreeformPanePlacement(counterpartFullscreen, rightPkg, expected))
+    }
+
+    @Test
+    fun coldFreeformLaunchOpensMissingAppNormallyBeforeRetryingPlacement() = runBlocking {
+        var visible = false
+        val launches = mutableListOf<String>()
+
+        assertTrue(
+            placeFreeformPane(
+                isPlaced = { false },
+                isVisible = { visible },
+                launchFreeform = {
+                    launches.add("freeform")
+                    visible
+                },
+                launchNormally = {
+                    launches.add("launcher")
+                    visible = true
+                    true
+                },
+                retryMisplaced = { error("The pane reached its requested bounds") }
+            )
+        )
+        assertEquals(listOf("freeform", "launcher", "freeform"), launches)
+    }
+
+    @Test
+    fun coldFreeformLaunchFailsWhenTheNormalLauncherNeverShowsTheApp() = runBlocking {
+        var freeformAttempts = 0
+        var launcherAttempts = 0
+
+        assertFalse(
+            placeFreeformPane(
+                isPlaced = { false },
+                isVisible = { false },
+                launchFreeform = {
+                    freeformAttempts++
+                    false
+                },
+                launchNormally = {
+                    launcherAttempts++
+                    false
+                },
+                retryMisplaced = { error("There is no window to reposition") }
+            )
+        )
+        assertEquals(1, freeformAttempts)
+        assertEquals(1, launcherAttempts)
+    }
+
+    @Test
+    fun warmFreeformLaunchReusesAPaneAlreadyInPlace() = runBlocking {
+        assertTrue(
+            placeFreeformPane(
+                isPlaced = { true },
+                isVisible = { true },
+                launchFreeform = { error("The existing pane should be reused") },
+                launchNormally = { error("The app is already visible") },
+                retryMisplaced = { error("The existing pane is in place") }
+            )
+        )
+    }
+
+    @Test
+    fun visibleMisplacedPaneUsesTheExistingResizeFallback() = runBlocking {
+        val launches = mutableListOf<String>()
+
+        assertTrue(
+            placeFreeformPane(
+                isPlaced = { false },
+                isVisible = { true },
+                launchFreeform = {
+                    launches.add("freeform")
+                    false
+                },
+                launchNormally = { error("The app is already visible") },
+                retryMisplaced = {
+                    launches.add("resize")
+                    true
+                }
+            )
+        )
+        assertEquals(listOf("freeform", "resize"), launches)
     }
 
     @Test

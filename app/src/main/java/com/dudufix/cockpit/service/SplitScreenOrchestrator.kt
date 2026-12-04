@@ -79,6 +79,7 @@ object SplitScreenOrchestrator {
     private const val REBIND_POLL_ATTEMPTS = 14
     private const val BOOT_SYSTEMUI_SETTLE_MILLIS = 1200L
     private const val FREEFORM_PANE_TIMEOUT_MILLIS = 5000L
+    private const val FREEFORM_COLD_START_TIMEOUT_MILLIS = 10_000L
     private const val FREEFORM_TOP_BAR_TIMEOUT_MILLIS = 5000L
     private const val RECOVERY_LEAVE_GRACE_MILLIS = 1500L
     private const val TAG = "DudufixPip"
@@ -467,7 +468,14 @@ object SplitScreenOrchestrator {
                 showLaunchFailure(service, "좌측 앱이 지정된 자유창에 열리지 않았습니다. FYT 자유창 설정과 재부팅 여부를 확인하세요.")
                 return
             }
-            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize) ||
+            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize)) {
+                val appLabel = getAppLabel(service, rightPkg)
+                showLaunchFailure(service, "${appLabel} 앱을 우측 자유창에 열지 못했습니다.")
+                return
+            }
+            // A cold launcher start can briefly cover or displace the left
+            // pane. Restore it if needed after the right pane is in place.
+            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize) ||
                 !awaitWindowBounds(service, expected)
             ) {
                 showLaunchFailure(service, "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다. FYT 자유창 설정을 확인하세요.")
@@ -522,47 +530,41 @@ object SplitScreenOrchestrator {
         expectedLayout: Map<String, FreeformWindowRect>,
         forceResize: Boolean
     ): Boolean {
-        val expected = mapOf(packageName to bounds)
-        // Decide before opening the app whether this pane needs to be launched
-        // at all. A pane that is already in place must not be restarted just
-        // because the other pane is missing or broken: only the missing pane
-        // is opened. A seam overlap between two placed panes is still rejected
-        // so the shared layout gets a real relayout attempt.
-        val before = service.captureFreeformWindowSnapshot(expectedLayout.keys)
-        if (before != null && canAcceptFreeformPanePlacement(before, packageName, expectedLayout)) {
-            return true
+        fun snapshot() = service.captureFreeformWindowSnapshot(expectedLayout.keys)
+        fun isPlaced() = snapshot()?.let {
+            canAcceptFreeformPanePlacement(it, packageName, expectedLayout)
+        } == true
+        fun isVisible() = snapshot()?.visibleBoundsByPackage?.containsKey(packageName) == true
+        suspend fun launchFreeform(launchIntent: Intent): Boolean {
+            service.startActivity(launchIntent, buildFreeformActivityOptionsBundle(bounds.toAndroidRect()))
+            return awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS, ::isPlaced)
         }
 
-        val options = buildFreeformActivityOptionsBundle(bounds.toAndroidRect())
-        service.startActivity(intent, options)
-        if (awaitWindowBounds(service, expected)) {
-            val placedSnapshot = service.captureFreeformWindowSnapshot(expectedLayout.keys)
-            if (placedSnapshot != null &&
-                canAcceptFreeformPanePlacement(placedSnapshot, packageName, expectedLayout)
-            ) {
-                return true
+        return placeFreeformPane(
+            isPlaced = ::isPlaced,
+            isVisible = ::isVisible,
+            launchFreeform = { launchFreeform(intent) },
+            launchNormally = {
+                Log.w(TAG, "No visible window for $packageName after freeform launch; opening launcher activity")
+                service.startActivity(intent)
+                awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
+            },
+            retryMisplaced = {
+                val actual = snapshot()?.visibleBoundsByPackage?.get(packageName)
+                Log.w(TAG, "Unexpected window for $packageName: expected=$bounds, actual=$actual")
+                when {
+                    forceResize && service.closeFreeformWindowsForPackages(setOf(packageName)) > 0 -> {
+                        delay(SPLIT_EXIT_SETTLE_MILLIS)
+                        launchFreeform(intent)
+                    }
+                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q && canLaunchSeparateTask(service, intent) -> {
+                        // Android 10 can reuse a fullscreen task despite the requested bounds.
+                        launchFreeform(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+                    }
+                    else -> false
+                }
             }
-            // The pane itself is in place but the pair still overlaps at the
-            // seam, so fall through to the forced relayout instead of
-            // reporting success and then failing the combined final check.
-            Log.w(TAG, "Shared layout still invalid after placing $packageName; forcing relayout")
-        }
-
-        val snapshot = service.captureFreeformWindowSnapshot(expectedLayout.keys)
-        val actual = snapshot?.visibleBoundsByPackage?.get(packageName) ?: return false
-        Log.w(TAG, "Unexpected window for ${packageName}: expected=${bounds}, actual=${actual}")
-
-        if (forceResize && service.closeFreeformWindowsForPackages(expected.keys) > 0) {
-            delay(SPLIT_EXIT_SETTLE_MILLIS)
-            service.startActivity(intent, options)
-        } else {
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q || !canLaunchSeparateTask(service, intent)) {
-                return false
-            }
-            // Android 10 may bring the existing fullscreen task forward despite the requested bounds.
-            service.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), options)
-        }
-        return awaitWindowBounds(service, expected)
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -785,6 +787,26 @@ object SplitScreenOrchestrator {
             it.activityInfo.packageName to it.loadLabel(pm).toString()
         }.distinctBy { it.first }.sortedBy { it.second }
     }
+}
+
+/**
+ * Reuses a settled pane and retries a cold start through the normal launcher
+ * when the freeform request never exposes a window. A launch is accepted only
+ * after the target reaches its requested layout.
+ */
+internal suspend fun placeFreeformPane(
+    isPlaced: () -> Boolean,
+    isVisible: () -> Boolean,
+    launchFreeform: suspend () -> Boolean,
+    launchNormally: suspend () -> Boolean,
+    retryMisplaced: suspend () -> Boolean
+): Boolean {
+    if (isPlaced() || launchFreeform()) return true
+    if (!isVisible()) {
+        if (!launchNormally()) return false
+        if (isPlaced() || launchFreeform()) return true
+    }
+    return isVisible() && retryMisplaced()
 }
 
 internal fun isPrimaryDockOnRight(rotation: Int, isLandscape: Boolean): Boolean {
