@@ -51,4 +51,4 @@ GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있�
 
 `scripts/publish-github-ota.sh`는 게시 전에 APK 내부 버전과 `app/build.gradle.kts` 선언이 일치하는지 확인하고, 업로드가 끝난 뒤에만 릴리스를 공개합니다. 업로드가 중단되면 드래프트가 남아 같은 명령으로 재시도할 수 있습니다.
 
-현재 코드는 단위 테스트 95개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 두 앱의 상단 노출과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)
+현재 코드는 단위 테스트 103개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 네이버지도가 닫혀 있을 때의 자유창 PIP 실행과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)
