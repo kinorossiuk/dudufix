@@ -939,6 +939,57 @@ class ReviewRegressionTest {
     }
 
     @Test
+    fun coldNaverMapTriesItsMainScreenBeforeReusingTheLauncher() = runBlocking {
+        var visible = false
+        val launches = mutableListOf<String>()
+
+        assertTrue(
+            placeFreeformPane(
+                isPlaced = { false },
+                isVisible = { visible },
+                launchFreeform = {
+                    launches.add("freeform")
+                    visible
+                },
+                launchMainScreen = {
+                    launches.add("map main screen")
+                    visible = true
+                    true
+                },
+                launchNormally = { error("The map entry point already opened the app") },
+                retryMisplaced = { error("The map reached its requested bounds") }
+            )
+        )
+        assertEquals(listOf("freeform", "map main screen", "freeform"), launches)
+    }
+
+    @Test
+    fun noWindowFromNaverMapMainScreenStillTriesTheLauncher() = runBlocking {
+        val launches = mutableListOf<String>()
+
+        assertFalse(
+            placeFreeformPane(
+                isPlaced = { false },
+                isVisible = { false },
+                launchFreeform = {
+                    launches.add("freeform")
+                    false
+                },
+                launchMainScreen = {
+                    launches.add("map main screen")
+                    false
+                },
+                launchNormally = {
+                    launches.add("launcher")
+                    false
+                },
+                retryMisplaced = { error("There is no window to reposition") }
+            )
+        )
+        assertEquals(listOf("freeform", "map main screen", "launcher"), launches)
+    }
+
+    @Test
     fun coldFreeformLaunchOpensMissingAppNormallyBeforeRetryingPlacement() = runBlocking {
         var visible = false
         val launches = mutableListOf<String>()
@@ -993,6 +1044,7 @@ class ReviewRegressionTest {
                 isPlaced = { true },
                 isVisible = { true },
                 launchFreeform = { error("The existing pane should be reused") },
+                launchMainScreen = { error("The existing pane is in place") },
                 launchNormally = { error("The app is already visible") },
                 retryMisplaced = { error("The existing pane is in place") }
             )

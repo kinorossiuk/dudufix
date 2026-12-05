@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -434,6 +435,18 @@ object SplitScreenOrchestrator {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
 
+    private fun naverMapMainIntent(context: Context): Intent {
+        val uri = Uri.Builder()
+            .scheme("nmap")
+            .authority("map")
+            .appendQueryParameter("appname", context.packageName)
+            .build()
+        return Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .setPackage(CockpitConfig.DEFAULT_RIGHT_PACKAGE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+    }
+
     private suspend fun launchFreeformDualPip(
         service: DudufixSplitAccessibilityService,
         cfg: CockpitConfig,
@@ -476,13 +489,16 @@ object SplitScreenOrchestrator {
             if (!pairPlaced) {
                 val visible = service.captureFreeformWindowSnapshot(expected.keys)
                 Log.w(TAG, "Freeform pair placement failed: expected=$expected, visible=$visible")
+                val missingApps = expected.keys.filter { packageName ->
+                    visible?.visibleBoundsByPackage?.containsKey(packageName) != true
+                }.joinToString(" · ") { getAppLabel(service, it) }
                 val failedApps = expected.keys.filter { packageName ->
                     visible == null || !canAcceptFreeformPanePlacement(visible, packageName, expected)
                 }.joinToString(" · ") { getAppLabel(service, it) }
-                val message = if (failedApps.isBlank()) {
-                    "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다."
-                } else {
-                    "자유창 배치 실패 ($failedApps)."
+                val message = when {
+                    missingApps.isNotBlank() -> "앱 화면을 확인하지 못했습니다 ($missingApps)."
+                    failedApps.isNotBlank() -> "자유창 배치 실패 ($failedApps)."
+                    else -> "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다."
                 }
                 showLaunchFailure(service, message)
                 return
@@ -543,6 +559,7 @@ object SplitScreenOrchestrator {
         fun isVisible() = snapshot()?.visibleBoundsByPackage?.containsKey(packageName) == true
         fun requestStart(launchIntent: Intent, freeform: Boolean): Boolean = try {
             val options = if (freeform) buildFreeformActivityOptionsBundle(bounds.toAndroidRect()) else null
+            Log.i(TAG, "Starting $packageName (action=${launchIntent.action}, freeform=$freeform)")
             service.startActivity(launchIntent, options)
             true
         } catch (error: RuntimeException) {
@@ -553,15 +570,22 @@ object SplitScreenOrchestrator {
             return requestStart(launchIntent, freeform = true) &&
                 awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS, ::isPlaced)
         }
+        suspend fun openVisibleWindow(launchIntent: Intent): Boolean {
+            return requestStart(launchIntent, freeform = false) &&
+                awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
+        }
 
         return placeFreeformPane(
             isPlaced = ::isPlaced,
             isVisible = ::isVisible,
             launchFreeform = { launchFreeform(intent) },
+            launchMainScreen = {
+                packageName == CockpitConfig.DEFAULT_RIGHT_PACKAGE &&
+                    openVisibleWindow(naverMapMainIntent(service))
+            },
             launchNormally = {
                 Log.w(TAG, "No visible window for $packageName after freeform launch; opening launcher activity")
-                requestStart(intent, freeform = false) &&
-                    awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
+                openVisibleWindow(intent)
             },
             retryMisplaced = {
                 val actual = snapshot()?.visibleBoundsByPackage?.get(packageName)
@@ -824,20 +848,20 @@ internal suspend fun placeFreeformPair(
 }
 
 /**
- * Reuses a settled pane and retries a cold start through the normal launcher
- * when the freeform request never exposes a window. A launch is accepted only
- * after the target reaches its requested layout.
+ * Reuses a settled pane. If the freeform request never exposes a window,
+ * use the app's main-screen entry point when available, then the launcher.
  */
 internal suspend fun placeFreeformPane(
     isPlaced: () -> Boolean,
     isVisible: () -> Boolean,
     launchFreeform: suspend () -> Boolean,
+    launchMainScreen: suspend () -> Boolean = { false },
     launchNormally: suspend () -> Boolean,
     retryMisplaced: suspend () -> Boolean
 ): Boolean {
     if (isPlaced() || launchFreeform()) return true
     if (!isVisible()) {
-        if (!launchNormally()) return false
+        if (!launchMainScreen() && !launchNormally()) return false
         if (isPlaced() || launchFreeform()) return true
     }
     return isVisible() && retryMisplaced()
