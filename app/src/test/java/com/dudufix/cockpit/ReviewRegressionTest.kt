@@ -45,6 +45,7 @@ import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
 import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
+import com.dudufix.cockpit.service.placeFreeformPair
 import com.dudufix.cockpit.service.placeFreeformPane
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
@@ -881,6 +882,60 @@ class ReviewRegressionTest {
         )
         assertTrue(canAcceptFreeformPanePlacement(counterpartFullscreen, leftPkg, expected))
         assertFalse(canAcceptFreeformPanePlacement(counterpartFullscreen, rightPkg, expected))
+    }
+
+    @Test
+    fun fullscreenMusicDoesNotBlockMapAndCanBeRepositionedAfterItOpens() = runBlocking {
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 70, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val visible = mutableMapOf<String, FreeformWindowRect>()
+        val launches = mutableListOf<String>()
+
+        assertTrue(
+            placeFreeformPair(
+                placeLeft = {
+                    launches.add("music")
+                    if ("map" in visible) {
+                        visible["music"] = expected.getValue("music")
+                        true
+                    } else {
+                        visible["music"] = FreeformWindowRect(0, 24, 1280, 672)
+                        false
+                    }
+                },
+                placeRight = {
+                    launches.add("map")
+                    visible["map"] = expected.getValue("map")
+                    true
+                },
+                awaitPair = {
+                    doesSnapshotMatchFreeformLayout(FreeformWindowSnapshot("map", visible), expected)
+                }
+            )
+        )
+        assertEquals(listOf("music", "map", "music"), launches)
+    }
+
+    @Test
+    fun fullscreenAppsStillFailThePairWithoutRepeatedLaunches() = runBlocking {
+        val launches = mutableListOf<String>()
+
+        assertFalse(
+            placeFreeformPair(
+                placeLeft = {
+                    launches.add("music")
+                    false
+                },
+                placeRight = {
+                    launches.add("map")
+                    false
+                },
+                awaitPair = { false }
+            )
+        )
+        assertEquals(listOf("music", "map"), launches)
     }
 
     @Test

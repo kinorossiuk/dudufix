@@ -464,21 +464,27 @@ object SplitScreenOrchestrator {
             if (cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
-            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize)) {
-                showLaunchFailure(service, "좌측 앱이 지정된 자유창에 열리지 않았습니다. FYT 자유창 설정과 재부팅 여부를 확인하세요.")
-                return
-            }
-            if (!ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize)) {
-                val appLabel = getAppLabel(service, rightPkg)
-                showLaunchFailure(service, "${appLabel} 앱을 우측 자유창에 열지 못했습니다.")
-                return
-            }
-            // A cold launcher start can briefly cover or displace the left
-            // pane. Restore it if needed after the right pane is in place.
-            if (!ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize) ||
-                !awaitWindowBounds(service, expected)
-            ) {
-                showLaunchFailure(service, "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다. FYT 자유창 설정을 확인하세요.")
+            val pairPlaced = placeFreeformPair(
+                placeLeft = {
+                    ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize)
+                },
+                placeRight = {
+                    ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize)
+                },
+                awaitPair = { awaitWindowBounds(service, expected) }
+            )
+            if (!pairPlaced) {
+                val visible = service.captureFreeformWindowSnapshot(expected.keys)
+                Log.w(TAG, "Freeform pair placement failed: expected=$expected, visible=$visible")
+                val failedApps = expected.keys.filter { packageName ->
+                    visible == null || !canAcceptFreeformPanePlacement(visible, packageName, expected)
+                }.joinToString(" · ") { getAppLabel(service, it) }
+                val message = if (failedApps.isBlank()) {
+                    "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다."
+                } else {
+                    "자유창 배치 실패 ($failedApps)."
+                }
+                showLaunchFailure(service, message)
                 return
             }
 
@@ -535,9 +541,17 @@ object SplitScreenOrchestrator {
             canAcceptFreeformPanePlacement(it, packageName, expectedLayout)
         } == true
         fun isVisible() = snapshot()?.visibleBoundsByPackage?.containsKey(packageName) == true
+        fun requestStart(launchIntent: Intent, freeform: Boolean): Boolean = try {
+            val options = if (freeform) buildFreeformActivityOptionsBundle(bounds.toAndroidRect()) else null
+            service.startActivity(launchIntent, options)
+            true
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Could not start $packageName (freeform=$freeform)", error)
+            false
+        }
         suspend fun launchFreeform(launchIntent: Intent): Boolean {
-            service.startActivity(launchIntent, buildFreeformActivityOptionsBundle(bounds.toAndroidRect()))
-            return awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS, ::isPlaced)
+            return requestStart(launchIntent, freeform = true) &&
+                awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS, ::isPlaced)
         }
 
         return placeFreeformPane(
@@ -546,8 +560,8 @@ object SplitScreenOrchestrator {
             launchFreeform = { launchFreeform(intent) },
             launchNormally = {
                 Log.w(TAG, "No visible window for $packageName after freeform launch; opening launcher activity")
-                service.startActivity(intent)
-                awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
+                requestStart(intent, freeform = false) &&
+                    awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
             },
             retryMisplaced = {
                 val actual = snapshot()?.visibleBoundsByPackage?.get(packageName)
@@ -787,6 +801,26 @@ object SplitScreenOrchestrator {
             it.activityInfo.packageName to it.loadLabel(pm).toString()
         }.distinctBy { it.first }.sortedBy { it.second }
     }
+}
+
+/**
+ * A fullscreen left app can fail placement while the right app is still
+ * launchable. Try both apps and give the displaced pane one repair pass
+ * after its counterpart opens.
+ */
+internal suspend fun placeFreeformPair(
+    placeLeft: suspend () -> Boolean,
+    placeRight: suspend () -> Boolean,
+    awaitPair: suspend () -> Boolean
+): Boolean {
+    val leftPlaced = placeLeft()
+    val rightPlaced = placeRight()
+    if (awaitPair()) return true
+    if (!leftPlaced && !rightPlaced) return false
+
+    if (leftPlaced) placeRight()
+    placeLeft()
+    return awaitPair()
 }
 
 /**
