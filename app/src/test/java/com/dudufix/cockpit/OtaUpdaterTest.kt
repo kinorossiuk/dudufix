@@ -2,11 +2,17 @@ package com.dudufix.cockpit
 
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.domain.ota.OtaUpdater
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class OtaUpdaterTest {
 
@@ -154,6 +160,54 @@ class OtaUpdaterTest {
             "https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk",
             release.apkUrl
         )
+    }
+
+    @Test
+    fun refreshesOnlyTheOfficialLatestManifestUrl() {
+        val official = CockpitConfig.DEFAULT_OTA_URL
+        val pinned = official.replace("latest/download", "download/v1.0.10-fyt7862s")
+        val custom = "https://example.com/dist/version.json?token=abc"
+        val directApk = "https://example.com/dist/dudufix.apk"
+
+        assertEquals("$official?ota_check=100", OtaUpdater.manifestRequestUrl(official, 100L))
+        assertEquals("$official?ota_check=101", OtaUpdater.manifestRequestUrl(official, 101L))
+        assertEquals(pinned, OtaUpdater.manifestRequestUrl(pinned, 100L))
+        assertEquals(custom, OtaUpdater.manifestRequestUrl(custom, 100L))
+        assertEquals(directApk, OtaUpdater.manifestRequestUrl(directApk, 100L))
+    }
+
+    @Test
+    fun fetchRevalidatesTheManifestAndItsRedirect() = runBlocking {
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5_000
+            val requests = FutureTask {
+                List(2) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val requestLine = reader.readLine()
+                        val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotBlank() }.toList()
+                        val revalidate = headers.any { it.equals("Cache-Control: no-cache", ignoreCase = true) }
+                        val response = if (requestLine.startsWith("GET /version.json ")) {
+                            val target = if (revalidate) "/latest.json" else "/old.json"
+                            "HTTP/1.1 302 Found\r\nLocation: $target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else {
+                            val code = if (requestLine.startsWith("GET /latest.json ") && revalidate) 12 else 11
+                            val json = """{"versionCode":$code,"versionName":"build-$code","apkFile":"app.apk","sha256":"${"a".repeat(64)}"}"""
+                            "HTTP/1.1 200 OK\r\nContent-Length: ${json.length}\r\nConnection: close\r\n\r\n$json"
+                        }
+                        socket.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
+                        revalidate
+                    }
+                }
+            }
+            thread(isDaemon = true) { requests.run() }
+            val baseUrl = "http://127.0.0.1:${server.localPort}"
+            val release = OtaUpdater.fetchReleaseInfo("$baseUrl/version.json", currentVersionCode = 11L)
+            assertEquals(12L, release.versionCode)
+            assertEquals("$baseUrl/app.apk", release.apkUrl)
+            assertEquals(listOf(true, true), requests.get(5, TimeUnit.SECONDS))
+        }
     }
 
     @Test

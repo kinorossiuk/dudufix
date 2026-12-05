@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import com.dudufix.cockpit.data.CockpitConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -94,6 +95,11 @@ object OtaUpdater {
         val path = runCatching { URI(url.trim()).path }.getOrNull().orEmpty()
         return path.lowercase().endsWith(".apk")
     }
+
+    // GitHub's latest redirect briefly returned the previous tag after a release.
+    // Use a fresh URL for that redirect without changing custom manifest URLs.
+    internal fun manifestRequestUrl(url: String, checkedAtMillis: Long): String =
+        if (url == CockpitConfig.DEFAULT_OTA_URL) "$url?ota_check=$checkedAtMillis" else url
 
     fun resolveApkUrl(manifestUrl: String, apkField: String): String {
         val trimmed = apkField.trim()
@@ -197,7 +203,8 @@ object OtaUpdater {
             )
         }
         return withContext(Dispatchers.IO) {
-            val conn = openHttpGet(validUrl)
+            val requestUrl = manifestRequestUrl(validUrl, System.currentTimeMillis())
+            val conn = openHttpGet(requestUrl, revalidate = true)
             try {
                 val code = conn.responseCode
                 if (code != HTTP_OK) {
@@ -434,7 +441,7 @@ object OtaUpdater {
         }.getOrDefault(OtaInstallOutcome.ERROR)
     }
 
-    private fun openHttpGet(url: String): HttpURLConnection {
+    private fun openHttpGet(url: String, revalidate: Boolean = false): HttpURLConnection {
         var currentUrl = url
         repeat(MAX_REDIRECTS + 1) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
@@ -444,6 +451,11 @@ object OtaUpdater {
                 readTimeout = READ_TIMEOUT_MILLIS
                 setRequestProperty("User-Agent", "DudufixCockpit-OTA")
                 setRequestProperty("Accept", "application/octet-stream, application/json, */*")
+                if (revalidate) {
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
+                }
             }
             conn.connect()
             val code = conn.responseCode
