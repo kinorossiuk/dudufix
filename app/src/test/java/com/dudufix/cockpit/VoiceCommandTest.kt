@@ -124,7 +124,7 @@ class VoiceCommandTest {
     }
 
     @Test
-    fun stopsHardwareRecordingOnceAndKeepsCompletedAudioAtDeadline() = runBlocking {
+    fun drainsQueuedAudioBeforeStoppingHardwareAtDeadline() = runBlocking {
         var stopCalls = 0
         var now = 0L
         var complete = false
@@ -134,10 +134,15 @@ class VoiceCommandTest {
             elapsedMillis = { now },
             onStopRecording = { stopCalls++ }
         ) { frames, offset, _ ->
+            assertEquals(0, stopCalls)
             if (chunks == 0) {
                 frames[offset] = 16384
                 now = 12000L
                 complete = true
+                chunks++
+                1
+            } else if (chunks == 1) {
+                frames[offset] = 8192
                 chunks++
                 1
             } else {
@@ -145,6 +150,30 @@ class VoiceCommandTest {
             }
         }
         assertEquals(1, stopCalls)
-        assertArrayEquals(floatArrayOf(16384f / 32768f), captured, 0f)
+        assertArrayEquals(floatArrayOf(16384f / 32768f, 8192f / 32768f), captured, 0f)
+    }
+
+    @Test
+    fun signalsLiveInputOnlyOnceAndIgnoresSilenceAndDcOffset() = runBlocking {
+        val chunks = listOf(
+            shortArrayOf(0, 0, 0),
+            shortArrayOf(400, 400, 400),
+            shortArrayOf(-200, 0, 300),
+            shortArrayOf(1000, 0, -1000)
+        )
+        var readCount = 0
+        val signals = mutableListOf<Int>()
+        val captured = captureCommandAudio(
+            isComplete = { readCount == chunks.size },
+            elapsedMillis = { 0L },
+            onInputDetected = { signals += readCount }
+        ) { frames, offset, _ ->
+            val samples = chunks.getOrNull(readCount) ?: return@captureCommandAudio 0
+            samples.copyInto(frames, offset)
+            readCount++
+            samples.size
+        }
+        assertEquals(listOf(3), signals)
+        assertEquals(12, captured?.size)
     }
 }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.0.11-fyt7862s"
+        versionCode = 14
+        versionName = "1.0.12-fyt7862s"
         buildConfigField("boolean", "PIP_DIAGNOSTICS", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

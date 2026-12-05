@@ -42,6 +42,7 @@ import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
 import com.dudufix.cockpit.domain.voice.VoiceCommand
 import com.dudufix.cockpit.domain.voice.VoiceCommandExecutor
 import com.dudufix.cockpit.domain.voice.VoiceMap
+import com.dudufix.cockpit.domain.voice.VoiceTestResult
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.service.playReadyTone
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
@@ -94,13 +95,16 @@ private fun VoiceControls(prefs: CockpitPreferences) {
     val startListening: () -> Unit = {
         if (capture == null) {
             val job = scope.launch(start = CoroutineStart.LAZY) {
-                suspend fun listen(prompt: String): String? {
+                suspend fun listen(): VoiceTestResult {
                     val completion = CompletableDeferred<Unit>()
                     return recognizer.listen(
                         isComplete = { completion.isCompleted },
-                        onListening = {
+                        onListening = { source ->
                             finishRecording = completion
-                            response = prompt
+                            response = "지금 말씀하세요. · $source 입력 대기"
+                        },
+                        onInputDetected = {
+                            response = "마이크 입력이 감지됐습니다. 말한 뒤 ‘말하기 완료’를 누르세요."
                         },
                         onDecoding = {
                             finishRecording = null
@@ -110,19 +114,23 @@ private fun VoiceControls(prefs: CockpitPreferences) {
                 }
                 try {
                     response = "마이크를 여는 중입니다."
-                    var transcript = listen("지금 말씀하세요.")
-                    if (transcript?.let { VoiceCommand.parse(it) } == VoiceCommand.Wake) {
+                    var result = listen()
+                    if (result is VoiceTestResult.Recognized && VoiceCommand.parse(result.text) == VoiceCommand.Wake) {
                         response = "네, 말씀하세요."
                         playReadyTone()
                         delay(60L)
-                        transcript = listen("지금 말씀하세요.")
+                        result = listen()
                     }
-                    val command = transcript?.let { VoiceCommand.parse(it) }
-                    response = when {
-                        transcript == null -> "음성 입력 시간이 끝났습니다. 다시 말한 뒤 ‘말하기 완료’를 눌러 주세요."
-                        transcript.isBlank() -> "음성을 듣지 못했습니다. 마이크를 다시 눌러 주세요."
-                        command == null -> "‘$transcript’ 명령을 인식하지 못했습니다."
-                        else -> executor.execute(command)
+                    response = when (result) {
+                        VoiceTestResult.InputSilenced -> "Android가 마이크 입력을 차단했습니다. 통화나 다른 음성 앱을 종료한 뒤 다시 시도하세요."
+                        VoiceTestResult.NoMicrophoneSignal -> "마이크에서 입력 신호가 들어오지 않았습니다. 헤드유닛의 마이크 연결을 확인해 주세요."
+                        VoiceTestResult.TimedOut -> "음성 입력 시간이 끝났습니다. 다시 말한 뒤 ‘말하기 완료’를 눌러 주세요."
+                        VoiceTestResult.NoRecognizedSpeech -> "마이크 입력은 들어왔지만 음성을 인식하지 못했습니다. 가까이에서 다시 말해 주세요."
+                        is VoiceTestResult.Recognized -> {
+                            val command = VoiceCommand.parse(result.text)
+                            val feedback = command?.let(executor::execute) ?: "등록된 명령을 찾지 못했습니다."
+                            "‘${result.text.take(60)}’ · $feedback"
+                        }
                     }
                 } catch (cancelled: CancellationException) {
                     response = "음성 입력을 취소했습니다."

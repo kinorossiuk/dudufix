@@ -1,10 +1,6 @@
 package com.dudufix.cockpit.domain.voice
 
-import android.annotation.SuppressLint
 import android.content.res.AssetManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -23,22 +19,38 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal sealed interface VoiceTestResult {
+    data object InputSilenced : VoiceTestResult
+    data object NoMicrophoneSignal : VoiceTestResult
+    data object TimedOut : VoiceTestResult
+    data object NoRecognizedSpeech : VoiceTestResult
+    data class Recognized(val text: String) : VoiceTestResult
+}
+
 internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
+    private data class RecordedAudio(val samples: FloatArray?, val inputDetected: Boolean, val silenced: Boolean)
+
     private val recognizerLock = Mutex()
     private var cachedRecognizer: OfflineRecognizer? = null
     private var closed = false
 
     suspend fun listen(
         isComplete: () -> Boolean,
-        onListening: () -> Unit,
+        onListening: (sourceLabel: String) -> Unit,
+        onInputDetected: () -> Unit,
         onDecoding: () -> Unit
-    ): String? =
+    ): VoiceTestResult =
         withContext(Dispatchers.IO) {
-            val samples = record(isComplete, onListening) ?: return@withContext null
+            val recording = record(isComplete, onListening, onInputDetected)
+            if (!recording.inputDetected) {
+                return@withContext if (recording.silenced) VoiceTestResult.InputSilenced else VoiceTestResult.NoMicrophoneSignal
+            }
+            val samples = recording.samples ?: return@withContext VoiceTestResult.TimedOut
             ensureActive()
             withContext(Dispatchers.Main) { onDecoding() }
-            if (!hasSpeech(samples)) return@withContext ""
-            decodeWithCachedRecognizer(samples)
+            if (!hasSpeech(samples)) return@withContext VoiceTestResult.NoRecognizedSpeech
+            val text = decodeWithCachedRecognizer(samples)
+            if (text.isBlank()) VoiceTestResult.NoRecognizedSpeech else VoiceTestResult.Recognized(text)
         }
 
     suspend fun close() {
@@ -55,16 +67,29 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         decode(recognizer, samples)
     }
 
-    private suspend fun record(isComplete: () -> Boolean, onListening: () -> Unit): FloatArray? =
+    private suspend fun record(
+        isComplete: () -> Boolean,
+        onListening: (String) -> Unit,
+        onInputDetected: () -> Unit
+    ): RecordedAudio =
         withMicrophone { microphone ->
-            withContext(Dispatchers.Main) { onListening() }
-            captureCommandAudio(
+            var inputDetected = false
+            var silenced = false
+            withContext(Dispatchers.Main) { onListening(microphone.sourceLabel) }
+            val samples = captureCommandAudio(
                 isComplete = isComplete,
                 elapsedMillis = SystemClock::elapsedRealtime,
-                onStopRecording = { runCatching { microphone.stop() } }
-            ) { frames, offset, length ->
-                microphone.read(frames, offset, length, AudioRecord.READ_NON_BLOCKING)
-            }
+                onStopRecording = {
+                    silenced = microphone.isSilenced()
+                    microphone.stop()
+                },
+                onInputDetected = {
+                    inputDetected = true
+                    withContext(Dispatchers.Main) { onInputDetected() }
+                },
+                readFrames = microphone::read
+            )
+            RecordedAudio(samples, inputDetected, silenced)
         }
 
     suspend fun listenForWakeWord(
@@ -115,37 +140,17 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         }
     }
 
-    private suspend fun <T> withMicrophone(block: suspend (AudioRecord) -> T): T = microphoneLock.withLock {
-        val microphone = openMicrophone()
+    private suspend fun <T> withMicrophone(block: suspend (VoiceMicrophone) -> T): T = microphoneLock.withLock {
+        val microphone = VoiceMicrophone.open()
         try {
             block(microphone)
         } finally {
-            microphone.release()
-        }
-    }
-
-    @SuppressLint("MissingPermission") // Both the settings entry and the voice service check RECORD_AUDIO.
-    private suspend fun openMicrophone(): AudioRecord {
-        val minimumBuffer = AudioRecord.getMinBufferSize(VOICE_SAMPLE_RATE, CHANNEL, FORMAT)
-        check(minimumBuffer > 0) { "마이크가 16kHz 녹음을 지원하지 않습니다." }
-        val microphone = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            VOICE_SAMPLE_RATE, CHANNEL, FORMAT, maxOf(minimumBuffer, VOICE_SAMPLE_RATE * 4)
-        )
-        try {
-            check(microphone.state == AudioRecord.STATE_INITIALIZED) { "마이크를 열 수 없습니다." }
-            currentCoroutineContext().ensureActive()
-            microphone.startRecording()
-            check(microphone.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "녹음을 시작할 수 없습니다." }
-            return microphone
-        } catch (error: Throwable) {
-            microphone.release()
-            throw error
+            microphone.close()
         }
     }
 
     private suspend fun nextSpeech(
-        microphone: AudioRecord,
+        microphone: VoiceMicrophone,
         vad: Vad,
         history: VoiceAudioHistory,
         deadline: Long = Long.MAX_VALUE
@@ -157,7 +162,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         var offset = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
-            val read = microphone.read(input, offset, input.size - offset, AudioRecord.READ_NON_BLOCKING)
+            val read = microphone.read(input, offset, input.size - offset)
             check(read >= 0) { "마이크 입력을 읽을 수 없습니다." }
             if (read == 0) {
                 delay(15L)
@@ -185,10 +190,10 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         return null
     }
 
-    private fun discardBufferedAudio(microphone: AudioRecord) {
+    private fun discardBufferedAudio(microphone: VoiceMicrophone) {
         val scratch = ShortArray(VOICE_WINDOW_SAMPLES)
         repeat(VOICE_SAMPLE_RATE * 2 / VOICE_WINDOW_SAMPLES) {
-            val read = microphone.read(scratch, 0, scratch.size, AudioRecord.READ_NON_BLOCKING)
+            val read = microphone.read(scratch, 0, scratch.size)
             check(read >= 0) { "마이크 입력을 읽을 수 없습니다." }
             if (read == 0) return
         }
@@ -260,7 +265,5 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         const val COMMAND_TIMEOUT_MS = 8_000L
         const val PRE_ROLL_SAMPLES = 8_800
         const val POST_ROLL_SAMPLES = 1_600
-        const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
-        const val FORMAT = AudioFormat.ENCODING_PCM_16BIT
     }
 }
