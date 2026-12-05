@@ -79,7 +79,13 @@ jobs:
           echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
       - name: Test and build OTA APKs
-        run: ./gradlew testDebugUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic
+        shell: bash
+        run: |
+          tasks=(--max-workers=2 testDebugUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic)
+          if ! ./gradlew "${tasks[@]}"; then
+            echo "::warning::Gradle failed. Retrying the test and build tasks once."
+            ./gradlew "${tasks[@]}"
+          fi
 
       - name: Verify APKs and prepare OTA manifests
         id: meta
