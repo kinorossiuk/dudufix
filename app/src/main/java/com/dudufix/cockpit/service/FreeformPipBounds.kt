@@ -169,12 +169,14 @@ internal fun boundsRoughlyMatch(
     actualRight: Int,
     actualBottom: Int,
     expected: FreeformWindowRect,
-    tolerancePx: Int = 24
+    tolerancePx: Int = 24,
+    inwardTolerancePx: Int = tolerancePx
 ): Boolean {
-    return kotlin.math.abs(actualLeft - expected.left) <= tolerancePx &&
-        kotlin.math.abs(actualTop - expected.top) <= tolerancePx &&
-        kotlin.math.abs(actualRight - expected.right) <= tolerancePx &&
-        kotlin.math.abs(actualBottom - expected.bottom) <= tolerancePx
+    val allowedOffsets = -tolerancePx..inwardTolerancePx
+    return actualLeft - expected.left in allowedOffsets &&
+        actualTop - expected.top in allowedOffsets &&
+        expected.right - actualRight in allowedOffsets &&
+        expected.bottom - actualBottom in allowedOffsets
 }
 
 /**
@@ -201,6 +203,10 @@ internal fun intrudesTopBar(
  * that the launch path then skips as "already matching".
  */
 internal const val FREEFORM_LAYOUT_TOLERANCE_PX = 8
+
+// Accessibility can report the touchable frame inside the requested bounds.
+// An inset leaves more space for the menu and does not cover the neighboring pane.
+internal const val FREEFORM_TOUCHABLE_INSET_TOLERANCE_PX = 24
 
 /**
  * Panes may meet at the seam, but a real overlap would cover part of an app.

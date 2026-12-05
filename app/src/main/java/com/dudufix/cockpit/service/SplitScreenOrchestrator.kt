@@ -486,8 +486,11 @@ object SplitScreenOrchestrator {
                 },
                 awaitPair = { awaitWindowBounds(service, expected) }
             )
-            if (!pairPlaced) {
-                val visible = service.captureFreeformWindowSnapshot(expected.keys)
+            // Refresh once before taking focus away. An app can settle after
+            // the last placement poll has returned.
+            val finalSnapshot = if (pairPlaced) null else service.captureFreeformWindowSnapshot(expected.keys)
+            if (!pairPlaced && (finalSnapshot == null || !doesSnapshotMatchFreeformLayout(finalSnapshot, expected))) {
+                val visible = finalSnapshot
                 Log.w(TAG, "Freeform pair placement failed: expected=$expected, visible=$visible")
                 val missingApps = expected.keys.filter { packageName ->
                     visible?.visibleBoundsByPackage?.containsKey(packageName) != true
@@ -520,6 +523,9 @@ object SplitScreenOrchestrator {
                     DudufixHudOverlayService.isFreeformTopBarVisible()
             }
             if (!layoutAndMenuVisible) {
+                val visible = service.captureFreeformWindowSnapshot(expected.keys)
+                val menuVisible = DudufixHudOverlayService.isFreeformTopBarVisible()
+                Log.w(TAG, "Freeform menu check failed: expected=$expected, visible=$visible, menuVisible=$menuVisible")
                 showLaunchFailure(service, "두 앱과 상단 설정·PIP 다시 배치 메뉴를 동시에 확인하지 못했습니다. 다른 앱 위에 표시 권한과 FYT 자유창 설정을 확인한 뒤 다시 실행하세요.")
                 return
             }

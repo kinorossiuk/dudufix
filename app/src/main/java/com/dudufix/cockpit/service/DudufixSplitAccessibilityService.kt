@@ -390,7 +390,8 @@ internal fun doesSnapshotMatchExpectedBounds(
                 actualRight = actual.right,
                 actualBottom = actual.bottom,
                 expected = expected,
-                tolerancePx = tolerancePx
+                tolerancePx = tolerancePx,
+                inwardTolerancePx = maxOf(tolerancePx, FREEFORM_TOUCHABLE_INSET_TOLERANCE_PX)
             )
     }
 }

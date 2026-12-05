@@ -740,6 +740,37 @@ class ReviewRegressionTest {
     }
 
     @Test
+    fun freeformLayoutAcceptsInsetTouchableFramesBelowTheMenu() {
+        val expected = linkedMapOf(
+            "music" to FreeformWindowRect(0, 70, 639, 672),
+            "map" to FreeformWindowRect(641, 70, 1280, 672)
+        )
+        val insetFrames = FreeformWindowSnapshot(
+            focusedPackage = "map",
+            visibleBoundsByPackage = mapOf(
+                "music" to FreeformWindowRect(12, 82, 627, 660),
+                "map" to FreeformWindowRect(653, 82, 1268, 660)
+            )
+        )
+
+        assertTrue(doesSnapshotMatchFreeformLayout(insetFrames, expected))
+        assertTrue(canAcceptFreeformPanePlacement(insetFrames, "music", expected))
+        assertTrue(canAcceptFreeformPanePlacement(insetFrames, "map", expected))
+        assertFalse(needsFreeformRelayout(insetFrames, expected))
+
+        val mapFrame = insetFrames.visibleBoundsByPackage.getValue("map")
+        val coversMenu = insetFrames.copy(
+            visibleBoundsByPackage = insetFrames.visibleBoundsByPackage + ("map" to mapFrame.copy(top = 62))
+        )
+        assertTrue(needsFreeformRelayout(coversMenu, expected))
+
+        val wrongRatio = insetFrames.copy(
+            visibleBoundsByPackage = insetFrames.visibleBoundsByPackage + ("map" to mapFrame.copy(left = 700))
+        )
+        assertTrue(needsFreeformRelayout(wrongRatio, expected))
+    }
+
+    @Test
     fun freeformWindowCannotOverlapMenuEvenWithinPositionTolerance() {
         val expected = mapOf(
             "music" to FreeformWindowRect(0, 70, 639, 672),
