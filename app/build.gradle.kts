@@ -14,8 +14,9 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.10-fyt7862s"
+        versionCode = 13
+        versionName = "1.0.11-fyt7862s"
+        buildConfigField("boolean", "PIP_DIAGNOSTICS", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -49,6 +50,12 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("pipDiagnostic") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            versionNameSuffix = "-pip-diagnostics"
+            buildConfigField("boolean", "PIP_DIAGNOSTICS", "true")
+        }
     }
 
     compileOptions {
@@ -61,6 +68,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

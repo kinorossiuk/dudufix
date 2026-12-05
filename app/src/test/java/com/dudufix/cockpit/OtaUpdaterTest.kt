@@ -1,11 +1,13 @@
 package com.dudufix.cockpit
 
 import com.dudufix.cockpit.data.CockpitConfig
+import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -163,17 +165,49 @@ class OtaUpdaterTest {
     }
 
     @Test
-    fun refreshesOnlyTheOfficialLatestManifestUrl() {
+    fun refreshesOnlyTheOfficialLatestManifestUrls() {
         val official = CockpitConfig.DEFAULT_OTA_URL
+        val diagnostic = OtaUpdater.DIAGNOSTIC_MANIFEST_URL
         val pinned = official.replace("latest/download", "download/v1.0.10-fyt7862s")
         val custom = "https://example.com/dist/version.json?token=abc"
         val directApk = "https://example.com/dist/dudufix.apk"
 
         assertEquals("$official?ota_check=100", OtaUpdater.manifestRequestUrl(official, 100L))
         assertEquals("$official?ota_check=101", OtaUpdater.manifestRequestUrl(official, 101L))
+        assertEquals("$diagnostic?ota_check=100", OtaUpdater.manifestRequestUrl(diagnostic, 100L))
         assertEquals(pinned, OtaUpdater.manifestRequestUrl(pinned, 100L))
         assertEquals(custom, OtaUpdater.manifestRequestUrl(custom, 100L))
         assertEquals(directApk, OtaUpdater.manifestRequestUrl(directApk, 100L))
+    }
+
+    @Test
+    fun diagnosticOtaAllowsSwitchingAtTheSameVersionCode() {
+        val diagnostic = OtaReleaseInfo(
+            versionCode = 13L,
+            versionName = "1.0.11-fyt7862s-pip-diagnostics",
+            apkUrl = "https://github.com/kinorossiuk/dudufix/releases/download/" +
+                "v1.0.11-fyt7862s/dudufix-fyt7862s-pip-diagnostics.apk",
+            apkSizeBytes = 107_000_000,
+            sha256 = "a".repeat(64),
+            notes = ""
+        )
+        OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 13L)
+        OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 12L)
+        assertThrows(IllegalArgumentException::class.java) {
+            OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 14L)
+        }
+        for (badRelease in listOf(
+            diagnostic.copy(versionName = "1.0.11-fyt7862s"),
+            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("-pip-diagnostics.apk", ".apk")),
+            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("v1.0.11-fyt7862s", "v1.0.10-fyt7862s")),
+            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("github.com", "example.com")),
+            diagnostic.copy(sha256 = ""),
+            diagnostic.copy(apkSizeBytes = 0L)
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                OtaUpdater.validateDiagnosticRelease(badRelease, currentVersionCode = 13L)
+            }
+        }
     }
 
     @Test

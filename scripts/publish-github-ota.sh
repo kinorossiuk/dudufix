@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build release APK, generate dist/version.json + dist/dudufix-fyt7862s.apk,
+# Build the normal and PIP diagnostic APKs and OTA manifests,
 # and optionally publish to GitHub Releases (kinorossiuk/dudufix) when GITHUB_TOKEN is set.
 # Usage:
 #   ./scripts/publish-github-ota.sh [--skip-build] ["Release notes"]
@@ -34,17 +34,14 @@ if [ -z "$NOTES" ]; then
 fi
 
 if [ "$SKIP_BUILD" = false ]; then
-  echo "[1/4] Building release APK (${VERSION_NAME}, code ${VERSION_CODE})..."
-  ./gradlew assembleRelease
+  echo "[1/4] Building OTA APKs (${VERSION_NAME}, code ${VERSION_CODE})..."
+  ./gradlew assembleRelease assemblePipDiagnostic
 else
   echo "[1/4] Skipping Gradle build (--skip-build)"
 fi
 
 RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-if [ ! -f "$RELEASE_APK" ]; then
-  echo "Release APK not found at $RELEASE_APK" >&2
-  exit 1
-fi
+DIAGNOSTIC_APK="app/build/outputs/apk/pipDiagnostic/app-pipDiagnostic.apk"
 
 # The manifest version comes from Gradle, but with --skip-build the APK may be
 # a stale artifact from an older build. Publishing that pair would tell devices
@@ -64,58 +61,80 @@ if [ -z "$AAPT2_BIN" ] || [ ! -x "$AAPT2_BIN" ]; then
   echo "aapt2 not found. Set ANDROID_HOME or sdk.dir in local.properties so the APK version can be verified." >&2
   exit 1
 fi
-PACKAGE_LINE=$("$AAPT2_BIN" dump badging "$RELEASE_APK" 2>/dev/null | grep '^package:' | head -n1)
-APK_VERSION_CODE=$(printf '%s\n' "$PACKAGE_LINE" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
-APK_VERSION_NAME=$(printf '%s\n' "$PACKAGE_LINE" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-if [ "$APK_VERSION_CODE" != "$VERSION_CODE" ] || [ "$APK_VERSION_NAME" != "$VERSION_NAME" ]; then
-  echo "Release APK is ${APK_VERSION_NAME:-unknown} (code ${APK_VERSION_CODE:-unknown}) but app/build.gradle.kts declares ${VERSION_NAME} (code ${VERSION_CODE})." >&2
-  echo "The APK is stale (for example after --skip-build). Run ./gradlew assembleRelease first." >&2
-  exit 1
-fi
-echo "[1/4] APK version verified: ${APK_VERSION_NAME} (code ${APK_VERSION_CODE})"
+verify_apk_version() {
+  local apk="$1" expected_version="$2" package_line apk_version_code apk_version_name
+  if [ ! -f "$apk" ]; then
+    echo "APK not found at $apk" >&2
+    return 1
+  fi
+  package_line=$("$AAPT2_BIN" dump badging "$apk" 2>/dev/null | grep '^package:')
+  apk_version_code=$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
+  apk_version_name=$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+  if [[ "$package_line" != "package: name='com.dudufix.cockpit' "* ||
+      "$apk_version_code" != "$VERSION_CODE" || "$apk_version_name" != "$expected_version" ]]; then
+    echo "Unexpected APK metadata at $apk: expected com.dudufix.cockpit $expected_version (code $VERSION_CODE), got $package_line." >&2
+    return 1
+  fi
+  echo "[1/4] APK version verified: $apk_version_name (code $apk_version_code)"
+}
+verify_apk_version "$RELEASE_APK" "$VERSION_NAME"
+verify_apk_version "$DIAGNOSTIC_APK" "${VERSION_NAME}-pip-diagnostics"
 
 if [ -n "${DUDUFIX_OTA_KEYSTORE:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
   bash scripts/verify-ota-signer.sh "$RELEASE_APK"
+  bash scripts/verify-ota-signer.sh "$DIAGNOSTIC_APK"
 else
-  echo "Warning: Built without DUDUFIX_OTA_KEYSTORE (debug-signed). Do NOT upload this APK to official GitHub OTA." >&2
+  echo "Verify the OTA signer of both APKs before uploading them to GitHub Releases." >&2
 fi
 
 mkdir -p dist
 TARGET_APK="dist/dudufix-fyt7862s.apk"
+TARGET_DIAGNOSTIC_APK="dist/dudufix-fyt7862s-pip-diagnostics.apk"
 VERSIONED_APK="dist/dudufix-fyt7862s-${VERSION_NAME}.apk"
 cp "$RELEASE_APK" "$TARGET_APK"
 cp "$RELEASE_APK" "$VERSIONED_APK"
+cp "$DIAGNOSTIC_APK" "$TARGET_DIAGNOSTIC_APK"
 
-APK_SIZE=$(stat -c%s "$TARGET_APK")
-APK_SHA256=$(sha256sum "$TARGET_APK" | awk '{print $1}')
 TAG="v${VERSION_NAME}"
+MANIFESTS=("version.json" "version-pip-diagnostics.json")
+ASSETS=("${TARGET_APK##*/}" "${TARGET_DIAGNOSTIC_APK##*/}" "${MANIFESTS[@]}")
 
-echo "[2/4] Writing dist/version.json (size=${APK_SIZE}, sha256=${APK_SHA256})..."
+echo "[2/4] Writing both OTA manifests..."
 REPO="$REPO" \
 TAG="$TAG" \
 VERSION_CODE="$VERSION_CODE" \
 VERSION_NAME="$VERSION_NAME" \
-APK_SIZE="$APK_SIZE" \
-APK_SHA256="$APK_SHA256" \
 NOTES="$NOTES" \
-python3 - <<'PY'
+python3 - "$TARGET_APK" "$TARGET_DIAGNOSTIC_APK" "${MANIFESTS[@]}" <<'PY'
+import hashlib
 import json
 import os
+import sys
+from pathlib import Path
 
 repo = os.environ["REPO"]
 tag = os.environ["TAG"]
-data = {
-    "versionCode": int(os.environ["VERSION_CODE"]),
-    "versionName": os.environ["VERSION_NAME"],
-    "apkFile": "dudufix-fyt7862s.apk",
-    "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/dudufix-fyt7862s.apk",
-    "apkSizeBytes": int(os.environ["APK_SIZE"]),
-    "sha256": os.environ["APK_SHA256"],
-    "notes": os.environ["NOTES"],
-}
-with open("dist/version.json", "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
-    f.write("\n")
+version_name = os.environ["VERSION_NAME"]
+normal_apk, diagnostic_apk, normal_manifest, diagnostic_manifest = sys.argv[1:]
+for filename, manifest, name, notes in (
+    (normal_apk, normal_manifest, version_name, os.environ["NOTES"]),
+    (diagnostic_apk, diagnostic_manifest, version_name + "-pip-diagnostics", "자유창 PIP 진단 로그를 기기에 기록하고 내보낼 수 있습니다."),
+):
+    apk = Path(filename)
+    digest = hashlib.sha256()
+    with apk.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    data = {
+        "versionCode": int(os.environ["VERSION_CODE"]),
+        "versionName": name,
+        "apkFile": apk.name,
+        "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk.name}",
+        "apkSizeBytes": apk.stat().st_size,
+        "sha256": digest.hexdigest(),
+        "notes": notes,
+    }
+    Path("dist", manifest).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 
 if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -164,20 +183,23 @@ else:
   # devices already on that versionCode would never see it as an update.
   if [ -n "$RELEASE_ID" ] && [ "$RELEASE_DRAFT" = "false" ]; then
     EXISTING_ASSETS=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
-    EXISTING_VERSION_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == "version.json"), ""))' <<< "$EXISTING_ASSETS")
-    EXISTING_SHA=""
-    if [ -n "$EXISTING_VERSION_URL" ]; then
-      EXISTING_SHA=$(curl -fsSL "$EXISTING_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
-    fi
-    if [ "$EXISTING_SHA" != "$APK_SHA256" ]; then
-      echo "Release ${TAG} already contains a different APK (existing sha256: ${EXISTING_SHA:-unreadable}). Bump versionCode/versionName instead of overwriting the published release." >&2
-      exit 1
-    fi
-    echo "Release ${TAG} already contains this exact APK; keeping the published assets."
+    for manifest in "${MANIFESTS[@]}"; do
+      EXISTING_VERSION_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
+      EXISTING_SHA=""
+      if [ -n "$EXISTING_VERSION_URL" ]; then
+        EXISTING_SHA=$(curl -fsSL "$EXISTING_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
+      fi
+      LOCAL_SHA=$(python3 -c 'import sys, json; print(json.load(open(sys.argv[1]))["sha256"])' "dist/$manifest")
+      if [ "$EXISTING_SHA" != "$LOCAL_SHA" ]; then
+        echo "Release ${TAG} already exists with different or missing assets ($manifest). Bump versionCode/versionName instead of overwriting." >&2
+        exit 1
+      fi
+    done
+    echo "Release ${TAG} already contains both APKs; keeping the published assets."
     exit 0
   fi
 
-  # Draft-first publishing: the release stays invisible until both assets are
+  # Draft-first publishing: the release stays invisible until all assets are
   # uploaded. A failed upload leaves a retryable draft instead of an empty
   # public release that releases/latest could already point at.
   if [ -z "$RELEASE_ID" ]; then
@@ -186,18 +208,20 @@ else:
     RELEASE_ID=$(python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' <<< "$RELEASE_JSON")
   fi
 
-  echo "[4/4] Uploading dudufix-fyt7862s.apk and version.json to release ${RELEASE_ID}..."
+  echo "[4/4] Uploading both APKs and manifests to release ${RELEASE_ID}..."
   EXISTING_ASSETS=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
-  for asset_name in "dudufix-fyt7862s.apk" "version.json"; do
+  UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
+  for asset_name in "${ASSETS[@]}"; do
     ASSET_ID=$(python3 -c 'import sys, json; name=sys.argv[1]; items=json.load(sys.stdin); print(next((str(a["id"]) for a in items if a.get("name")==name), ""))' "$asset_name" <<< "$EXISTING_ASSETS")
     if [ -n "$ASSET_ID" ]; then
       curl -fsSL -X DELETE -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/assets/${ASSET_ID}"
     fi
+    case "$asset_name" in
+      *.apk) content_type="application/vnd.android.package-archive" ;;
+      *.json) content_type="application/json" ;;
+    esac
+    curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: $content_type" --data-binary @"dist/$asset_name" "${UPLOAD_BASE}?name=$asset_name" >/dev/null
   done
-
-  UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
-  curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: application/vnd.android.package-archive" --data-binary @"$TARGET_APK" "${UPLOAD_BASE}?name=dudufix-fyt7862s.apk" >/dev/null
-  curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: application/json" --data-binary @"dist/version.json" "${UPLOAD_BASE}?name=version.json" >/dev/null
 
   # Decide the latest pointer before publishing. If the current latest release
   # cannot be inspected, publishing must stop: an API hiccup is not a reason to
@@ -235,7 +259,6 @@ else:
 else
   echo "[3/4] GITHUB_TOKEN not set; skipping remote upload."
   echo "[4/4] Ready files for manual upload to https://github.com/${REPO}/releases/new (tag: ${TAG}):"
-  echo "  - $TARGET_APK"
-  echo "  - dist/version.json"
+  printf '  - dist/%s\n' "${ASSETS[@]}"
   echo "  Expected OTA URL once uploaded: https://github.com/${REPO}/releases/latest/download/version.json"
 fi

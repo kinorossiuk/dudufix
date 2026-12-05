@@ -1007,6 +1007,16 @@ class DudufixHudOverlayService : Service() {
         fun isFreeformTopBarVisible(): Boolean =
             activeInstance?.isFreeformTopBarVisibleOnMainThread() == true
 
+        internal fun freeformTopBarDiagnostics(): String {
+            val service = activeInstance
+            fun describe(view: View?): String =
+                view?.let { "shown=${it.isShown} size=${it.width}x${it.height}" } ?: "missing"
+            return "serviceActive=${service != null} cockpitVisible=${cockpitVisible.value} " +
+                "temporarilyHidden=${temporarilyHidden.value} freeform=${service?.attachedAsFreeformBar} " +
+                "bar=[${describe(service?.hudContainer)}] settings=[${describe(service?.settingsBtnView)}] " +
+                "relayout=[${describe(service?.relayoutBtnView)}]"
+        }
+
         fun startOrUpdate(context: Context, action: String = ACTION_SHOW_HUD) {
             val intent = Intent(context, DudufixHudOverlayService::class.java).apply {
                 this.action = action

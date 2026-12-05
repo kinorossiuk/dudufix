@@ -1,0 +1,63 @@
+package com.dudufix.cockpit.service
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import com.dudufix.cockpit.BuildConfig
+import java.time.Instant
+
+/** Stores only the app's PIP observations, without reading Android's global logs. */
+internal class PipDiagnostics private constructor(
+    private val automatic: Boolean
+) {
+    private val startedAt = SystemClock.elapsedRealtime()
+    private val events = ArrayDeque<String>()
+    private val header = "${Instant.now()} | ${BuildConfig.VERSION_NAME} | " +
+        "${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+
+    fun record(event: String) {
+        if (events.size == MAX_EVENTS) events.removeFirst()
+        val elapsed = SystemClock.elapsedRealtime() - startedAt
+        events.addLast("+${elapsed}ms ${event.take(MAX_EVENT_LENGTH)}")
+    }
+
+    fun save(context: Context) {
+        val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val report = (listOf(header) + events).joinToString("\n")
+        val editor = prefs.edit()
+        if (automatic) {
+            editor.putString(AUTOMATIC_REPORT, report)
+        } else {
+            for (index in MANUAL_REPORT_COUNT - 1 downTo 1) {
+                editor.putString("manual_$index", prefs.getString("manual_${index - 1}", null))
+            }
+            editor.putString("manual_0", report)
+        }
+        editor.apply()
+    }
+
+    companion object {
+        private const val PREFERENCES = "pip_diagnostics"
+        private const val AUTOMATIC_REPORT = "automatic"
+        private const val MANUAL_REPORT_COUNT = 3
+        private const val MAX_EVENTS = 48
+        private const val MAX_EVENT_LENGTH = 640
+
+        fun start(automatic: Boolean): PipDiagnostics? =
+            if (BuildConfig.PIP_DIAGNOSTICS) PipDiagnostics(automatic) else null
+
+        fun export(context: Context): String? {
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            val reports = buildList {
+                for (index in 0 until MANUAL_REPORT_COUNT) {
+                    prefs.getString("manual_$index", null)?.let(::add)
+                }
+                prefs.getString(AUTOMATIC_REPORT, null)?.let(::add)
+            }
+            return reports.takeIf { it.isNotEmpty() }?.joinToString(
+                separator = "\n\n",
+                prefix = "Dudufix PIP diagnostics\n\n"
+            )
+        }
+    }
+}

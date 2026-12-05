@@ -78,59 +78,27 @@ jobs:
           keytool -list -alias androiddebugkey -keystore "$DUDUFIX_OTA_KEYSTORE" -storepass android >/dev/null
           echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
-      - name: Test and build release APK
-        run: ./gradlew testDebugUnitTest lintDebug assembleRelease
+      - name: Test and build OTA APKs
+        run: ./gradlew testDebugUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic
 
-      - name: Verify APK signer matches the fixed OTA certificate
-        run: bash scripts/verify-ota-signer.sh app/build/outputs/apk/release/app-release.apk
-
-      - name: Prepare dist artifacts and version manifest
+      - name: Verify APKs and prepare OTA manifests
         id: meta
+        env:
+          GITHUB_TOKEN: ""
+          GITHUB_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          VERSION_CODE=$(grep -E "versionCode\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
-          VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          set -euo pipefail
+          VERSION_NAME=$(grep -E "versionName[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')
           TAG_NAME="v${VERSION_NAME}"
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TAG_NAME" ]; then
             echo "::error::The release tag must match the APK version ($TAG_NAME)."
             exit 1
           fi
-          mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/dudufix-fyt7862s.apk
-          APK_SIZE=$(stat -c%s dist/dudufix-fyt7862s.apk)
-          APK_SHA256=$(sha256sum dist/dudufix-fyt7862s.apk | awk '{print $1}')
-          VERSION_CODE="$VERSION_CODE" \
-          VERSION_NAME="$VERSION_NAME" \
-          TAG_NAME="$TAG_NAME" \
-          APK_SIZE="$APK_SIZE" \
-          APK_SHA256="$APK_SHA256" \
-          GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
-          GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
-          python3 - <<'PY'
-          import json
-          import os
-
-          version_name = os.environ["VERSION_NAME"]
-          notes = f"Dudufix Cockpit {version_name} (GitHub Actions Release)"
-          if version_name == "1.0.7-fyt7862s":
-              notes = "GitHub에서 받은 1.0.6을 사용 중이면 기존 앱을 제거한 뒤 1.0.7을 한 번 설치해야 합니다. 앱 설정은 초기화됩니다."
-          tag = os.environ["TAG_NAME"]
-          data = {
-              "versionCode": int(os.environ["VERSION_CODE"]),
-              "versionName": version_name,
-              "apkFile": "dudufix-fyt7862s.apk",
-              "apkUrl": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/dudufix-fyt7862s.apk",
-              "apkSizeBytes": int(os.environ["APK_SIZE"]),
-              "sha256": os.environ["APK_SHA256"],
-              "notes": notes
-          }
-          with open("dist/version.json", "w", encoding="utf-8") as f:
-              json.dump(data, f, ensure_ascii=False, indent=2)
-              f.write("\n")
-          PY
+          bash scripts/publish-github-ota.sh --skip-build
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_code=$(jq -er '.versionCode' dist/version.json)" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release assets
         env:
@@ -142,30 +110,32 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
             if [ "$IS_DRAFT" = "true" ]; then
-              # gh release create uploads assets into a draft; a run that died
-              # before version.json landed leaves that draft behind. Recreate
+              # gh release create uploads assets into a draft; an interrupted
+              # upload leaves that draft behind. Recreate
               # it so the same version can be published again.
               echo "Replacing the draft release $TAG left by a previous failed run."
               gh release delete "$TAG" --yes
             else
               # Never overwrite an already published version with a different
               # build: devices on the same versionCode would never see it as an
-              # update. Only an identical APK (same sha256) is accepted as a
+              # update. Only identical APKs are accepted as a
               # no-op re-run.
               EXISTING_DIR="$RUNNER_TEMP/existing-release"
               rm -rf "$EXISTING_DIR"
               mkdir -p "$EXISTING_DIR"
-              if gh release download "$TAG" --pattern version.json --dir "$EXISTING_DIR" 2>/dev/null; then
-                EXISTING_SHA=$(jq -r '.sha256 // empty' "$EXISTING_DIR/version.json")
-                NEW_SHA=$(jq -r '.sha256 // empty' dist/version.json)
-                if [ -n "$EXISTING_SHA" ] && [ "$EXISTING_SHA" = "$NEW_SHA" ]; then
-                  echo "Release $TAG already contains this exact APK; keeping the existing assets and the current latest pointer."
-                  # No --latest here: re-running an older release must not move
-                  # the "latest" marker back from a newer version.
-                  gh release edit "$TAG" --draft=false --title "$TITLE"
-                  gh release view "$TAG" --json url,isDraft,tagName
-                  exit 0
+              SAME_ASSETS=true
+              for manifest in version.json version-pip-diagnostics.json; do
+                if ! gh release download "$TAG" --pattern "$manifest" --dir "$EXISTING_DIR" 2>/dev/null ||
+                  ! EXISTING_SHA=$(jq -er '.sha256 | select(length > 0)' "$EXISTING_DIR/$manifest") ||
+                  [ "$EXISTING_SHA" != "$(jq -er '.sha256' "dist/$manifest")" ]; then
+                  SAME_ASSETS=false
+                  break
                 fi
+              done
+              if [ "$SAME_ASSETS" = "true" ]; then
+                echo "Release $TAG already contains both APKs; keeping the existing assets and the current latest pointer."
+                gh release view "$TAG" --json url,isDraft,tagName
+                exit 0
               fi
               echo "::error::Release $TAG already exists with different assets. Bump versionCode/versionName instead of overwriting."
               exit 1
@@ -213,5 +183,8 @@ jobs:
           else
             git log -1 --format=%B > "$NOTES_FILE"
           fi
-          gh release create "$TAG" dist/dudufix-fyt7862s.apk dist/version.json --verify-tag "$LATEST_FLAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          gh release create "$TAG" \
+            dist/dudufix-fyt7862s.apk dist/version.json \
+            dist/dudufix-fyt7862s-pip-diagnostics.apk dist/version-pip-diagnostics.json \
+            --verify-tag "$LATEST_FLAG" --title "$TITLE" --notes-file "$NOTES_FILE"
           gh release view "$TAG" --json url,isDraft,tagName

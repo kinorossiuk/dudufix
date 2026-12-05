@@ -1,0 +1,87 @@
+package com.dudufix.cockpit.ui
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.dudufix.cockpit.service.PipDiagnostics
+import com.dudufix.cockpit.ui.theme.LocalDsTokens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun PipDiagnosticsExportButton() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var report by remember { mutableStateOf<String?>(null) }
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDialog by rememberSaveable { mutableStateOf(false) }
+    val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            val text = report ?: PipDiagnostics.export(context)
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (text == null) return@runCatching false
+                        context.contentResolver.openOutputStream(uri, "wt")?.use {
+                            it.write(text.toByteArray(Charsets.UTF_8))
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                }
+                status = if (saved) "PIP 진단 로그를 저장했습니다." else "로그 파일을 저장하지 못했습니다."
+            }
+        }
+    }
+
+    Column {
+        OutlinedButton(onClick = {
+            report = PipDiagnostics.export(context)
+            showDialog = report != null
+            status = if (showDialog) null else "아직 기록된 배치가 없습니다. 듀얼 PIP를 실행한 뒤 다시 열어 주세요."
+        }) {
+            Text("PIP 진단 로그 내보내기")
+        }
+        status?.let { Text(it, color = LocalDsTokens.current.textSecondary) }
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("PIP 진단 로그 내보내기") },
+            text = { Text("최근 PIP 실행 요청과 창 배치 결과를 텍스트로 저장하거나 공유할 수 있습니다.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDialog = false
+                    runCatching { saveDocument.launch("dudufix-pip.txt") }
+                        .onFailure { status = "파일 저장 화면을 열 수 없습니다. 텍스트 공유를 사용해 주세요." }
+                }) { Text("파일 저장") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showDialog = false
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Dudufix PIP 진단 로그")
+                        putExtra(Intent.EXTRA_TEXT, report ?: PipDiagnostics.export(context))
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(share, null)) }
+                        .onFailure { status = "공유 화면을 열지 못했습니다." }
+                }) { Text("텍스트 공유") }
+            }
+        )
+    }
+}

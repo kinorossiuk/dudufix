@@ -61,6 +61,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.ObdConnectionMode
@@ -296,6 +297,9 @@ private fun PipLaunchStatus(
                 OutlinedButton(onClick = { onOpenSettings(failed) }) {
                     Text(if (failed) "테스트 설정" else "설정")
                 }
+            }
+            if (BuildConfig.PIP_DIAGNOSTICS && failed) {
+                PipDiagnosticsExportButton()
             }
         }
     }
@@ -556,6 +560,9 @@ private fun DiagnosticsAndSettingsPanel(
                         border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                     ) {
                         Text("좌우 전환", color = tokens.textPrimary)
+                    }
+                    if (BuildConfig.PIP_DIAGNOSTICS) {
+                        PipDiagnosticsExportButton()
                     }
                 }
             }
@@ -824,6 +831,9 @@ private fun DiagnosticsAndSettingsPanel(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(onClick = onLaunchPip) { Text("듀얼 PIP 실행") }
+                if (BuildConfig.PIP_DIAGNOSTICS) {
+                    PipDiagnosticsExportButton()
+                }
                 Text("PIP 실행 방식", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),

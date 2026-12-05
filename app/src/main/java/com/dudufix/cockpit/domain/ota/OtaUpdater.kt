@@ -2,6 +2,7 @@ package com.dudufix.cockpit.domain.ota
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -43,6 +44,12 @@ enum class OtaInstallOutcome {
  * and FileProvider APK installer launcher.
  */
 object OtaUpdater {
+    private const val OFFICIAL_RELEASE_DOWNLOAD = "https://github.com/kinorossiuk/dudufix/releases/download/"
+    private const val DIAGNOSTIC_APK = "dudufix-fyt7862s-pip-diagnostics.apk"
+    private const val DIAGNOSTIC_VERSION_SUFFIX = "-pip-diagnostics"
+    internal const val DIAGNOSTIC_MANIFEST_URL =
+        "https://github.com/kinorossiuk/dudufix/releases/latest/download/version-pip-diagnostics.json"
+
     private const val HTTP_OK = 200
     private const val MAX_REDIRECTS = 5
     private const val CONNECT_TIMEOUT_MILLIS = 8000
@@ -99,7 +106,22 @@ object OtaUpdater {
     // GitHub's latest redirect briefly returned the previous tag after a release.
     // Use a fresh URL for that redirect without changing custom manifest URLs.
     internal fun manifestRequestUrl(url: String, checkedAtMillis: Long): String =
-        if (url == CockpitConfig.DEFAULT_OTA_URL) "$url?ota_check=$checkedAtMillis" else url
+        if (url == CockpitConfig.DEFAULT_OTA_URL || url == DIAGNOSTIC_MANIFEST_URL) {
+            "$url?ota_check=$checkedAtMillis"
+        } else {
+            url
+        }
+
+    internal fun validateDiagnosticRelease(release: OtaReleaseInfo, currentVersionCode: Long) {
+        require(release.versionCode >= currentVersionCode) { "설치된 빌드와 같거나 더 최신인 진단 버전이 필요합니다." }
+        val baseVersion = release.versionName.removeSuffix(DIAGNOSTIC_VERSION_SUFFIX)
+        require(
+            baseVersion != release.versionName &&
+                release.apkUrl == "${OFFICIAL_RELEASE_DOWNLOAD}v$baseVersion/$DIAGNOSTIC_APK" &&
+                release.apkSizeBytes > 0L &&
+                SHA256_HEX_REGEX.matches(release.sha256)
+        ) { "공식 PIP 진단 버전 정보를 확인할 수 없습니다." }
+    }
 
     fun resolveApkUrl(manifestUrl: String, apkField: String): String {
         val trimmed = apkField.trim()
@@ -224,7 +246,9 @@ object OtaUpdater {
                     }
                     out.toByteArray()
                 }
-                parseManifestJson(bytes.toString(Charsets.UTF_8), validUrl)
+                val release = parseManifestJson(bytes.toString(Charsets.UTF_8), validUrl)
+                if (validUrl == DIAGNOSTIC_MANIFEST_URL) validateDiagnosticRelease(release, currentVersionCode)
+                release
             } finally {
                 conn.disconnect()
             }
@@ -272,10 +296,14 @@ object OtaUpdater {
     }
 
     private fun readArchiveVersionCode(context: Context, file: File): Long? {
+        val archive = readDudufixArchive(context, file) ?: return null
+        return PackageInfoCompat.getLongVersionCode(archive).takeIf { it > 0L }
+    }
+
+    private fun readDudufixArchive(context: Context, file: File): PackageInfo? {
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
             ?: return null
-        if (archive.packageName != context.packageName) return null
-        return PackageInfoCompat.getLongVersionCode(archive).takeIf { it > 0L }
+        return archive.takeIf { it.packageName == context.packageName }
     }
 
     /**
@@ -328,10 +356,15 @@ object OtaUpdater {
             } finally {
                 conn.disconnect()
             }
-            val versionCode = readArchiveVersionCode(context, partFile)
+            val archive = readDudufixArchive(context, partFile)
                 ?: throw IllegalStateException("Dudufix APK의 패키지 정보를 읽을 수 없습니다.")
+            val versionCode = PackageInfoCompat.getLongVersionCode(archive)
+            check(versionCode > 0L) { "Dudufix APK의 패키지 정보를 읽을 수 없습니다." }
             if (release.sha256.isNotBlank() && versionCode != release.versionCode) {
                 throw IllegalStateException("APK 버전이 매니페스트와 일치하지 않습니다 ($versionCode / ${release.versionCode}).")
+            }
+            if (serverUrl == DIAGNOSTIC_MANIFEST_URL) {
+                check(archive.versionName == release.versionName) { "APK의 진단 버전 이름이 일치하지 않습니다." }
             }
             coroutineContext.ensureActive()
             synchronized(cacheLock) {
