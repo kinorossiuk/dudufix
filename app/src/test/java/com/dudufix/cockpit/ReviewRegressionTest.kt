@@ -916,6 +916,25 @@ class ReviewRegressionTest {
     }
 
     @Test
+    fun freeformPairRequestsBothAppsBeforeWaitingForPlacement() = runBlocking {
+        val events = mutableListOf<String>()
+
+        assertTrue(
+            placeFreeformPair(
+                requestLeft = { events.add("music requested") },
+                requestRight = { events.add("map requested") },
+                recoverLeft = { error("The pair is already in place") },
+                recoverRight = { error("The pair is already in place") },
+                awaitPair = {
+                    events.add("check pair")
+                    true
+                }
+            )
+        )
+        assertEquals(listOf("music requested", "map requested", "check pair"), events)
+    }
+
+    @Test
     fun fullscreenMusicDoesNotBlockMapAndCanBeRepositionedAfterItOpens() = runBlocking {
         val expected = mapOf(
             "music" to FreeformWindowRect(0, 70, 639, 672),
@@ -926,47 +945,43 @@ class ReviewRegressionTest {
 
         assertTrue(
             placeFreeformPair(
-                placeLeft = {
+                requestLeft = {
                     launches.add("music")
-                    if ("map" in visible) {
-                        visible["music"] = expected.getValue("music")
-                        true
-                    } else {
-                        visible["music"] = FreeformWindowRect(0, 24, 1280, 672)
-                        false
-                    }
+                    visible["music"] = FreeformWindowRect(0, 24, 1280, 672)
                 },
-                placeRight = {
+                requestRight = {
                     launches.add("map")
                     visible["map"] = expected.getValue("map")
-                    true
+                },
+                recoverRight = {
+                    assertTrue(canAcceptFreeformPanePlacement(FreeformWindowSnapshot("map", visible), "map", expected))
+                },
+                recoverLeft = {
+                    launches.add("restore music")
+                    visible["music"] = expected.getValue("music")
                 },
                 awaitPair = {
                     doesSnapshotMatchFreeformLayout(FreeformWindowSnapshot("map", visible), expected)
                 }
             )
         )
-        assertEquals(listOf("music", "map", "music"), launches)
+        assertEquals(listOf("music", "map", "restore music"), launches)
     }
 
     @Test
-    fun fullscreenAppsStillFailThePairWithoutRepeatedLaunches() = runBlocking {
+    fun fullscreenAppsGetOnlyOneRecoveryPassWhenThePairNeverSettles() = runBlocking {
         val launches = mutableListOf<String>()
 
         assertFalse(
             placeFreeformPair(
-                placeLeft = {
-                    launches.add("music")
-                    false
-                },
-                placeRight = {
-                    launches.add("map")
-                    false
-                },
+                requestLeft = { launches.add("music") },
+                requestRight = { launches.add("map") },
+                recoverLeft = { launches.add("restore music") },
+                recoverRight = { launches.add("restore map") },
                 awaitPair = { false }
             )
         )
-        assertEquals(listOf("music", "map"), launches)
+        assertEquals(listOf("music", "map", "restore map", "restore music"), launches)
     }
 
     @Test

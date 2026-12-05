@@ -79,6 +79,7 @@ object SplitScreenOrchestrator {
     private const val INITIAL_BIND_POLL_ATTEMPTS = 6
     private const val REBIND_POLL_ATTEMPTS = 14
     private const val BOOT_SYSTEMUI_SETTLE_MILLIS = 1200L
+    private const val FREEFORM_FIRST_WINDOW_SETTLE_MILLIS = 800L
     private const val FREEFORM_PANE_TIMEOUT_MILLIS = 5000L
     private const val FREEFORM_COLD_START_TIMEOUT_MILLIS = 10_000L
     private const val FREEFORM_TOP_BAR_TIMEOUT_MILLIS = 5000L
@@ -472,17 +473,36 @@ object SplitScreenOrchestrator {
 
         val layout = computeActiveFreeformPipLayout(service.applicationContext, cfg.splitRatio.leftWeight)
         val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
+        fun requestInitialPane(packageName: String, intent: Intent): Boolean {
+            val snapshot = service.captureFreeformWindowSnapshot(expected.keys)
+            if (snapshot != null && canAcceptFreeformPanePlacement(snapshot, packageName, expected)) {
+                return false
+            }
+            return requestPaneStart(service, packageName, intent, expected.getValue(packageName))
+        }
         DudufixHudOverlayService.setTopBarTemporarilyHidden(true)
         try {
             if (cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
             val pairPlaced = placeFreeformPair(
-                placeLeft = {
-                    ensureFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize)
+                requestLeft = {
+                    if (requestInitialPane(leftPkg, leftIntent)) {
+                        // Give the first window a brief head start. A slow app
+                        // must not delay the request for the second pane.
+                        awaitWindowLayout(FREEFORM_FIRST_WINDOW_SETTLE_MILLIS) {
+                            service.captureFreeformWindowSnapshot(setOf(leftPkg))
+                                ?.visibleBoundsByPackage?.containsKey(leftPkg) == true
+                        }
+                    }
                 },
-                placeRight = {
-                    ensureFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize)
+                requestRight = { requestInitialPane(rightPkg, rightIntent) },
+                recoverLeft = {
+                    recoverFreeformPane(service, leftPkg, leftIntent, layout.leftBounds, expected, forceResize)
+                },
+                recoverRight = {
+                    Log.d(TAG, "Initial freeform pair did not settle; checking each pane")
+                    recoverFreeformPane(service, rightPkg, rightIntent, layout.rightBounds, expected, forceResize)
                 },
                 awaitPair = { awaitWindowBounds(service, expected) }
             )
@@ -550,38 +570,44 @@ object SplitScreenOrchestrator {
         }
     }
 
-    private suspend fun ensureFreeformPane(
+    private fun requestPaneStart(
+        service: DudufixSplitAccessibilityService,
+        packageName: String,
+        intent: Intent,
+        bounds: FreeformWindowRect?
+    ): Boolean = try {
+        val options = bounds?.let { buildFreeformActivityOptionsBundle(it.toAndroidRect()) }
+        Log.i(TAG, "Starting $packageName (action=${intent.action}, freeform=${bounds != null})")
+        service.startActivity(intent, options)
+        true
+    } catch (error: RuntimeException) {
+        Log.w(TAG, "Could not start $packageName (freeform=${bounds != null})", error)
+        false
+    }
+
+    private suspend fun recoverFreeformPane(
         service: DudufixSplitAccessibilityService,
         packageName: String,
         intent: Intent,
         bounds: FreeformWindowRect,
         expectedLayout: Map<String, FreeformWindowRect>,
         forceResize: Boolean
-    ): Boolean {
+    ) {
         fun snapshot() = service.captureFreeformWindowSnapshot(expectedLayout.keys)
         fun isPlaced() = snapshot()?.let {
             canAcceptFreeformPanePlacement(it, packageName, expectedLayout)
         } == true
         fun isVisible() = snapshot()?.visibleBoundsByPackage?.containsKey(packageName) == true
-        fun requestStart(launchIntent: Intent, freeform: Boolean): Boolean = try {
-            val options = if (freeform) buildFreeformActivityOptionsBundle(bounds.toAndroidRect()) else null
-            Log.i(TAG, "Starting $packageName (action=${launchIntent.action}, freeform=$freeform)")
-            service.startActivity(launchIntent, options)
-            true
-        } catch (error: RuntimeException) {
-            Log.w(TAG, "Could not start $packageName (freeform=$freeform)", error)
-            false
-        }
         suspend fun launchFreeform(launchIntent: Intent): Boolean {
-            return requestStart(launchIntent, freeform = true) &&
+            return requestPaneStart(service, packageName, launchIntent, bounds) &&
                 awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS, ::isPlaced)
         }
         suspend fun openVisibleWindow(launchIntent: Intent): Boolean {
-            return requestStart(launchIntent, freeform = false) &&
+            return requestPaneStart(service, packageName, launchIntent, bounds = null) &&
                 awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS, ::isVisible)
         }
 
-        return placeFreeformPane(
+        placeFreeformPane(
             isPlaced = ::isPlaced,
             isVisible = ::isVisible,
             launchFreeform = { launchFreeform(intent) },
@@ -834,22 +860,23 @@ object SplitScreenOrchestrator {
 }
 
 /**
- * A fullscreen left app can fail placement while the right app is still
- * launchable. Try both apps and give the displaced pane one repair pass
- * after its counterpart opens.
+ * Gives both panes a chance to settle before running cold-start and resize
+ * recovery. Repair the right pane first because opening it fullscreen may
+ * displace the left pane. Each recovery pass skips a pane already in place.
  */
 internal suspend fun placeFreeformPair(
-    placeLeft: suspend () -> Boolean,
-    placeRight: suspend () -> Boolean,
+    requestLeft: suspend () -> Unit,
+    requestRight: () -> Unit,
+    recoverLeft: suspend () -> Unit,
+    recoverRight: suspend () -> Unit,
     awaitPair: suspend () -> Boolean
 ): Boolean {
-    val leftPlaced = placeLeft()
-    val rightPlaced = placeRight()
+    requestLeft()
+    requestRight()
     if (awaitPair()) return true
-    if (!leftPlaced && !rightPlaced) return false
 
-    if (leftPlaced) placeRight()
-    placeLeft()
+    recoverRight()
+    recoverLeft()
     return awaitPair()
 }
 
