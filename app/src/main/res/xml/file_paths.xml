@@ -3,4 +3,7 @@
     <cache-path
         name="ota_apk"
         path="ota/" />
+    <cache-path
+        name="pip_diagnostic_exports"
+        path="pip-diagnostic-exports/" />
 </paths>
