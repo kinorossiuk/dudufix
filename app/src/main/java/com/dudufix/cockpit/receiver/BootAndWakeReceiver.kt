@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.data.PipLaunchMode
 import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
 import com.dudufix.cockpit.service.DudufixHudOverlayService
@@ -22,14 +23,13 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         val ctx = context?.applicationContext ?: return
         val action = intent?.action ?: return
 
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            CockpitPreferences(ctx).clearOtaReinstallMarker()
+        }
         val isBoot = action == Intent.ACTION_BOOT_COMPLETED ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            action == ACTION_QUICKBOOT_POWERON
-        val isWake = action == Intent.ACTION_USER_PRESENT ||
-            action == ACTION_FYT_WAKEUP ||
-            action == ACTION_FYT_ACCON
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
 
-        if (isBoot || isWake) restoreCockpit(ctx, isBoot, restoreHud = true)
+        if (isBoot) restoreCockpit(ctx, isBoot = true, restoreHud = true)
     }
 
     class FytStaticWakeReceiver : BroadcastReceiver() {
@@ -58,11 +58,17 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
             val cfg = CockpitPreferences(context).load()
             AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
-            if (cfg.syncSystemNightOnBrightness) HeadlightNightMonitor.init(context)
+            if (cfg.syncSystemNightOnBrightness || cfg.nightDimmerPercent > 0) {
+                HeadlightNightMonitor.init(context)
+            }
 
-            if (restoreHud && cfg.hudEnabled && Settings.canDrawOverlays(context)) {
+            val needsOverlay = cfg.hudEnabled ||
+                cfg.nightDimmerPercent > 0 ||
+                cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
+            if (restoreHud && needsOverlay && Settings.canDrawOverlays(context)) {
                 runCatching { DudufixHudOverlayService.startOrUpdate(context) }
             }
+            ObdCoolantManager.init(context)
             ObdCoolantManager.reconnectIfNeeded(context, cfg)
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) VoiceWakeService.startIfEnabled(context)
 

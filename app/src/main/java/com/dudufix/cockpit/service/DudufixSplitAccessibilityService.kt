@@ -4,11 +4,13 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -63,12 +65,26 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                 val pkg = event.packageName?.toString()
                 val cls = event.className?.toString()
                 if (!pkg.isNullOrBlank()) {
+                    val windowType = event.source?.let { src ->
+                        try {
+                            src.window?.type
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            src.recycle()
+                        }
+                    }
+                    if (windowType != null && windowType != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        return
+                    }
+                    if (isSystemOverlayExemptPackage(pkg) || isActiveInputMethodPackage(pkg)) {
+                        return
+                    }
                     _lastFocusedPackage.value = pkg
                     if (pkg == packageName) {
                         if (cls == MainActivity::class.java.name) {
                             DudufixHudOverlayService.setCockpitVisible(true)
                         }
-                    } else if (!isSystemOverlayExemptPackage(pkg)) {
+                    } else {
                         DudufixHudOverlayService.setCockpitVisible(false)
                     }
                 }
@@ -84,6 +100,15 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    private fun isActiveInputMethodPackage(pkg: String): Boolean {
+        val defaultIme = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }.getOrNull().orEmpty()
+        val imePkg = ComponentName.unflattenFromString(defaultIme)?.packageName
+            ?: defaultIme.substringBefore('/').takeIf { it.isNotBlank() }
+        return imePkg == pkg
     }
 
     internal fun resolveFocusedApplicationPackage(): String? {
@@ -119,6 +144,10 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         unregisterWakeReceivers()
+        if (instance === this) {
+            instance = null
+            _isConnected.value = false
+        }
         super.onDestroy()
     }
 
@@ -175,7 +204,11 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                             if (!picked) {
                                 @Suppress("DEPRECATION")
                                 node.getBoundsInScreen(rect)
-                                if (rect.width() > 0 && rect.height() > 0) {
+                                if (rect.width() > 0 &&
+                                    rect.height() > 0 &&
+                                    rect.exactCenterX() >= 0f &&
+                                    rect.exactCenterY() >= 0f
+                                ) {
                                     collected.add(Triple(window.layer, rect.exactCenterX(), rect.exactCenterY()))
                                     picked = true
                                 }
@@ -239,12 +272,12 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchTap(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 40L))
-            .build()
         val deferred = CompletableDeferred<Boolean>()
         val dispatched = runCatching {
+            val path = Path().apply { moveTo(x, y) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 40L))
+                .build()
             dispatchGesture(
                 gesture,
                 object : GestureResultCallback() {
@@ -281,15 +314,16 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                     if (focusedPkg == null && window.isFocused) {
                         focusedPkg = pkg
                     }
-                    if (pkg in targetPackages && pkg !in boundsByPkg) {
+                    if (pkg in targetPackages) {
                         window.getBoundsInScreen(rect)
                         if (rect.isEmpty) continue
-                        boundsByPkg[pkg] = FreeformWindowRect(
+                        val candidate = FreeformWindowRect(
                             left = rect.left,
                             top = rect.top,
                             right = rect.right,
                             bottom = rect.bottom
                         )
+                        boundsByPkg[pkg] = selectPrimaryWindowRect(boundsByPkg[pkg], candidate)
                     }
                 } finally {
                     @Suppress("DEPRECATION")
@@ -337,6 +371,18 @@ internal data class FreeformWindowSnapshot(
     val focusedPackage: String?,
     val visibleBoundsByPackage: Map<String, FreeformWindowRect>
 )
+
+internal fun selectPrimaryWindowRect(
+    existing: FreeformWindowRect?,
+    candidate: FreeformWindowRect
+): FreeformWindowRect {
+    if (existing == null) return candidate
+    val existingArea = (existing.right - existing.left).coerceAtLeast(0).toLong() *
+        (existing.bottom - existing.top).coerceAtLeast(0).toLong()
+    val candidateArea = (candidate.right - candidate.left).coerceAtLeast(0).toLong() *
+        (candidate.bottom - candidate.top).coerceAtLeast(0).toLong()
+    return if (candidateArea > existingArea) candidate else existing
+}
 
 private val SYSTEM_OVERLAY_EXEMPT_PACKAGES = setOf(
     "com.android.systemui",

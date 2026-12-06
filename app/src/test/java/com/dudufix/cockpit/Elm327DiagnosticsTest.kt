@@ -106,4 +106,41 @@ class Elm327DiagnosticsTest {
         assertEquals(listOf("04\r"), commands)
         assertTrue(result is ObdDiagnosticState.Message && result.isError)
     }
+
+    @Test
+    fun filtersKwp2000FastInitBannerAndSupportsExtendedCanProtocols() {
+        assertEquals(
+            listOf("P0133"),
+            Elm327Diagnostics.storedCodes("03\rBUS INIT: OK\r43 01 33 00 00 00 00\r>", usesCan = false)
+        )
+        assertTrue(Elm327Diagnostics.confirmsClear("04\rBUS INIT: OK\r44\r>"))
+        assertEquals(true, Elm327Diagnostics.usesCan("A6\r>"))
+        assertEquals(true, Elm327Diagnostics.usesCan("A\r>"))
+        assertEquals(true, Elm327Diagnostics.usesCan("B\r>"))
+        assertEquals(true, Elm327Diagnostics.usesCan("C\r>"))
+        assertEquals(false, Elm327Diagnostics.usesCan("5\r>"))
+        assertNull(Elm327Diagnostics.usesCan("A0\r>"))
+        assertTrue(Elm327Diagnostics.isProtocolUnlocked("A0\r>"))
+        assertTrue(Elm327Diagnostics.isProtocolUnlocked("0\r>"))
+    }
+
+    @Test
+    fun readLocksProtocolWhenAtdpnInitiallyReportsUnlockedZero() = runBlocking {
+        val commands = mutableListOf<String>()
+        var dpnCalls = 0
+        val result = Elm327Diagnostics.read { command ->
+            commands += command
+            when (command) {
+                "ATDPN\r" -> if (dpnCalls++ == 0) "A0\r>" else "A6\r>"
+                "0101\r" -> "41 01 81 00 00 00\r>"
+                "03\r" -> "43 01 03 00\r>"
+                else -> null
+            }
+        }
+
+        assertEquals(listOf("ATDPN\r", "0101\r", "ATDPN\r", "03\r"), commands)
+        val diagnosis = result as ObdDiagnosticState.Result
+        assertEquals(listOf("P0300"), diagnosis.codes)
+        assertTrue(diagnosis.usesCan)
+    }
 }

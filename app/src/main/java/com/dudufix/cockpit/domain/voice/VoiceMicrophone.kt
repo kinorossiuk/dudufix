@@ -67,16 +67,17 @@ internal class VoiceMicrophone private constructor(
         suspend fun open(): VoiceMicrophone {
             val recognitionMic = tryOpen(MediaRecorder.AudioSource.VOICE_RECOGNITION, "음성 인식")
             if (recognitionMic != null) {
-                var hasSignal = false
+                var keepRecognition = false
                 try {
-                    hasSignal = recognitionMic.prime()
-                    if (hasSignal) return recognitionMic
+                    val hasSignal = recognitionMic.prime()
+                    keepRecognition = hasSignal || recognitionMic.isSilenced()
+                    if (keepRecognition) return recognitionMic
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: IllegalStateException) {
                     // Try the normal mic when the voice-recognition route cannot read.
                 } finally {
-                    if (!hasSignal) recognitionMic.close()
+                    if (!keepRecognition) recognitionMic.close()
                 }
             }
             return tryOpen(MediaRecorder.AudioSource.MIC, "기본 마이크")

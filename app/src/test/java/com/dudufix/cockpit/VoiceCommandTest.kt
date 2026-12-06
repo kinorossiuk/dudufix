@@ -176,4 +176,13 @@ class VoiceCommandTest {
         assertEquals(listOf(3), signals)
         assertEquals(12, captured?.size)
     }
+
+    @Test
+    fun handlesPunctuationAfterWakeWordPoliteTrackCommandsAndRejectsSignedVolume() {
+        assertEquals(VoiceCommand.SetVolume(30), VoiceCommand.parse("재미나이. 볼륨 30"))
+        assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("재미나이? 집으로 안내"))
+        assertEquals(VoiceCommand.Music.NEXT, VoiceCommand.parse("다음 곡 넘겨주세요"))
+        assertEquals(VoiceCommand.Music.PREVIOUS, VoiceCommand.parse("이전 곡 틀어주세요"))
+        assertNull(VoiceCommand.parse("볼륨 +30"))
+    }
 }

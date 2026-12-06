@@ -5,11 +5,11 @@ APK="${1:?Usage: verify-ota-signer.sh APK}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$SDK_DIR" && -f "$ROOT_DIR/local.properties" ]]; then
-  SDK_DIR=$(sed -n 's/^sdk.dir=//p' "$ROOT_DIR/local.properties")
+  SDK_DIR=$(sed -n 's/^sdk\.dir=//p' "$ROOT_DIR/local.properties" | head -n1 | tr -d '\r')
 fi
-APKSIGNER="$SDK_DIR/build-tools/35.0.0/apksigner"
-if [[ ! -x "$APKSIGNER" ]]; then
-  echo "Android Build Tools 35.0.0 apksigner was not found. Set ANDROID_HOME to the SDK path." >&2
+APKSIGNER=$(ls -d "$SDK_DIR"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1 || true)
+if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
+  echo "Android Build Tools apksigner was not found under $SDK_DIR/build-tools. Set ANDROID_HOME to the SDK path." >&2
   exit 1
 fi
 

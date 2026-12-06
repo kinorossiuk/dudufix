@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val EXPORTED_FILE_RETENTION_MILLIS = 24 * 60 * 60 * 1000L
-private const val ANDROID_BLUETOOTH_PACKAGE = "com.android.bluetooth"
+private val ANDROID_BLUETOOTH_PACKAGES = listOf("com.android.bluetooth", "com.google.android.bluetooth")
 
 /** Opens Android's device picker or file share chooser and returns any status for the UI. */
 internal suspend fun shareTextFileOverBluetooth(context: Context, filename: String, text: String): String? {
@@ -17,9 +17,11 @@ internal suspend fun shareTextFileOverBluetooth(context: Context, filename: Stri
         runCatching { createTextFileShareIntent(context, filename, text) }.getOrNull()
     } ?: return "보낼 파일을 만들지 못했습니다."
 
-    val openedBluetooth = runCatching {
-        context.startActivity(Intent(share).setPackage(ANDROID_BLUETOOTH_PACKAGE))
-    }.isSuccess
+    val openedBluetooth = ANDROID_BLUETOOTH_PACKAGES.any { pkg ->
+        runCatching {
+            context.startActivity(Intent(share).setPackage(pkg))
+        }.isSuccess
+    }
     if (openedBluetooth) return null
 
     return runCatching {

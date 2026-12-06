@@ -253,4 +253,34 @@ class OtaUpdaterTest {
             assertFalse("Expected non-redirect for $code", OtaUpdater.isRedirectStatus(code))
         }
     }
+
+    @Test
+    fun rejectsHttpsManifestDowngradingApkToHttpAndNonIntegerVersionCode() {
+        val downgradeJson = """
+            {
+              "versionCode": 19,
+              "versionName": "1.0.17-fyt7862s",
+              "apkUrl": "http://example.com/app.apk",
+              "apkSizeBytes": 1000,
+              "sha256": "${"a".repeat(64)}"
+            }
+        """.trimIndent()
+        assertThrows(IllegalArgumentException::class.java) {
+            OtaUpdater.parseManifestJson(downgradeJson, "https://example.com/version.json")
+        }
+
+        for (badNumber in listOf("19.5", "1e5")) {
+            val badJson = """
+                {
+                  "versionCode": $badNumber,
+                  "versionName": "1.0.17-fyt7862s",
+                  "apkFile": "app.apk",
+                  "sha256": "${"a".repeat(64)}"
+                }
+            """.trimIndent()
+            assertThrows(IllegalArgumentException::class.java) {
+                OtaUpdater.parseManifestJson(badJson, "https://example.com/version.json")
+            }
+        }
+    }
 }

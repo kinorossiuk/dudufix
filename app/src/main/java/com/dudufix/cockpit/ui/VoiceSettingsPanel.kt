@@ -19,10 +19,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
@@ -64,13 +67,22 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
     val tokens = LocalDsTokens.current
     val recognizer = remember(context) { KoreanVoiceRecognizer(context.assets) }
     val executor = remember(context, prefs) { VoiceCommandExecutor(context, prefs) }
-    var coordinates by remember(prefs) { mutableStateOf(prefs.loadHomeCoordinates()) }
+    var coordinates by remember(prefs) { mutableStateOf("") }
     var homeStatus by remember { mutableStateOf("") }
+    var savingHome by remember { mutableStateOf(false) }
     var response by remember { mutableStateOf("마이크를 누르고 말씀한 뒤 ‘말하기 완료’를 누르세요.") }
     var capture by remember { mutableStateOf<Job?>(null) }
     var finishRecording by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     val wake by VoiceWakeService.status.collectAsStateWithLifecycle()
-    var enableWakeWhenGranted by remember { mutableStateOf(false) }
+    var enableWakeWhenGranted by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(prefs) {
+        coordinates = withContext(Dispatchers.IO) { prefs.loadHomeCoordinates() }
+    }
+
+    LaunchedEffect(wake.enabled) {
+        if (wake.enabled) capture?.cancel()
+    }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -87,7 +99,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
     }
 
     val startListening: () -> Unit = {
-        if (capture == null) {
+        if (capture == null && !wake.enabled) {
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 suspend fun listen(): VoiceTestResult {
                     val completion = CompletableDeferred<Unit>()
@@ -214,7 +226,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                 }
             }
         }
-        if (wake.message != "호출어 대기 꺼짐") {
+        if (wake.isError || (!wake.enabled && wake.message != "호출어 대기 꺼짐")) {
             Text(
                 wake.message,
                 color = tokens.errorText,
@@ -243,16 +255,33 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         )
         OutlinedButton(
             onClick = {
-                val home = HomeCoordinates.parse(coordinates)
+                if (savingHome) return@OutlinedButton
+                val candidate = coordinates
+                val home = HomeCoordinates.parse(candidate)
                 val map = VoiceMap.from(prefs.load())
-                homeStatus = when {
-                    coordinates.isNotBlank() && home == null -> "위도와 경도를 쉼표로 구분해 입력해 주세요."
-                    home != null && map?.supports(home) == false -> "네이버지도가 지원하는 범위의 집 좌표를 저장해 주세요."
-                    !prefs.setHomeCoordinates(coordinates) -> "집 좌표를 저장하지 못했습니다. 다시 시도해 주세요."
-                    coordinates.isBlank() -> "저장한 집 좌표를 지웠습니다."
-                    else -> "집 좌표를 저장했습니다."
+                when {
+                    candidate.isNotBlank() && home == null ->
+                        homeStatus = "위도와 경도를 쉼표로 구분해 입력해 주세요."
+                    home != null && map?.supports(home) == false ->
+                        homeStatus = "네이버지도가 지원하는 범위의 집 좌표를 저장해 주세요."
+                    else -> {
+                        savingHome = true
+                        scope.launch {
+                            try {
+                                val saved = withContext(Dispatchers.IO) { prefs.setHomeCoordinates(candidate) }
+                                homeStatus = when {
+                                    !saved -> "집 좌표를 저장하지 못했습니다. 다시 시도해 주세요."
+                                    candidate.isBlank() -> "저장한 집 좌표를 지웠습니다."
+                                    else -> "집 좌표를 저장했습니다."
+                                }
+                            } finally {
+                                savingHome = false
+                            }
+                        }
+                    }
                 }
             },
+            enabled = !savingHome,
             modifier = Modifier.heightIn(min = tokens.controlMd),
             border = BorderStroke(tokens.borderThin, tokens.borderStrong)
         ) {

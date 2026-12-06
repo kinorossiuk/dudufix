@@ -1,14 +1,18 @@
 package com.dudufix.cockpit.domain.voice
 
+import android.app.Activity
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.service.DudufixSplitAccessibilityService
 import com.dudufix.cockpit.service.MediaSessionNotificationService
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import kotlin.math.roundToInt
@@ -73,22 +77,23 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, "")
-        return try {
-            context.startActivity(play)
-            "유튜브 뮤직에 재생을 요청했습니다."
-        } catch (_: ActivityNotFoundException) {
-            openYouTubeMusic(musicPackage)
-        } catch (_: SecurityException) {
-            openYouTubeMusic(musicPackage)
+        return when (startActivityForVoice(play)) {
+            LaunchOutcome.LAUNCHED -> "유튜브 뮤직에 재생을 요청했습니다."
+            LaunchOutcome.BLOCKED -> "백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요."
+            LaunchOutcome.FAILED -> openYouTubeMusic(musicPackage)
         }
     }
 
-    private fun openYouTubeMusic(packageName: String): String =
-        if (SplitScreenOrchestrator.launchSingleApp(context, packageName)) {
-            "유튜브 뮤직을 열었습니다. 앱에서 곡을 선택해 주세요."
-        } else {
-            "유튜브 뮤직 앱을 열 수 없습니다."
+    private fun openYouTubeMusic(packageName: String): String {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return "유튜브 뮤직 앱을 열 수 없습니다."
+        return when (startActivityForVoice(intent)) {
+            LaunchOutcome.LAUNCHED -> "유튜브 뮤직을 열었습니다. 앱에서 곡을 선택해 주세요."
+            LaunchOutcome.BLOCKED -> "백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요."
+            LaunchOutcome.FAILED -> "유튜브 뮤직 앱을 열 수 없습니다."
         }
+    }
 
     private fun navigateHome(): String {
         val map = VoiceMap.from(prefs.load())
@@ -107,14 +112,40 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
                 .appendQueryParameter("appname", context.packageName)
                 .build()
         }
+        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(map.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return when (startActivityForVoice(intent)) {
+            LaunchOutcome.LAUNCHED -> "${map.label} 앱에 집으로 가는 길안내를 요청했습니다."
+            LaunchOutcome.BLOCKED -> "백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요."
+            LaunchOutcome.FAILED -> "${map.label} 앱을 설치하거나 업데이트해 주세요."
+        }
+    }
+
+    private enum class LaunchOutcome { LAUNCHED, BLOCKED, FAILED }
+
+    private fun startActivityForVoice(intent: Intent): LaunchOutcome {
+        val a11yService = DudufixSplitAccessibilityService.currentInstance()
+        if (a11yService != null) {
+            return try {
+                a11yService.startActivity(intent)
+                LaunchOutcome.LAUNCHED
+            } catch (_: ActivityNotFoundException) {
+                LaunchOutcome.FAILED
+            } catch (_: SecurityException) {
+                LaunchOutcome.FAILED
+            }
+        }
+        val canLaunchDirectly = context is Activity ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            Settings.canDrawOverlays(context)
+        if (!canLaunchDirectly) return LaunchOutcome.BLOCKED
         return try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(map.packageName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "${map.label} 앱에 집으로 가는 길안내를 요청했습니다."
+            context.startActivity(intent)
+            LaunchOutcome.LAUNCHED
         } catch (_: ActivityNotFoundException) {
-            "${map.label} 앱을 설치하거나 업데이트해 주세요."
+            LaunchOutcome.FAILED
         } catch (_: SecurityException) {
-            "${map.label} 앱을 열 수 없습니다."
+            LaunchOutcome.FAILED
         }
     }
 }

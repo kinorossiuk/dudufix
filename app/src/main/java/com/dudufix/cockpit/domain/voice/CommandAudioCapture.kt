@@ -17,7 +17,7 @@ internal suspend fun captureCommandAudio(
     readFrames: (ShortArray, Int, Int) -> Int
 ): FloatArray? {
     val deadline = elapsedMillis() + MAX_RECORDING_SECONDS * 1000L
-    val frames = ShortArray(VOICE_SAMPLE_RATE * MAX_RECORDING_SECONDS)
+    val frames = ShortArray(VOICE_SAMPLE_RATE * MAX_RECORDING_SECONDS + VOICE_SAMPLE_RATE / 2)
     var count = 0
     var drainUntil: Int? = null
     var inputDetected = false

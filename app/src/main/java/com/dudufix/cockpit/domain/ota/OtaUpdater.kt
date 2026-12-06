@@ -3,6 +3,7 @@ package com.dudufix.cockpit.domain.ota
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -19,6 +20,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -55,6 +57,7 @@ object OtaUpdater {
     private const val CONNECT_TIMEOUT_MILLIS = 8000
     private const val READ_TIMEOUT_MILLIS = 15000
     private const val MAX_MANIFEST_BYTES = 64 * 1024
+    private const val MAX_APK_BYTES = 512L * 1024L * 1024L
     private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
     private const val OTA_SUBDIR = "ota"
     private const val OTA_APK_PREFIX = "dudufix-update"
@@ -151,6 +154,9 @@ object OtaUpdater {
         return safe
     }
 
+    internal fun hasMatchingSigner(installedDigests: Set<String>, archiveDigests: Set<String>): Boolean =
+        installedDigests.isNotEmpty() && archiveDigests.isNotEmpty() && installedDigests.any { it in archiveDigests }
+
     fun hasZipApkMagic(firstFourBytes: ByteArray, readCount: Int): Boolean {
         return readCount >= 4 &&
             firstFourBytes[0] == 0x50.toByte() &&
@@ -186,6 +192,15 @@ object OtaUpdater {
         val resolvedApkUrl = resolveApkUrl(manifestUrl, rawApkField)
         val validatedApkUrl = validateOtaUrl(resolvedApkUrl)
             ?: throw IllegalArgumentException("유효하지 않은 APK 다운로드 주소입니다.")
+        val manifestIsHttps = runCatching { URI(manifestUrl.trim()).scheme }
+            .getOrNull()
+            ?.equals("https", ignoreCase = true) == true
+        val apkIsHttp = runCatching { URI(validatedApkUrl).scheme }
+            .getOrNull()
+            ?.equals("http", ignoreCase = true) == true
+        if (manifestIsHttps && apkIsHttp) {
+            throw IllegalArgumentException("보안 연결(https) 매니페스트에서는 http APK 주소를 사용할 수 없습니다.")
+        }
 
         val apkSizeBytes = extractJsonLong(jsonText, "apkSizeBytes")?.coerceAtLeast(0L) ?: 0L
         val sha256 = extractJsonString(jsonText, "sha256").orEmpty().trim().lowercase()
@@ -301,9 +316,32 @@ object OtaUpdater {
     }
 
     private fun readDudufixArchive(context: Context, file: File): PackageInfo? {
-        val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        @Suppress("DEPRECATION")
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
             ?: return null
         return archive.takeIf { it.packageName == context.packageName }
+    }
+
+    private fun signingCertificateDigests(info: PackageInfo?): Set<String> {
+        val signingInfo = info?.signingInfo ?: return emptySet()
+        val signers = signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+            ?: signingInfo.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+            ?: return emptySet()
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        return signers.mapTo(linkedSetOf()) { sig ->
+            sha256.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun installedSigningDigests(context: Context): Set<String> {
+        val info = runCatching {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+        }.getOrNull()
+        return signingCertificateDigests(info)
     }
 
     /**
@@ -350,7 +388,8 @@ object OtaUpdater {
         // before the download replaces the current cache.
         val partFile = File.createTempFile(OTA_PART_PREFIX, ".apk", otaDir)
         try {
-            val conn = openHttpGet(validUrl)
+            val revalidateDownload = validUrl.contains("/releases/latest/download/")
+            val conn = openHttpGet(validUrl, revalidate = revalidateDownload)
             try {
                 streamApk(conn, partFile, release, onProgress)
             } finally {
@@ -360,6 +399,15 @@ object OtaUpdater {
                 ?: throw IllegalStateException("Dudufix APK의 패키지 정보를 읽을 수 없습니다.")
             val versionCode = PackageInfoCompat.getLongVersionCode(archive)
             check(versionCode > 0L) { "Dudufix APK의 패키지 정보를 읽을 수 없습니다." }
+            val installedCode = installedVersionInfo(context).first
+            if (installedCode > 0L && versionCode < installedCode) {
+                throw IllegalStateException("설치된 버전보다 낮은 APK는 업데이트할 수 없습니다 ($versionCode < $installedCode).")
+            }
+            val installedSigners = installedSigningDigests(context)
+            val archiveSigners = signingCertificateDigests(archive)
+            if (installedSigners.isNotEmpty() && !hasMatchingSigner(installedSigners, archiveSigners)) {
+                throw IllegalStateException("APK 서명이 현재 설치된 앱과 일치하지 않습니다.")
+            }
             if (release.sha256.isNotBlank() && versionCode != release.versionCode) {
                 throw IllegalStateException("APK 버전이 매니페스트와 일치하지 않습니다 ($versionCode / ${release.versionCode}).")
             }
@@ -367,13 +415,28 @@ object OtaUpdater {
                 check(archive.versionName == release.versionName) { "APK의 진단 버전 이름이 일치하지 않습니다." }
             }
             coroutineContext.ensureActive()
+            val diagnosticCacheFile = otaApkFile(otaDir, DIAGNOSTIC_MANIFEST_URL)
             synchronized(cacheLock) {
-                Files.move(partFile.toPath(), targetFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                try {
+                    Files.move(
+                        partFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        partFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
                 otaDir.listFiles { file ->
                     file.isFile &&
                         file.name.startsWith("$OTA_APK_PREFIX-") &&
                         file.name.endsWith(".apk") &&
-                        file != targetFile
+                        file != targetFile &&
+                        file != diagnosticCacheFile
                 }?.forEach { staleApk -> staleApk.delete() }
             }
             return CachedOtaApk(targetFile, serverUrl, versionCode)
@@ -420,6 +483,12 @@ object OtaUpdater {
                     output.write(buffer, 0, read)
                     digest.update(buffer, 0, read)
                     downloaded += read
+                    if (downloaded > MAX_APK_BYTES) {
+                        throw IllegalStateException("APK 파일이 허용 최대 크기를 초과했습니다.")
+                    }
+                    if (release.apkSizeBytes > 0L && downloaded > release.apkSizeBytes) {
+                        throw IllegalStateException("APK 파일 크기가 매니페스트와 일치하지 않습니다 ($downloaded / ${release.apkSizeBytes} bytes).")
+                    }
                     val nowNanos = System.nanoTime()
                     if (shouldEmitProgress(lastProgressNanos, nowNanos, downloaded, expectedTotal)) {
                         lastProgressNanos = nowNanos
@@ -463,20 +532,21 @@ object OtaUpdater {
                 OtaInstallOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION
             }.getOrDefault(OtaInstallOutcome.ERROR)
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(installIntent)
             OtaInstallOutcome.LAUNCHED_INSTALLER
         }.getOrDefault(OtaInstallOutcome.ERROR)
     }
 
-    private fun openHttpGet(url: String, revalidate: Boolean = false): HttpURLConnection {
+    private suspend fun openHttpGet(url: String, revalidate: Boolean = false): HttpURLConnection {
         var currentUrl = url
         repeat(MAX_REDIRECTS + 1) {
+            coroutineContext.ensureActive()
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = false
@@ -490,8 +560,13 @@ object OtaUpdater {
                     setRequestProperty("Pragma", "no-cache")
                 }
             }
-            conn.connect()
-            val code = conn.responseCode
+            val code = try {
+                conn.connect()
+                conn.responseCode
+            } catch (error: Throwable) {
+                conn.disconnect()
+                throw error
+            }
             if (!isRedirectStatus(code)) {
                 return conn
             }
@@ -516,7 +591,10 @@ object OtaUpdater {
         if (json[i] == '-') i++
         while (i < json.length && json[i].isDigit()) i++
         if (i == start || (i == start + 1 && json[start] == '-')) return null
-        return json.substring(start, i).toLongOrNull()
+        val valueEnd = i
+        while (i < json.length && json[i].isWhitespace()) i++
+        if (i < json.length && json[i] != ',' && json[i] != '}' && json[i] != ']') return null
+        return json.substring(start, valueEnd).toLongOrNull()
     }
 
     private fun extractJsonString(json: String, key: String): String? {

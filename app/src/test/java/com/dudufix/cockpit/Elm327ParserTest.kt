@@ -51,4 +51,11 @@ class Elm327ParserTest {
         assertNull(Elm327Parser.parseBatteryVoltage("0.0V\r>"))
         assertNull(Elm327Parser.parseBatteryVoltage("113.5V\r>"))
     }
+
+    @Test
+    fun ignoresCoincidental4105InsideUnrelatedObdFrames() {
+        assertNull(Elm327Parser.parseCoolantTempCelsius("43 02 41 05 01 33\r>"))
+        assertNull(Elm327Parser.parseCoolantTempCelsius("41 01 81 41 05 00\r>"))
+        assertNull(Elm327Parser.parseCoolantTempCelsius("0410580\r>"))
+    }
 }

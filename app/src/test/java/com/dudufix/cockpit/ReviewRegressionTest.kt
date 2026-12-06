@@ -6,6 +6,7 @@ import com.dudufix.cockpit.data.ObdConnectionMode
 import com.dudufix.cockpit.data.OtaReinstallMarker
 import com.dudufix.cockpit.data.PipLaunchMode
 import com.dudufix.cockpit.data.SplitRatioPreset
+import com.dudufix.cockpit.domain.obd.BLE_HANDSHAKE_TIMEOUT_MILLIS
 import com.dudufix.cockpit.domain.obd.CONNECT_TIMEOUT_MILLIS
 import com.dudufix.cockpit.domain.obd.COOLANT_FRESHNESS_MILLIS
 import com.dudufix.cockpit.domain.obd.ObdConnectionStatus
@@ -20,6 +21,10 @@ import com.dudufix.cockpit.domain.obd.withLiveVoltage
 import com.dudufix.cockpit.domain.obd.withTestCoolant
 import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
+import com.dudufix.cockpit.domain.weather.WEATHER_CACHE_TTL_MILLIS
+import com.dudufix.cockpit.domain.weather.WEATHER_LOCATION_MAX_AGE_MILLIS
+import com.dudufix.cockpit.domain.weather.isUsableLocation
+import com.dudufix.cockpit.domain.weather.isWeatherCacheFresh
 import com.dudufix.cockpit.service.FreeformDeviceSettings
 import com.dudufix.cockpit.service.FreeformLayoutGeometry
 import com.dudufix.cockpit.service.FreeformSupport
@@ -52,6 +57,7 @@ import com.dudufix.cockpit.service.placeFreeformPair
 import com.dudufix.cockpit.service.placeFreeformPane
 import com.dudufix.cockpit.service.preferredFreeformEntry
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
+import com.dudufix.cockpit.service.selectPrimaryWindowRect
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
 import com.dudufix.cockpit.service.spansFreeformLayout
@@ -1680,5 +1686,43 @@ class ReviewRegressionTest {
                 lastLaunchWasSystemSplit = true
             )
         )
+    }
+
+    @Test
+    fun primaryWindowSelectionPrefersLargerPaneOverInAppDialog() {
+        val dialog = FreeformWindowRect(700, 200, 1100, 500)
+        val mainPane = FreeformWindowRect(641, 70, 1280, 672)
+        assertEquals(mainPane, selectPrimaryWindowRect(dialog, mainPane))
+        assertEquals(mainPane, selectPrimaryWindowRect(mainPane, dialog))
+        assertEquals(dialog, selectPrimaryWindowRect(null, dialog))
+    }
+
+    @Test
+    fun bleHandshakeTimeoutIsShorterThanWatchdogConnectTimeout() {
+        assertTrue(BLE_HANDSHAKE_TIMEOUT_MILLIS in 1_000L until CONNECT_TIMEOUT_MILLIS)
+    }
+
+    @Test
+    fun signerVerificationRequiresMatchingNonEmptyDigests() {
+        val certA = setOf("aa".repeat(32))
+        val certB = setOf("bb".repeat(32))
+        assertTrue(OtaUpdater.hasMatchingSigner(certA, certA))
+        assertTrue(OtaUpdater.hasMatchingSigner(certA, certA + certB))
+        assertFalse(OtaUpdater.hasMatchingSigner(certA, certB))
+        assertFalse(OtaUpdater.hasMatchingSigner(emptySet(), certA))
+        assertFalse(OtaUpdater.hasMatchingSigner(certA, emptySet()))
+    }
+
+    @Test
+    fun weatherCacheAndLocationValidationRejectStaleAndInvalidData() {
+        val now = 1_000_000_000L
+        assertTrue(isWeatherCacheFresh(now - 60_000L, now))
+        assertFalse(isWeatherCacheFresh(0L, now))
+        assertFalse(isWeatherCacheFresh(now - WEATHER_CACHE_TTL_MILLIS - 1L, now))
+
+        assertTrue(isUsableLocation(37.5665, 126.9780, now - 60_000L, now))
+        assertFalse(isUsableLocation(0.0, 0.0, now - 60_000L, now))
+        assertFalse(isUsableLocation(Double.NaN, 126.9780, now - 60_000L, now))
+        assertFalse(isUsableLocation(37.5665, 126.9780, now - WEATHER_LOCATION_MAX_AGE_MILLIS - 1L, now))
     }
 }

@@ -25,6 +25,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,13 +63,17 @@ internal fun SettingsNavigation(
 ) {
     val tokens = LocalDsTokens.current
     val sectionState = rememberSaveableStateHolder()
-    val section: @Composable (Modifier) -> Unit = { modifier ->
-        sectionState.SaveableStateProvider(category.name) {
-            Column(
-                modifier = modifier.verticalScroll(rememberScrollState()).padding(bottom = tokens.space4),
-                verticalArrangement = Arrangement.spacedBy(tokens.space3)
-            ) {
-                content()
+    val currentCategoryState = rememberUpdatedState(category)
+    val currentContentState = rememberUpdatedState(content)
+    val section = remember {
+        movableContentOf<Modifier> { modifier ->
+            sectionState.SaveableStateProvider(currentCategoryState.value.name) {
+                Column(
+                    modifier = modifier.verticalScroll(rememberScrollState()).padding(bottom = tokens.space4),
+                    verticalArrangement = Arrangement.spacedBy(tokens.space3)
+                ) {
+                    currentContentState.value()
+                }
             }
         }
     }

@@ -8,14 +8,15 @@ import android.location.Location
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import com.dudufix.cockpit.data.CockpitPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import kotlin.math.abs
 
 enum class WeatherConditionCategory {
     CLEAR,
@@ -71,29 +72,62 @@ object WeatherCodeMapper {
         }
     }
 
-    fun parseOpenMeteoResponse(jsonText: String): Pair<Float, Int>? {
+    fun parseOpenMeteoResponse(jsonText: String): Pair<Float, Int>? = runCatching {
         val root = JSONObject(jsonText)
-        val current = root.optJSONObject("current") ?: return null
-        if (!current.has("temperature_2m")) return null
+        val current = root.optJSONObject("current") ?: return@runCatching null
+        if (current.isNull("temperature_2m")) return@runCatching null
         val temp = current.getDouble("temperature_2m").toFloat()
-        val code = current.optInt("weather_code", 0)
-        return temp to code
-    }
+        if (!temp.isFinite()) return@runCatching null
+        val code = if (current.isNull("weather_code")) -1 else current.optInt("weather_code", -1)
+        temp to code
+    }.getOrNull()
 }
 
-class WeatherRepository(private val context: Context) {
-    private val prefs = CockpitPreferences(context)
+internal const val WEATHER_CACHE_TTL_MILLIS = 6L * 60L * 60L * 1000L
+internal const val WEATHER_LOCATION_MAX_AGE_MILLIS = 2L * 60L * 60L * 1000L
+private const val MAX_WEATHER_RESPONSE_BYTES = 64 * 1024
 
-    fun loadCachedState(): WeatherUiState {
+internal fun isWeatherCacheFresh(
+    timestampMillis: Long,
+    nowMillis: Long,
+    maxAgeMillis: Long = WEATHER_CACHE_TTL_MILLIS
+): Boolean {
+    if (timestampMillis <= 0L) return false
+    val age = nowMillis - timestampMillis
+    return age in 0L..maxAgeMillis
+}
+
+internal fun isUsableLocation(
+    latitude: Double,
+    longitude: Double,
+    fixTimeMillis: Long,
+    nowMillis: Long,
+    maxAgeMillis: Long = WEATHER_LOCATION_MAX_AGE_MILLIS
+): Boolean {
+    if (!latitude.isFinite() || !longitude.isFinite()) return false
+    if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return false
+    if (abs(latitude) < 0.0001 && abs(longitude) < 0.0001) return false
+    if (fixTimeMillis > 0L && nowMillis - fixTimeMillis > maxAgeMillis) return false
+    return true
+}
+
+class WeatherRepository(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs = CockpitPreferences(appContext)
+
+    fun loadCachedState(nowMillis: Long = System.currentTimeMillis()): WeatherUiState {
         val cfg = prefs.load()
+        val cachedTemp = cfg.cachedWeatherTempC?.takeIf {
+            it.isFinite() && isWeatherCacheFresh(cfg.cachedWeatherTimestampMillis, nowMillis)
+        }
         val (condKo, cat) = WeatherCodeMapper.mapWmoCode(cfg.cachedWeatherCode)
         return WeatherUiState(
-            tempC = cfg.cachedWeatherTempC,
+            tempC = cachedTemp,
             weatherCode = cfg.cachedWeatherCode,
-            conditionKo = if (cfg.cachedWeatherTempC != null) condKo else "미수신",
+            conditionKo = if (cachedTemp != null) condKo else "미수신",
             category = cat,
             cityLabel = cfg.cachedWeatherCity,
-            isCached = cfg.cachedWeatherTempC != null
+            isCached = cachedTemp != null
         )
     }
 
@@ -122,7 +156,19 @@ class WeatherRepository(private val context: Context) {
             if (statusCode != HttpURLConnection.HTTP_OK) {
                 throw IllegalStateException("HTTP $statusCode")
             }
-            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val body = conn.inputStream.use { stream ->
+                val chunk = ByteArray(4096)
+                val out = ByteArrayOutputStream()
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read == -1) break
+                    if (out.size() + read > MAX_WEATHER_RESPONSE_BYTES) {
+                        throw IllegalStateException("날씨 응답 크기 초과")
+                    }
+                    out.write(chunk, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
             val parsed = WeatherCodeMapper.parseOpenMeteoResponse(body)
                 ?: throw IllegalStateException("날씨 JSON 파싱 실패")
 
@@ -140,6 +186,8 @@ class WeatherRepository(private val context: Context) {
                 isLoading = false,
                 errorMessage = null
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             val cached = loadCachedState()
             cached.copy(
@@ -155,18 +203,23 @@ class WeatherRepository(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun resolveBestLocation(): Location? {
         val fineGranted = ContextCompat.checkSelfPermission(
-            context,
+            appContext,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         val coarseGranted = ContextCompat.checkSelfPermission(
-            context,
+            appContext,
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         if (!fineGranted && !coarseGranted) return null
 
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-        val gps = if (fineGranted) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull() else null
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val nowMillis = System.currentTimeMillis()
+        val gps = if (fineGranted) {
+            runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+                ?.takeIf { isUsableLocation(it.latitude, it.longitude, it.time, nowMillis) }
+        } else null
         val net = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+            ?.takeIf { isUsableLocation(it.latitude, it.longitude, it.time, nowMillis) }
         return when {
             gps != null && net != null -> if (gps.time >= net.time) gps else net
             gps != null -> gps

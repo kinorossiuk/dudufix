@@ -81,49 +81,56 @@ class CockpitPreferences(context: Context) {
     private val homeFile = AtomicFile(File(context.applicationContext.noBackupFilesDir, "voice-home-coordinates"))
 
     fun load(): CockpitConfig {
-        val ratioOrdinal = prefs.getInt(KEY_SPLIT_RATIO, SplitRatioPreset.RATIO_50_50.ordinal)
+        val all = prefs.all
+        fun intVal(key: String, default: Int): Int = (all[key] as? Number)?.toInt() ?: default
+        fun longVal(key: String, default: Long): Long = (all[key] as? Number)?.toLong() ?: default
+        fun boolVal(key: String, default: Boolean): Boolean = (all[key] as? Boolean) ?: default
+        fun stringVal(key: String): String? = all[key] as? String
+
+        val ratioOrdinal = intVal(KEY_SPLIT_RATIO, SplitRatioPreset.RATIO_50_50.ordinal)
             .coerceIn(0, SplitRatioPreset.entries.lastIndex)
-        val pipModeOrdinal = prefs.getInt(KEY_PIP_LAUNCH_MODE, PipLaunchMode.FREEFORM_PIP.ordinal)
+        val pipModeOrdinal = intVal(KEY_PIP_LAUNCH_MODE, PipLaunchMode.FREEFORM_PIP.ordinal)
             .coerceIn(0, PipLaunchMode.entries.lastIndex)
-        val obdModeOrdinal = prefs.getInt(KEY_OBD_MODE, ObdConnectionMode.AUTO_BLE_THEN_SPP.ordinal)
+        val obdModeOrdinal = intVal(KEY_OBD_MODE, ObdConnectionMode.AUTO_BLE_THEN_SPP.ordinal)
             .coerceIn(0, ObdConnectionMode.entries.lastIndex)
-        val themeOrdinal = prefs.getInt(KEY_THEME_MODE, ThemeMode.AUTO_HEADLIGHT.ordinal)
+        val themeOrdinal = intVal(KEY_THEME_MODE, ThemeMode.AUTO_HEADLIGHT.ordinal)
             .coerceIn(0, ThemeMode.entries.lastIndex)
-        val hasCachedWeather = prefs.contains(KEY_WEATHER_TEMP)
+        val cachedTemp = (all[KEY_WEATHER_TEMP] as? Number)?.toFloat()?.takeIf { it.isFinite() }
 
         return CockpitConfig(
-            leftPackage = prefs.getString(KEY_LEFT_PKG, CockpitConfig.DEFAULT_LEFT_PACKAGE)
-                ?: CockpitConfig.DEFAULT_LEFT_PACKAGE,
-            rightPackage = prefs.getString(KEY_RIGHT_PKG, CockpitConfig.DEFAULT_RIGHT_PACKAGE)
-                ?: CockpitConfig.DEFAULT_RIGHT_PACKAGE,
+            leftPackage = stringVal(KEY_LEFT_PKG).orEmpty().ifBlank { CockpitConfig.DEFAULT_LEFT_PACKAGE },
+            rightPackage = stringVal(KEY_RIGHT_PKG).orEmpty().ifBlank { CockpitConfig.DEFAULT_RIGHT_PACKAGE },
             splitRatio = SplitRatioPreset.entries[ratioOrdinal],
             pipLaunchMode = PipLaunchMode.entries[pipModeOrdinal],
-            autoLaunchOnBoot = prefs.getBoolean(KEY_AUTO_BOOT, true),
-            autoLaunchOnWake = prefs.getBoolean(KEY_AUTO_WAKE, true),
-            autoLaunchOnAppOpen = prefs.getBoolean(KEY_AUTO_APP_OPEN, true),
-            hudEnabled = prefs.getBoolean(KEY_HUD_ENABLED, true),
-            hudOffsetX = prefs.getInt(KEY_HUD_OFFSET_X, 24),
+            autoLaunchOnBoot = boolVal(KEY_AUTO_BOOT, true),
+            autoLaunchOnWake = boolVal(KEY_AUTO_WAKE, true),
+            autoLaunchOnAppOpen = boolVal(KEY_AUTO_APP_OPEN, true),
+            hudEnabled = boolVal(KEY_HUD_ENABLED, true),
+            hudOffsetX = intVal(KEY_HUD_OFFSET_X, 24),
             themeMode = ThemeMode.entries[themeOrdinal],
-            fytBrightnessDetect = prefs.getBoolean(KEY_FYT_BRIGHTNESS_DETECT, true),
-            illBrightnessThreshold = prefs.getInt(KEY_ILL_BRIGHTNESS_THRESHOLD, 115).coerceIn(20, 230),
-            syncSystemNightOnBrightness = prefs.getBoolean(KEY_SYNC_SYS_NIGHT, false),
-            nightDimmerPercent = prefs.getInt(KEY_NIGHT_DIMMER_PCT, 0).coerceIn(0, 45),
-            use24Hour = prefs.getBoolean(KEY_USE_24H, true),
-            obdAddress = prefs.getString(KEY_OBD_ADDR, "") ?: "",
-            obdName = prefs.getString(KEY_OBD_NAME, "") ?: "",
+            fytBrightnessDetect = boolVal(KEY_FYT_BRIGHTNESS_DETECT, true),
+            illBrightnessThreshold = intVal(KEY_ILL_BRIGHTNESS_THRESHOLD, 115).coerceIn(20, 230),
+            syncSystemNightOnBrightness = boolVal(KEY_SYNC_SYS_NIGHT, false),
+            nightDimmerPercent = intVal(KEY_NIGHT_DIMMER_PCT, 0).coerceIn(0, 45),
+            use24Hour = boolVal(KEY_USE_24H, true),
+            obdAddress = stringVal(KEY_OBD_ADDR).orEmpty(),
+            obdName = stringVal(KEY_OBD_NAME).orEmpty(),
             obdMode = ObdConnectionMode.entries[obdModeOrdinal],
-            fallbackCityKey = prefs.getString(KEY_CITY_KEY, "SEOUL") ?: "SEOUL",
-            cachedWeatherTempC = if (hasCachedWeather) prefs.getFloat(KEY_WEATHER_TEMP, 0f) else null,
-            cachedWeatherCode = prefs.getInt(KEY_WEATHER_CODE, 0),
-            cachedWeatherCity = prefs.getString(KEY_WEATHER_CITY, "서울") ?: "서울",
-            cachedWeatherTimestampMillis = prefs.getLong(KEY_WEATHER_TS, 0L)
+            fallbackCityKey = stringVal(KEY_CITY_KEY).orEmpty().ifBlank { "SEOUL" },
+            cachedWeatherTempC = cachedTemp,
+            cachedWeatherCode = intVal(KEY_WEATHER_CODE, 0),
+            cachedWeatherCity = stringVal(KEY_WEATHER_CITY).orEmpty().ifBlank { "서울" },
+            cachedWeatherTimestampMillis = longVal(KEY_WEATHER_TS, 0L)
         )
     }
 
     fun updatePackages(leftPackage: String, rightPackage: String) {
+        val left = leftPackage.trim()
+        val right = rightPackage.trim()
+        if (left.isEmpty() || right.isEmpty() || left == right) return
         prefs.edit()
-            .putString(KEY_LEFT_PKG, leftPackage.trim())
-            .putString(KEY_RIGHT_PKG, rightPackage.trim())
+            .putString(KEY_LEFT_PKG, left)
+            .putString(KEY_RIGHT_PKG, right)
             .apply()
     }
 
@@ -245,6 +252,7 @@ class CockpitPreferences(context: Context) {
     }
 
     fun saveWeatherCache(tempC: Float, code: Int, city: String, timestampMillis: Long) {
+        if (!tempC.isFinite()) return
         prefs.edit()
             .putFloat(KEY_WEATHER_TEMP, tempC)
             .putInt(KEY_WEATHER_CODE, code)
@@ -263,11 +271,12 @@ class CockpitPreferences(context: Context) {
     }
 
     fun otaReinstallMarker(): OtaReinstallMarker? {
-        if (!prefs.contains(KEY_OTA_REINSTALL_VERSION)) return null
-        val versionCode = prefs.getLong(KEY_OTA_REINSTALL_VERSION, 0L)
-        val installedVersionCode = prefs.getLong(KEY_OTA_REINSTALL_INSTALLED, 0L)
-        val serverUrl = prefs.getString(KEY_OTA_REINSTALL_URL, "").orEmpty()
-        val downloadedAtMillis = prefs.getLong(KEY_OTA_REINSTALL_AT, 0L)
+        val all = prefs.all
+        if (!all.containsKey(KEY_OTA_REINSTALL_VERSION)) return null
+        val versionCode = (all[KEY_OTA_REINSTALL_VERSION] as? Number)?.toLong() ?: 0L
+        val installedVersionCode = (all[KEY_OTA_REINSTALL_INSTALLED] as? Number)?.toLong() ?: 0L
+        val serverUrl = (all[KEY_OTA_REINSTALL_URL] as? String).orEmpty()
+        val downloadedAtMillis = (all[KEY_OTA_REINSTALL_AT] as? Number)?.toLong() ?: 0L
         if (versionCode <= 0L || serverUrl.isBlank() || downloadedAtMillis <= 0L) return null
         return OtaReinstallMarker(
             versionCode = versionCode,

@@ -27,9 +27,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          VERSION_NAME=$(grep -E "versionName[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')
           TAG_NAME="v${VERSION_NAME}"
-          if ! TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null); then
+          if ! TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null) ||
+            ! jq -e --arg tag "$TAG_NAME" 'type == "object" and .ref == ("refs/tags/" + $tag)' <<< "$TAG_REF" >/dev/null; then
             echo "::error::Tag $TAG_NAME does not exist. Create and push the tag at the release commit first."
             exit 1
           fi
@@ -92,6 +93,7 @@ jobs:
         env:
           GITHUB_TOKEN: ""
           GITHUB_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -101,7 +103,20 @@ jobs:
             echo "::error::The release tag must match the APK version ($TAG_NAME)."
             exit 1
           fi
-          bash scripts/publish-github-ota.sh --skip-build
+          NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
+          TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null || true)
+          if [ -n "$TAG_REF" ] && jq -e --arg tag "$TAG_NAME" 'type == "object" and .ref == ("refs/tags/" + $tag)' <<< "$TAG_REF" >/dev/null 2>&1; then
+            if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
+              TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
+              gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
+            else
+              git log -1 --format=%B > "$NOTES_FILE"
+            fi
+          else
+            git log -1 --format=%B > "$NOTES_FILE"
+          fi
+          RELEASE_NOTES=$(cat "$NOTES_FILE")
+          bash scripts/publish-github-ota.sh --skip-build "$RELEASE_NOTES"
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=$(jq -er '.versionCode' dist/version.json)" >> "$GITHUB_OUTPUT"
@@ -109,10 +124,12 @@ jobs:
       - name: Publish GitHub Release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          TITLE="Dudufix Cockpit ${{ steps.meta.outputs.version_name }}"
+          TITLE="Dudufix Cockpit ${VERSION_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
             if [ "$IS_DRAFT" = "true" ]; then
@@ -130,14 +147,23 @@ jobs:
               rm -rf "$EXISTING_DIR"
               mkdir -p "$EXISTING_DIR"
               SAME_ASSETS=true
-              for manifest in version.json version-pip-diagnostics.json; do
-                if ! gh release download "$TAG" --pattern "$manifest" --dir "$EXISTING_DIR" 2>/dev/null ||
-                  ! EXISTING_SHA=$(jq -er '.sha256 | select(length > 0)' "$EXISTING_DIR/$manifest") ||
-                  [ "$EXISTING_SHA" != "$(jq -er '.sha256' "dist/$manifest")" ]; then
+              ASSETS_JSON=$(gh release view "$TAG" --json assets --jq '.assets')
+              for required_apk in dudufix-fyt7862s.apk dudufix-fyt7862s-pip-diagnostics.apk; do
+                if ! jq -e --arg name "$required_apk" 'any(.[]; .name == $name)' <<< "$ASSETS_JSON" >/dev/null; then
                   SAME_ASSETS=false
                   break
                 fi
               done
+              if [ "$SAME_ASSETS" = "true" ]; then
+                for manifest in version.json version-pip-diagnostics.json; do
+                  if ! gh release download "$TAG" --pattern "$manifest" --dir "$EXISTING_DIR" 2>/dev/null ||
+                    ! EXISTING_SHA=$(jq -er '.sha256 | select(length > 0)' "$EXISTING_DIR/$manifest") ||
+                    [ "$EXISTING_SHA" != "$(jq -er '.sha256' "dist/$manifest")" ]; then
+                    SAME_ASSETS=false
+                    break
+                  fi
+                done
+              fi
               if [ "$SAME_ASSETS" = "true" ]; then
                 echo "Release $TAG already contains both APKs; keeping the existing assets and the current latest pointer."
                 gh release view "$TAG" --json url,isDraft,tagName
@@ -147,7 +173,6 @@ jobs:
               exit 1
             fi
           fi
-          VERSION_CODE="${{ steps.meta.outputs.version_code }}"
           LATEST_FLAG="--latest"
           CURRENT_LATEST_TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
           if [ -z "${CURRENT_LATEST_TAG:-}" ]; then
@@ -182,11 +207,7 @@ jobs:
             fi
           fi
           NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
-          TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")
-          if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
-            TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
-            gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
-          else
+          if [ ! -f "$NOTES_FILE" ]; then
             git log -1 --format=%B > "$NOTES_FILE"
           fi
           gh release create "$TAG" \

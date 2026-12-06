@@ -15,9 +15,19 @@ internal object Elm327Diagnostics {
     private val frame = Regex("([0-9A-F]):([0-9A-F]+)")
 
     suspend fun read(send: suspend (String) -> String?): ObdDiagnosticState {
-        val isCan = send("ATDPN\r")?.let(::usesCan)
+        val firstDpn = send("ATDPN\r")
             ?: return ObdDiagnosticState.Message("차량 진단 통신을 확인할 수 없습니다. 시동 또는 차량 전원을 확인하고 다시 조회하세요.")
-        val codes = readStoredCodes(isCan, send)
+        var isCan = usesCan(firstDpn)
+        var preReadCount: Int? = null
+        if (isCan == null && isProtocolUnlocked(firstDpn)) {
+            // Trigger ELM327 auto-protocol search with 0101 before re-reading ATDPN.
+            preReadCount = send("0101\r")?.let(::reportedCodeCount)
+            isCan = send("ATDPN\r")?.let(::usesCan)
+        }
+        if (isCan == null) {
+            return ObdDiagnosticState.Message("차량 진단 통신을 확인할 수 없습니다. 시동 또는 차량 전원을 확인하고 다시 조회하세요.")
+        }
+        val codes = readStoredCodes(isCan, send, preReadCount)
             ?: return ObdDiagnosticState.Message("차량의 고장코드 응답을 확인할 수 없습니다. 연결 상태를 확인하고 다시 조회하세요.")
         return ObdDiagnosticState.Result(codes, isCan, afterClear = false)
     }
@@ -31,9 +41,13 @@ internal object Elm327Diagnostics {
         return ObdDiagnosticState.Result(codes, isCan, afterClear = true)
     }
 
-    private suspend fun readStoredCodes(isCan: Boolean, send: suspend (String) -> String?): List<String>? {
+    private suspend fun readStoredCodes(
+        isCan: Boolean,
+        send: suspend (String) -> String?,
+        preReadCount: Int? = null
+    ): List<String>? {
         // Some non-CAN ECUs only respond to Mode 03 when they have codes to report.
-        val count = send("0101\r")?.let(::reportedCodeCount)
+        val count = preReadCount ?: send("0101\r")?.let(::reportedCodeCount)
         if (count == 0) return emptyList()
         val codes = send("03\r")?.let { storedCodes(it, isCan) } ?: return null
         return codes.takeUnless { count != null && count > 0 && it.isEmpty() }
@@ -48,8 +62,15 @@ internal object Elm327Diagnostics {
     }
 
     // AT DPN prefixes the active protocol with A when it was selected automatically.
-    fun usesCan(raw: String): Boolean? = when (responseLines(raw, "ATDPN")?.singleOrNull()?.removePrefix("A")) {
-        "6", "7", "8", "9" -> true
+    private fun protocolToken(raw: String): String? {
+        val token = responseLines(raw, "ATDPN")?.singleOrNull() ?: return null
+        return if (token.length == 2 && token.startsWith("A")) token.drop(1) else token
+    }
+
+    internal fun isProtocolUnlocked(raw: String): Boolean = protocolToken(raw) == "0"
+
+    fun usesCan(raw: String): Boolean? = when (protocolToken(raw)) {
+        "6", "7", "8", "9", "A", "B", "C" -> true
         "1", "2", "3", "4", "5" -> false
         else -> null
     }
@@ -86,7 +107,12 @@ internal object Elm327Diagnostics {
         if (prompt < 0) return null
         return raw.substring(0, prompt).uppercase(Locale.US).lineSequence()
             .map { it.trim().removePrefix("SEARCHING...").filterNot(Char::isWhitespace) }
-            .filterNot { it.isEmpty() || it == echo || it == "BUSINIT:...OK" }
+            .filterNot {
+                it.isEmpty() ||
+                    it == echo ||
+                    it == "BUSINIT:...OK" ||
+                    it == "BUSINIT:OK"
+            }
             .toList().takeIf { it.isNotEmpty() }
     }
 

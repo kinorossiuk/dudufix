@@ -31,6 +31,11 @@ class MediaSessionNotificationService : NotificationListenerService() {
         _listenerEnabled.value = false
     }
 
+    override fun onDestroy() {
+        _listenerEnabled.value = false
+        super.onDestroy()
+    }
+
     companion object {
         private val _listenerEnabled = MutableStateFlow(false)
         val listenerEnabled: StateFlow<Boolean> = _listenerEnabled.asStateFlow()

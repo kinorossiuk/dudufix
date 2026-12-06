@@ -13,7 +13,7 @@ internal sealed interface VoiceCommand {
     enum class Music : VoiceCommand { PLAY, PAUSE, NEXT, PREVIOUS }
 
     companion object {
-        private val wakeWord = Regex("^(?:재미나이|제미나이)[,，>]*")
+        private val wakeWord = Regex("^(?:재미나이|제미나이)[,，>.!?。]*")
         private val volumePrefix = Regex("^(?:음악|미디어)?(?:볼륨|소리)[을를]?(?:좀)?")
         private val volumeSuffix = Regex("(?:퍼센트|프로|%)?(?:으?로)?(?:설정해줘|설정해주세요|설정해|맞춰줘|맞춰주세요|맞춰|해줘|해주세요|해|줘|주세요)?$")
         private val sinoNumber = Regex("^([일이삼사오육칠팔구])?십([일이삼사오육칠팔구])?$")
@@ -25,8 +25,8 @@ internal sealed interface VoiceCommand {
         private val requestSuffix = "(?:해줘|해주세요|줘|주세요)?"
         private val play = Regex("^$musicPrefix(?:재생|틀어|계속재생)$requestSuffix$")
         private val pause = Regex("^$musicPrefix(?:일시정지|정지|멈춰)$requestSuffix$")
-        private val next = Regex("^다음곡(?:으로)?(?:넘겨줘|틀어줘|재생해줘)?$")
-        private val previous = Regex("^이전곡(?:으로)?(?:넘겨줘|틀어줘|재생해줘)?$")
+        private val next = Regex("^다음곡(?:으로)?(?:(?:넘겨|틀어|재생)$requestSuffix)?$")
+        private val previous = Regex("^이전곡(?:으로)?(?:(?:넘겨|틀어|재생)$requestSuffix)?$")
         private val home = Regex("^(?:우리)?집(?:으로|에|까지)(?:가는길)?(?:안내|길안내|길찾기)(?:해|해줘|해주세요|줘|주세요)?$")
         private val otherDestination = Regex("^.+(?:으로|로|에|까지)(?:안내|길안내|길찾기)$requestSuffix$")
         private val volumeUp = Regex("^(?:올려|높여|키워)(?:줘|주세요)?$")
@@ -57,7 +57,9 @@ internal sealed interface VoiceCommand {
             if (volumeUp.matches(text)) return AdjustVolume(up = true)
             if (volumeDown.matches(text)) return AdjustVolume(up = false)
             val amount = text.replace(volumeSuffix, "")
-            val percent = amount.toIntOrNull() ?: koreanNumber(amount) ?: return null
+            val percent = amount.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull()
+                ?: koreanNumber(amount)
+                ?: return null
             return percent.takeIf { it in 0..100 }?.let(::SetVolume)
         }
 

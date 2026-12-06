@@ -51,9 +51,16 @@ import com.dudufix.cockpit.domain.ota.OtaUpdater
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 private enum class OtaStatusTone {
     INFO,
@@ -169,10 +176,9 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     var reflectedServerUrl by remember { mutableStateOf<String?>(null) }
     // Restore a previously downloaded APK when this settings section is
     // collapsed and reopened; the APK path itself encodes its source server.
-    val cachedOnDisk = remember(context) { OtaUpdater.cachedApk(context, prefs.loadOtaUrl(), currentCode) }
-    var cachedApkFile by remember { mutableStateOf(cachedOnDisk?.file) }
-    var cachedApkUrl by remember { mutableStateOf(cachedOnDisk?.serverUrl) }
-    var cachedApkVersionCode by remember { mutableStateOf(cachedOnDisk?.versionCode ?: 0L) }
+    var cachedApkFile by remember { mutableStateOf<File?>(null) }
+    var cachedApkUrl by remember { mutableStateOf<String?>(null) }
+    var cachedApkVersionCode by remember { mutableStateOf(0L) }
     var diagnosticCachedApk by remember { mutableStateOf<OtaUpdater.CachedOtaApk?>(null) }
     // Persisted so a reinstall survives the permission screen and an activity
     // recreation while the driver is away.
@@ -187,12 +193,17 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
     LaunchedEffect(currentServerUrl, isDownloading) {
         if (isDownloading) return@LaunchedEffect
-        val cached = currentServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+        delay(150L)
+        val cached = withContext(Dispatchers.IO) {
+            currentServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+        }
         cachedApkFile = cached?.file
         cachedApkUrl = cached?.serverUrl
         cachedApkVersionCode = cached?.versionCode ?: 0L
         if (!BuildConfig.PIP_DIAGNOSTICS) {
-            diagnosticCachedApk = OtaUpdater.cachedApk(context, OtaUpdater.DIAGNOSTIC_MANIFEST_URL, currentCode)
+            diagnosticCachedApk = withContext(Dispatchers.IO) {
+                OtaUpdater.cachedApk(context, OtaUpdater.DIAGNOSTIC_MANIFEST_URL, currentCode)
+            }
         }
     }
 
@@ -256,7 +267,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
             isChecking = true
             statusTone = OtaStatusTone.INFO
             statusMessage = "업데이트 정보를 확인하는 중입니다..."
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val release = OtaUpdater.fetchReleaseInfo(url, currentCode)
                     availableRelease = release
@@ -271,6 +282,8 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                         statusMessage = "현재 최신 버전(${currentName.ifBlank { currentCode.toString() }})을 사용 중입니다."
                     }
                 } catch (cancelled: CancellationException) {
+                    statusTone = OtaStatusTone.INFO
+                    statusMessage = "업데이트 확인을 취소했습니다."
                     throw cancelled
                 } catch (err: Exception) {
                     statusTone = OtaStatusTone.ERROR
@@ -281,6 +294,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 }
             }
             activeJob = job
+            job.start()
         }
     }
 
@@ -291,7 +305,8 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
             isDownloading = true
             statusTone = OtaStatusTone.INFO
             statusMessage = if (diagnostic) "PIP 진단 버전을 확인하는 중입니다..." else "업데이트 파일을 준비하는 중입니다..."
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                val progressJobRef = AtomicReference<Job?>(null)
                 try {
                     val release = reusableOtaRelease(knownRelease, availableReleaseUrl, url)
                         ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
@@ -308,8 +323,12 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                         } else {
                             "다운로드 중... $mbDown MB"
                         }
-                        scope.launch { statusMessage = progressMsg }
+                        val nextJob = launch {
+                            if (isActive && isDownloading) statusMessage = progressMsg
+                        }
+                        progressJobRef.getAndSet(nextJob)?.cancel()
                     }
+                    progressJobRef.getAndSet(null)?.cancel()
                     val marker = OtaReinstallMarker(
                         versionCode = downloadedApk.versionCode,
                         installedVersionCode = currentCode,
@@ -320,17 +339,21 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                     reinstallMarker = marker
                     launchInstaller(downloadedApk.file)
                 } catch (cancelled: CancellationException) {
+                    progressJobRef.getAndSet(null)?.cancel()
                     statusTone = OtaStatusTone.WARNING
                     statusMessage = "OTA 다운로드를 취소했습니다."
                     throw cancelled
                 } catch (err: Exception) {
+                    progressJobRef.getAndSet(null)?.cancel()
                     statusTone = OtaStatusTone.ERROR
                     statusMessage = "OTA 업데이트 실패: ${err.message ?: "알 수 없는 오류"}"
                 } finally {
                     isDownloading = false
                     activeJob = null
                     // The official diagnostic cache is separate from the saved OTA server.
-                    val cached = OtaUpdater.cachedApk(context, url, currentCode)
+                    val cached = withContext(NonCancellable + Dispatchers.IO) {
+                        OtaUpdater.cachedApk(context, url, currentCode)
+                    }
                     if (diagnostic) {
                         diagnosticCachedApk = cached
                     } else {
@@ -341,6 +364,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 }
             }
             activeJob = job
+            job.start()
         }
     }
 
@@ -430,7 +454,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 val diagnosticUrl = OtaUpdater.DIAGNOSTIC_MANIFEST_URL
                 val cachedDiagnostic = diagnosticCachedApk
                 val readyDiagnostic = installableCachedOtaApk(
-                    cachedApk = cachedDiagnostic?.file?.takeIf { it.exists() },
+                    cachedApk = cachedDiagnostic?.file,
                     cachedUrl = cachedDiagnostic?.serverUrl,
                     currentUrl = diagnosticUrl,
                     cachedVersionCode = cachedDiagnostic?.versionCode ?: 0L,
@@ -462,7 +486,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
             }
 
             val readyApk = installableCachedOtaApk(
-                cachedApk = cachedApkFile?.takeIf { it.exists() },
+                cachedApk = cachedApkFile,
                 cachedUrl = cachedApkUrl,
                 currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
                 cachedVersionCode = cachedApkVersionCode,

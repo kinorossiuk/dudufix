@@ -88,13 +88,18 @@ internal fun PipDiagnosticsExportButton() {
                     }) { Text("파일 저장") }
                     TextButton(onClick = {
                         showDialog = false
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "Dudufix PIP 진단 로그")
-                            putExtra(Intent.EXTRA_TEXT, report ?: PipDiagnostics.export(context))
+                        val text = report ?: PipDiagnostics.export(context)
+                        if (text == null) {
+                            status = "보낼 진단 로그가 없습니다."
+                        } else {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Dudufix PIP 진단 로그")
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(share, null)) }
+                                .onFailure { status = "공유 화면을 열지 못했습니다." }
                         }
-                        runCatching { context.startActivity(Intent.createChooser(share, null)) }
-                            .onFailure { status = "공유 화면을 열지 못했습니다." }
                     }) { Text("텍스트 공유") }
                 }
             }

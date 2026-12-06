@@ -62,19 +62,24 @@ object AccessibilitySelfHealer {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             )
             val withoutSelf = removeComponentFromColonList(current, context.packageName)
-            Settings.Secure.putString(
-                cr,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                withoutSelf
-            )
+            if (!Settings.Secure.putString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    withoutSelf
+                )
+            ) return@runCatching false
             if (withoutSelf.isEmpty()) {
                 Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
             }
             true
         }.getOrDefault(false)
         if (!toggledOff) return false
-        delay(REBIND_TOGGLE_DELAY_MILLIS)
-        return ensureAccessibilityEnabled(context)
+        return try {
+            delay(REBIND_TOGGLE_DELAY_MILLIS)
+            ensureAccessibilityEnabled(context)
+        } finally {
+            ensureAccessibilityEnabled(context)
+        }
     }
 
     fun ensureAccessibilityEnabled(context: Context): Boolean {

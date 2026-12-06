@@ -6,7 +6,8 @@ import java.util.Locale
  * Pure ELM327 / OBD-II response parser for Mode 01 PID 05 (coolant temperature) and ATRV.
  */
 object Elm327Parser {
-    private val COOLANT_SPACED_REGEX = Regex("41\\s*05\\s*([0-9A-Fa-f]{2})")
+    private val COOLANT_SPACED_REGEX =
+        Regex("^(?:(?:[0-9A-F]{3}|[0-9A-F]{8})\\s+(?:[0-9A-F]{2}\\s+)?)?41\\s*05\\s*([0-9A-F]{2})(?:\\s.*)?$")
     private val VOLTAGE_REGEX = Regex("([0-9]{1,2}(?:\\.[0-9]{1,2})?)\\s*V", RegexOption.IGNORE_CASE)
 
     /**

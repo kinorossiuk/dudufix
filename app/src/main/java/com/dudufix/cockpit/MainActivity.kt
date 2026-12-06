@@ -124,7 +124,6 @@ class MainActivity : ComponentActivity() {
 
     private fun launchPip() {
         showSettings = false
-        DudufixHudOverlayService.setCockpitVisible(false)
         SplitScreenOrchestrator.launchDualSplit(this, forceResize = true)
     }
 

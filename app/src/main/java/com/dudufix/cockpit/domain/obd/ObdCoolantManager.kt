@@ -98,6 +98,7 @@ data class ObdTelemetryState(
 
 internal const val COOLANT_FRESHNESS_MILLIS = 10_000L
 internal const val CONNECT_TIMEOUT_MILLIS = 12_000L
+internal const val BLE_HANDSHAKE_TIMEOUT_MILLIS = 6_000L
 
 internal fun computeReconnectBackoffMillis(attempt: Int): Long = when {
     attempt <= 0 -> 3_000L
@@ -238,6 +239,7 @@ object ObdCoolantManager {
     private const val ATZ_SETTLE_DELAY_MILLIS = 650L
     private const val FIRST_PID_TIMEOUT_MILLIS = 5500L
     private const val SEARCHING_COMMAND_TIMEOUT_MILLIS = 6000L
+    private const val DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS = 5500L
 
     /** Bounds the pre-command drain so a streaming adapter cannot spin it. */
     private const val SPP_DRAIN_MAX_BYTES = 8 * 1024
@@ -280,6 +282,9 @@ object ObdCoolantManager {
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredObdDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<DiscoveredObdDevice>> = _discoveredDevices.asStateFlow()
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
     private class DiagnosticRequest(val connection: Long, val clearResult: ObdDiagnosticState.Result?)
 
     private val _diagnosis = MutableStateFlow<ObdDiagnosticState>(ObdDiagnosticState.Idle)
@@ -310,6 +315,7 @@ object ObdCoolantManager {
 
     private var activeScanCallback: ScanCallback? = null
     private var scanJob: Job? = null
+    private var bleTimeoutJob: Job? = null
     private var pollJob: Job? = null
 
     /**
@@ -414,7 +420,10 @@ object ObdCoolantManager {
     @Synchronized
     fun updateConfig(config: CockpitConfig) {
         cachedConfig = config
-        if (config.obdMode == ObdConnectionMode.SIMULATION) resetDiagnosis()
+        if (config.obdMode == ObdConnectionMode.SIMULATION) {
+            disconnectInternal(clearTelemetry = false, resetBackoff = true)
+            resetDiagnosis()
+        }
     }
 
     fun init(context: Context) {
@@ -430,22 +439,24 @@ object ObdCoolantManager {
                 delay(1000L)
                 val now = SystemClock.elapsedRealtime()
                 _telemetry.update { it.expireCoolant(now) }
-                val cfg = cachedConfig ?: CockpitPreferences(ctx).load().also { cachedConfig = it }
-                val hasTransport = gatt != null || sppSocket != null
-                if (shouldTriggerWatchdogReconnect(
-                        _telemetry.value,
-                        cfg,
-                        hasTransport,
-                        now,
-                        nextReconnectAtMillis,
-                        pollLoopActive = isPollLoopActive()
-                    )
-                ) {
-                    val btReady = hasBluetoothPermissions(ctx) && getBluetoothAdapter(ctx)?.isEnabled == true
-                    if (!btReady) {
-                        scheduleReconnectBackoff(now)
-                    } else {
-                        connectInternal(ctx, cfg.obdAddress, cfg.obdName, cfg.obdMode, isAutoRetry = true)
+                synchronized(this@ObdCoolantManager) {
+                    val cfg = cachedConfig ?: CockpitPreferences(ctx).load().also { cachedConfig = it }
+                    val hasTransport = gatt != null || sppSocket != null
+                    if (shouldTriggerWatchdogReconnect(
+                            _telemetry.value,
+                            cfg,
+                            hasTransport,
+                            now,
+                            nextReconnectAtMillis,
+                            pollLoopActive = isPollLoopActive()
+                        )
+                    ) {
+                        val btReady = hasBluetoothConnectPermission(ctx) && getBluetoothAdapter(ctx)?.isEnabled == true
+                        if (!btReady) {
+                            scheduleReconnectBackoff(now)
+                        } else {
+                            connectInternal(ctx, cfg.obdAddress, cfg.obdName, cfg.obdMode, isAutoRetry = true)
+                        }
                     }
                 }
             }
@@ -466,39 +477,50 @@ object ObdCoolantManager {
         connectInternal(context, config.obdAddress, config.obdName, config.obdMode, isAutoRetry = true)
     }
 
-    fun hasBluetoothPermissions(context: Context): Boolean {
+    fun hasBluetoothScanPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
         } else {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
     }
 
+    fun hasBluetoothConnectPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun hasBluetoothPermissions(context: Context): Boolean =
+        hasBluetoothScanPermission(context) && hasBluetoothConnectPermission(context)
+
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun startScan(context: Context) {
         init(context)
         val ctx = context.applicationContext
-        if (!hasBluetoothPermissions(ctx)) {
-            _telemetry.value = _telemetry.value.copy(
-                status = ObdConnectionStatus.ERROR,
-                errorMessage = "블루투스/위치 권한이 필요합니다."
-            )
+        if (!hasBluetoothScanPermission(ctx) || !hasBluetoothConnectPermission(ctx)) {
+            _telemetry.update {
+                if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+                else it.copy(status = ObdConnectionStatus.ERROR, errorMessage = "블루투스/위치 권한이 필요합니다.")
+            }
             return
         }
         val adapter = getBluetoothAdapter(ctx)
         if (adapter == null || !adapter.isEnabled) {
-            _telemetry.value = _telemetry.value.copy(
-                status = ObdConnectionStatus.ERROR,
-                errorMessage = "블루투스가 꺼져 있습니다."
-            )
+            _telemetry.update {
+                if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+                else it.copy(status = ObdConnectionStatus.ERROR, errorMessage = "블루투스가 꺼져 있습니다.")
+            }
             return
         }
 
         val currentMap = linkedMapOf<String, DiscoveredObdDevice>()
         runCatching {
             adapter.bondedDevices?.forEach { dev ->
-                val name = dev.name ?: "Bonded OBD"
+                val name = runCatching { dev.name }.getOrNull() ?: "Bonded OBD"
                 currentMap[dev.address] = DiscoveredObdDevice(
                     address = dev.address,
                     name = name,
@@ -512,43 +534,56 @@ object ObdCoolantManager {
         stopScanInternal(adapter)
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
-            _telemetry.value = _telemetry.value.copy(
-                status = ObdConnectionStatus.IDLE,
-                errorMessage = "BLE 스캐너를 사용할 수 없어 페어링 기기만 표시합니다."
-            )
+            _telemetry.update {
+                if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+                else it.copy(
+                    status = ObdConnectionStatus.IDLE,
+                    errorMessage = "BLE 스캐너를 사용할 수 없어 페어링 기기만 표시합니다."
+                )
+            }
             return
         }
 
-        _telemetry.value = _telemetry.value.copy(
-            status = ObdConnectionStatus.SCANNING,
-            errorMessage = null
-        )
+        _isScanning.value = true
+        _telemetry.update {
+            if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+            else it.copy(status = ObdConnectionStatus.SCANNING, errorMessage = null)
+        }
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val dev = result.device ?: return
-                val devName = dev.name ?: result.scanRecord?.deviceName ?: "BLE Device"
+                val devName = runCatching { dev.name }.getOrNull() ?: result.scanRecord?.deviceName ?: "BLE Device"
                 val upper = devName.uppercase(Locale.US)
                 val looksLikeObd = upper.contains("OBD") || upper.contains("DUDU") ||
                     upper.contains("ELM") || upper.contains("V-LINK") ||
                     upper.contains("VGATE") || upper.contains("IOS-V") ||
                     result.scanRecord?.serviceUuids?.isNotEmpty() == true
-                if (!looksLikeObd && !currentMap.containsKey(dev.address)) return
-
-                currentMap[dev.address] = DiscoveredObdDevice(
-                    address = dev.address,
-                    name = devName,
-                    isBleLikely = true,
-                    rssi = result.rssi
-                )
-                _discoveredDevices.value = currentMap.values.sortedByDescending { it.rssi }
+                synchronized(this@ObdCoolantManager) {
+                    if (activeScanCallback !== this) return
+                    if (!looksLikeObd && !currentMap.containsKey(dev.address)) return
+                    currentMap[dev.address] = DiscoveredObdDevice(
+                        address = dev.address,
+                        name = devName,
+                        isBleLikely = true,
+                        rssi = result.rssi
+                    )
+                    _discoveredDevices.value = currentMap.values.sortedByDescending { it.rssi }
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {
-                _telemetry.value = _telemetry.value.copy(
-                    status = ObdConnectionStatus.ERROR,
-                    errorMessage = "BLE 스캔 실패 (코드 $errorCode)"
-                )
+                synchronized(this@ObdCoolantManager) {
+                    if (activeScanCallback !== this) return
+                    activeScanCallback = null
+                    scanJob?.cancel()
+                    scanJob = null
+                    _isScanning.value = false
+                    _telemetry.update {
+                        if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+                        else it.copy(status = ObdConnectionStatus.ERROR, errorMessage = "BLE 스캔 실패 (코드 $errorCode)")
+                    }
+                }
             }
         }
 
@@ -556,14 +591,30 @@ object ObdCoolantManager {
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(null, settings, callback)
+        val scanStarted = runCatching {
+            scanner.startScan(null, settings, callback)
+            true
+        }.getOrDefault(false)
+        if (!scanStarted) {
+            activeScanCallback = null
+            _isScanning.value = false
+            _telemetry.update {
+                if (it.status == ObdConnectionStatus.CONNECTED || it.status == ObdConnectionStatus.CONNECTING) it
+                else it.copy(status = ObdConnectionStatus.ERROR, errorMessage = "BLE 스캔을 시작하지 못했습니다.")
+            }
+            return
+        }
 
+        val jobCallback = callback
         scanJob?.cancel()
         scanJob = scope.launch {
             delay(SCAN_TIMEOUT_MILLIS)
-            stopScanInternal(adapter)
-            if (_telemetry.value.status == ObdConnectionStatus.SCANNING) {
-                _telemetry.value = _telemetry.value.copy(status = ObdConnectionStatus.IDLE)
+            synchronized(this@ObdCoolantManager) {
+                if (!isActive || activeScanCallback !== jobCallback) return@launch
+                stopScanInternal(adapter)
+                _telemetry.update {
+                    if (it.status == ObdConnectionStatus.SCANNING) it.copy(status = ObdConnectionStatus.IDLE) else it
+                }
             }
         }
     }
@@ -595,17 +646,19 @@ object ObdCoolantManager {
         init(context)
         val ctx = context.applicationContext
         if (mode == ObdConnectionMode.SIMULATION) {
+            disconnectInternal(clearTelemetry = false, resetBackoff = true)
             simulateCoolant(88)
             return
         }
-        if (address.isBlank()) {
+        val normalizedAddress = address.trim().uppercase(Locale.US)
+        if (normalizedAddress.isBlank()) {
             _telemetry.value = _telemetry.value.copy(
                 status = ObdConnectionStatus.ERROR,
                 errorMessage = "연결할 DUDU OBD 또는 ELM327 기기를 선택하세요."
             )
             return
         }
-        if (!hasBluetoothPermissions(ctx)) {
+        if (!hasBluetoothConnectPermission(ctx)) {
             _telemetry.value = _telemetry.value.copy(
                 status = ObdConnectionStatus.ERROR,
                 errorMessage = "블루투스 권한 허용 후 다시 시도하세요."
@@ -619,8 +672,8 @@ object ObdCoolantManager {
         if (adapter == null || !adapter.isEnabled) {
             _telemetry.value = ObdTelemetryState(
                 status = ObdConnectionStatus.ERROR,
-                deviceName = name.ifBlank { address },
-                deviceAddress = address,
+                deviceName = name.ifBlank { normalizedAddress },
+                deviceAddress = normalizedAddress,
                 transportLabel = mode.name,
                 lastUpdatedMillis = SystemClock.elapsedRealtime(),
                 errorMessage = "기기의 블루투스가 꺼져 있습니다."
@@ -630,20 +683,21 @@ object ObdCoolantManager {
         }
         stopScanInternal(adapter)
 
-        val device = runCatching { adapter.getRemoteDevice(address) }.getOrNull()
+        val device = runCatching { adapter.getRemoteDevice(normalizedAddress) }.getOrNull()
         if (device == null) {
             _telemetry.value = _telemetry.value.copy(
                 status = ObdConnectionStatus.ERROR,
                 errorMessage = "유효하지 않은 블루투스 주소입니다."
             )
+            scheduleReconnectBackoff()
             return
         }
 
         _telemetry.value = ObdTelemetryState(
             coolantTempC = null,
             status = ObdConnectionStatus.CONNECTING,
-            deviceName = name.ifBlank { address },
-            deviceAddress = address,
+            deviceName = name.ifBlank { normalizedAddress },
+            deviceAddress = normalizedAddress,
             transportLabel = mode.name,
             lastUpdatedMillis = SystemClock.elapsedRealtime(),
             errorMessage = null
@@ -750,7 +804,8 @@ object ObdCoolantManager {
                 if (connectionId.get() != id) return
                 if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTING) return
                 if (status == BluetoothGatt.GATT_SUCCESS &&
-                    newState == BluetoothProfile.STATE_CONNECTED && g.discoverServices()
+                    newState == BluetoothProfile.STATE_CONNECTED &&
+                    runCatching { g.discoverServices() }.getOrDefault(false)
                 ) return
 
                 val canFallback = fallbackToSpp && _telemetry.value.status == ObdConnectionStatus.CONNECTING
@@ -764,7 +819,10 @@ object ObdCoolantManager {
                     return
                 }
                 val channel = BleUartProfileResolver.resolve(g.services)
-                if (channel == null || !g.setCharacteristicNotification(channel.notifyCharacteristic, true)) {
+                val notifEnabled = channel != null && runCatching {
+                    g.setCharacteristicNotification(channel.notifyCharacteristic, true)
+                }.getOrDefault(false)
+                if (channel == null || !notifEnabled) {
                     failBle(device, id, fallbackToSpp, "호환되는 BLE OBD 알림 채널을 열 수 없습니다.")
                     return
                 }
@@ -774,7 +832,7 @@ object ObdCoolantManager {
                 }
                 val cccd = channel.notifyCharacteristic.getDescriptor(BleUartProfileResolver.CCCD_UUID)
                 if (cccd == null) {
-                    startBlePollingLoop(device, id)
+                    startBlePollingLoop(device, id, fallbackToSpp)
                     return
                 }
 
@@ -787,7 +845,7 @@ object ObdCoolantManager {
                 @Suppress("DEPRECATION")
                 cccd.value = cccdValue
                 @Suppress("DEPRECATION")
-                val writing = g.writeDescriptor(cccd)
+                val writing = runCatching { g.writeDescriptor(cccd) }.getOrDefault(false)
                 if (!writing) failBle(device, id, fallbackToSpp, "BLE OBD 알림 설정을 시작하지 못했습니다.")
             }
 
@@ -797,7 +855,7 @@ object ObdCoolantManager {
                 status: Int
             ) {
                 if (connectionId.get() != id || descriptor.uuid != BleUartProfileResolver.CCCD_UUID) return
-                if (status == BluetoothGatt.GATT_SUCCESS) startBlePollingLoop(device, id)
+                if (status == BluetoothGatt.GATT_SUCCESS) startBlePollingLoop(device, id, fallbackToSpp)
                 else failBle(device, id, fallbackToSpp, "BLE OBD 알림 설정 실패 ($status)")
             }
 
@@ -829,12 +887,24 @@ object ObdCoolantManager {
         }
 
         gatt = runCatching { device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
-        if (gatt == null) failBle(device, id, fallbackToSpp, "BLE OBD 연결을 시작하지 못했습니다.")
+        if (gatt == null) {
+            failBle(device, id, fallbackToSpp, "BLE OBD 연결을 시작하지 못했습니다.")
+            return
+        }
+        bleTimeoutJob?.cancel()
+        bleTimeoutJob = scope.launch {
+            delay(BLE_HANDSHAKE_TIMEOUT_MILLIS)
+            if (connectionId.get() == id && !gattReady) {
+                failBle(device, id, fallbackToSpp, "BLE OBD 연결 응답 시간이 초과되었습니다.")
+            }
+        }
     }
 
     @Synchronized
     private fun failBle(device: BluetoothDevice, id: Long, fallbackToSpp: Boolean, message: String) {
         if (connectionId.get() != id) return
+        bleTimeoutJob?.cancel()
+        bleTimeoutJob = null
         val nextId = connectionId.incrementAndGet()
         pollJob?.cancel()
         pollJob = null
@@ -877,13 +947,16 @@ object ObdCoolantManager {
 
     @SuppressLint("MissingPermission")
     @Synchronized
-    private fun startBlePollingLoop(device: BluetoothDevice, id: Long) {
+    private fun startBlePollingLoop(device: BluetoothDevice, id: Long, fallbackToSpp: Boolean) {
         if (connectionId.get() != id || gattReady) return
+        bleTimeoutJob?.cancel()
+        bleTimeoutJob = null
         gattReady = true
         pollJob?.cancel()
         pollJob = scope.launch {
             pollLoopConnectionId = id
             pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
+            var receivedAnyResponse = false
             try {
                 initElm327OverBle(id)
                 markConnected(device, id, "BLE GATT")
@@ -895,10 +968,12 @@ object ObdCoolantManager {
                     pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val coolantRaw = sendBleCommand(id, "0105\r", cmdTimeout)
+                    val coolantHasPrompt = coolantRaw?.contains('>') == true
+                    if (coolantHasPrompt) receivedAnyResponse = true
                     if (coolantRaw == null) {
                         consecutiveWriteFailures++
                         if (consecutiveWriteFailures >= 2) {
-                            failBle(device, id, false, "BLE OBD 연결이 끊겼습니다.")
+                            failBle(device, id, fallbackToSpp && !receivedAnyResponse, "BLE OBD 연결이 끊겼습니다.")
                             return@launch
                         }
                     } else {
@@ -906,11 +981,13 @@ object ObdCoolantManager {
                     }
                     val tempC = coolantRaw?.let(Elm327Parser::parseCoolantTempCelsius)
                     // Read the voltage every cycle so it has its own freshness
-                    // window. It must not disappear because the coolant PID is
-                    // slow or unsupported, and an old voltage must not stay on
-                    // screen just because a fresh coolant value arrived.
-                    val voltage = if (coolantRaw != null) {
-                        sendBleCommand(id, "ATRV\r")?.let(Elm327Parser::parseBatteryVoltage)
+                    // window. If 0105 timed out without '>', avoid sending ATRV
+                    // mid-search and let the adapter return to prompt first.
+                    val voltage = if (coolantHasPrompt) {
+                        sendBleCommand(id, "ATRV\r")?.let { raw ->
+                            if (raw.contains('>')) receivedAnyResponse = true
+                            Elm327Parser.parseBatteryVoltage(raw)
+                        }
                     } else null
                     if (tempC != null) {
                         consecutiveMisses = 0
@@ -942,17 +1019,17 @@ object ObdCoolantManager {
                             // Only a silent adapter is a connection failure.
                             // While ATRV still answers, keep the link and the
                             // live voltage and keep retrying the coolant PID.
-                            failBle(device, id, false, "수온 응답을 받지 못했습니다.")
+                            failBle(device, id, fallbackToSpp && !receivedAnyResponse, "수온 응답을 받지 못했습니다.")
                             return@launch
                         }
                     }
-                    runPendingDiagnosis(id) { sendBleCommand(id, it) }
+                    runPendingDiagnosis(id) { sendBleCommand(id, it, DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS) }
                     delay(POLL_INTERVAL_MILLIS)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failBle(device, id, false, "BLE OBD 통신 실패: ${error.message ?: "응답 없음"}")
+                failBle(device, id, fallbackToSpp && !receivedAnyResponse, "BLE OBD 통신 실패: ${error.message ?: "응답 없음"}")
             } finally {
                 if (pollLoopConnectionId == id) {
                     pollLoopConnectionId = -1L
@@ -964,7 +1041,7 @@ object ObdCoolantManager {
 
     @SuppressLint("MissingPermission")
     private fun markConnected(device: BluetoothDevice, id: Long, transport: String) {
-        val name = device.name
+        val name = runCatching { device.name }.getOrNull()
         val now = SystemClock.elapsedRealtime()
         _telemetry.update { state ->
             if (connectionId.get() != id) state else state.copy(
@@ -1162,11 +1239,13 @@ object ObdCoolantManager {
                 while (isActive && connectedSocket.isConnected && connectionId.get() == id) {
                     pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
-                    val tempC = Elm327Parser.parseCoolantTempCelsius(sendSpp("0105\r", cmdTimeout))
-                    // Voltage is read every cycle with its own freshness; a
-                    // missing coolant PID must not hide the live voltage and a
-                    // fresh coolant must not keep an old voltage.
-                    val voltage = Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r"))
+                    val coolantRaw = sendSpp("0105\r", cmdTimeout)
+                    val tempC = Elm327Parser.parseCoolantTempCelsius(coolantRaw)
+                    // Voltage is read every cycle with its own freshness; if 0105
+                    // timed out without '>', skip ATRV so we don't abort/desync ELM327.
+                    val voltage = if (coolantRaw.contains('>')) {
+                        Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r"))
+                    } else null
                     if (tempC != null) {
                         consecutiveMisses = 0
                         consecutiveSilentCycles = 0
@@ -1196,23 +1275,35 @@ object ObdCoolantManager {
                         ) {
                             // The adapter answered ATRV: keep the link and the
                             // voltage. Only a silent adapter fails.
-                            updateConnectionError(id, "수온 응답을 받지 못했습니다.")
-                            scheduleReconnectBackoff()
+                            synchronized(this@ObdCoolantManager) {
+                                if (connectionId.get() == id) {
+                                    updateConnectionError(id, "수온 응답을 받지 못했습니다.")
+                                    scheduleReconnectBackoff()
+                                }
+                            }
                             return@launch
                         }
                     }
-                    runPendingDiagnosis(id) { sendSpp(it) }
+                    runPendingDiagnosis(id) { sendSpp(it, DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS) }
                     delay(POLL_INTERVAL_MILLIS)
                 }
                 if (isActive) {
-                    updateConnectionError(id, "클래식 OBD 연결이 끊겼습니다.")
-                    scheduleReconnectBackoff()
+                    synchronized(this@ObdCoolantManager) {
+                        if (connectionId.get() == id) {
+                            updateConnectionError(id, "클래식 OBD 연결이 끊겼습니다.")
+                            scheduleReconnectBackoff()
+                        }
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                updateConnectionError(id, "OBD 연결 실패: ${error.message ?: "응답 없음"}")
-                scheduleReconnectBackoff()
+                synchronized(this@ObdCoolantManager) {
+                    if (connectionId.get() == id) {
+                        updateConnectionError(id, "OBD 연결 실패: ${error.message ?: "응답 없음"}")
+                        scheduleReconnectBackoff()
+                    }
+                }
             } finally {
                 if (pollLoopConnectionId == id) {
                     pollLoopConnectionId = -1L
@@ -1247,23 +1338,28 @@ object ObdCoolantManager {
 
     @SuppressLint("MissingPermission")
     private fun closeTransportResources() {
+        bleTimeoutJob?.cancel()
+        bleTimeoutJob = null
         resetDiagnosis()
         gattReady = false
         uartChannel = null
-        runCatching {
-            gatt?.disconnect()
-            gatt?.close()
-        }
+        val currentGatt = gatt
         gatt = null
+        runCatching { currentGatt?.disconnect() }
+        runCatching { currentGatt?.close() }
         runCatching { sppSocket?.close() }
         sppSocket = null
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun stopScanInternal(adapter: BluetoothAdapter) {
-        val cb = activeScanCallback ?: return
-        runCatching { adapter.bluetoothLeScanner?.stopScan(cb) }
-        activeScanCallback = null
+        val cb = activeScanCallback
+        if (cb != null) {
+            runCatching { adapter.bluetoothLeScanner?.stopScan(cb) }
+            activeScanCallback = null
+        }
+        _isScanning.value = false
         scanJob?.cancel()
         scanJob = null
     }

@@ -21,8 +21,8 @@ for arg in "$@"; do
   fi
 done
 
-VERSION_CODE=$(grep -E "versionCode\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
-VERSION_NAME=$(grep -E "versionName\s*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+VERSION_CODE=$(grep -E "versionCode[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')
+VERSION_NAME=$(grep -E "versionName[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')
 
 if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
   echo "Failed to parse versionCode or versionName from app/build.gradle.kts" >&2
@@ -144,7 +144,7 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   # The list API includes drafts for users with push access. With no tag,
   # look for any published stable release to double-check a missing latest.
   find_release() {
-    local tag="${1:-}" page=1 releases match
+    local tag="${1:-}" page=1 releases match draft_match=""
     while true; do
       releases=$(curl -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${page}") || return 1
       match=$(python3 -c '
@@ -154,18 +154,36 @@ tag = sys.argv[1]
 releases = json.load(sys.stdin)
 if not isinstance(releases, list):
     raise ValueError("Expected a GitHub release list")
+draft_candidate = ""
 for release in releases:
-    if tag and release["tag_name"] != tag:
-        continue
-    if not tag and (release["draft"] or release["prerelease"]):
-        continue
-    print(release["id"], str(release["draft"]).lower(), sep=":")
-    break
+    if tag:
+        if release["tag_name"] != tag:
+            continue
+        if not release["draft"]:
+            print(release["id"], "false", sep=":")
+            sys.exit(0)
+        if not draft_candidate:
+            draft_candidate = str(release["id"]) + ":true"
+    else:
+        if release["draft"] or release["prerelease"]:
+            continue
+        print(release["id"], "false", sep=":")
+        sys.exit(0)
+if len(releases) == 100:
+    print("next", draft_candidate, sep="|")
 else:
-    print("next" if len(releases) == 100 else "")
+    print("done", draft_candidate, sep="|")
 ' "$tag" <<< "$releases") || return 1
-      if [ "$match" != "next" ]; then
+      if [[ "$match" != next\|* && "$match" != done\|* ]]; then
         printf '%s\n' "$match"
+        return
+      fi
+      local candidate="${match#*|}"
+      if [ -z "$draft_match" ] && [ -n "$candidate" ]; then
+        draft_match="$candidate"
+      fi
+      if [[ "$match" == done\|* ]]; then
+        printf '%s\n' "$draft_match"
         return
       fi
       page=$((page + 1))
@@ -183,6 +201,13 @@ else:
   # devices already on that versionCode would never see it as an update.
   if [ -n "$RELEASE_ID" ] && [ "$RELEASE_DRAFT" = "false" ]; then
     EXISTING_ASSETS=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
+    for required_apk in "${TARGET_APK##*/}" "${TARGET_DIAGNOSTIC_APK##*/}"; do
+      HAS_APK=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print("1" if any(a.get("name") == sys.argv[1] for a in items) else "")' "$required_apk" <<< "$EXISTING_ASSETS")
+      if [ -z "$HAS_APK" ]; then
+        echo "Release ${TAG} already exists with missing APK asset ($required_apk). Bump versionCode/versionName instead of overwriting." >&2
+        exit 1
+      fi
+    done
     for manifest in "${MANIFESTS[@]}"; do
       EXISTING_VERSION_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
       EXISTING_SHA=""

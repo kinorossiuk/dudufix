@@ -56,13 +56,23 @@ object BleUartProfileResolver {
         UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
     )
 
+    private fun isWritable(characteristic: BluetoothGattCharacteristic): Boolean =
+        (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+            (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+
+    private fun isNotifiable(characteristic: BluetoothGattCharacteristic): Boolean =
+        (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ||
+            (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+
     fun resolve(services: List<BluetoothGattService>): BleUartChannel? {
         for (profile in KNOWN_PROFILES) {
-            val svc = services.firstOrNull { it.uuid == profile.service } ?: continue
-            val writeChar = svc.getCharacteristic(profile.writeChar)
-            val notifyChar = svc.getCharacteristic(profile.notifyChar)
-            if (writeChar != null && notifyChar != null) {
-                return BleUartChannel(svc.uuid, writeChar, notifyChar)
+            for (svc in services) {
+                if (svc.uuid != profile.service) continue
+                val writeChar = svc.getCharacteristic(profile.writeChar)
+                val notifyChar = svc.getCharacteristic(profile.notifyChar)
+                if (writeChar != null && notifyChar != null && isWritable(writeChar) && isNotifiable(notifyChar)) {
+                    return BleUartChannel(svc.uuid, writeChar, notifyChar)
+                }
             }
         }
 
@@ -70,14 +80,8 @@ object BleUartProfileResolver {
         for (svc in services) {
             if (svc.uuid in STANDARD_GAP_GATT_SERVICES) continue
             val chars = svc.characteristics
-            val notifyChar = chars.firstOrNull {
-                (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ||
-                    (it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
-            }
-            val writeChar = chars.firstOrNull {
-                (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
-                    (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-            }
+            val notifyChar = chars.firstOrNull(::isNotifiable)
+            val writeChar = chars.firstOrNull(::isWritable)
             if (writeChar != null && notifyChar != null) {
                 return BleUartChannel(svc.uuid, writeChar, notifyChar)
             }

@@ -3,6 +3,7 @@ package com.dudufix.cockpit.ui
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -112,6 +113,7 @@ fun CockpitScreen(
     val tokens = LocalDsTokens.current
 
     val obdState by ObdCoolantManager.telemetry.collectAsStateWithLifecycle()
+    val obdScanning by ObdCoolantManager.isScanning.collectAsStateWithLifecycle()
     val discoveredDevices by ObdCoolantManager.discoveredDevices.collectAsStateWithLifecycle()
     val weatherState by DudufixHudOverlayService.sharedWeather.collectAsStateWithLifecycle()
     val splitAccessible by DudufixSplitAccessibilityService.isConnected.collectAsStateWithLifecycle()
@@ -157,6 +159,7 @@ fun CockpitScreen(
                         splitResult = splitResult,
                         resumeVersion = resumeVersion,
                         obdState = obdState,
+                        obdScanning = obdScanning,
                         discoveredDevices = discoveredDevices,
                         weatherState = weatherState,
                         headlightState = headlightState,
@@ -177,7 +180,7 @@ fun CockpitScreen(
                     onRetry = onLaunchPip,
                     onOpenSettings = onOpenSettings,
                     onOpenAccessibility = {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        openSystemActivity(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                 )
             }
@@ -392,6 +395,7 @@ private fun DiagnosticsAndSettingsPanel(
     splitResult: SplitLaunchResult,
     resumeVersion: Int,
     obdState: ObdTelemetryState,
+    obdScanning: Boolean,
     discoveredDevices: List<DiscoveredObdDevice>,
     weatherState: WeatherUiState,
     headlightState: HeadlightState,
@@ -502,8 +506,10 @@ private fun DiagnosticsAndSettingsPanel(
                                 else DudufixHudOverlayService.ACTION_HIDE_HUD
                             )
                         } else {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                            openSystemActivity(
+                                context,
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
                             )
                         }
                     },
@@ -541,6 +547,7 @@ private fun DiagnosticsAndSettingsPanel(
         }
     }
     val obdSettings: @Composable (Modifier) -> Unit = { modifier ->
+        val scanning = obdScanning || obdState.status == ObdConnectionStatus.SCANNING
         val connectionStatus = if (obdState.status == ObdConnectionStatus.IDLE) "미연결" else obdState.status.labelKo
         val deviceStatus = listOf(connectionStatus, obdState.deviceName, obdState.transportLabel)
             .filter { it.isNotBlank() }
@@ -561,7 +568,7 @@ private fun DiagnosticsAndSettingsPanel(
             ) {
                 Button(
                     onClick = { ObdCoolantManager.startScan(context) },
-                    enabled = obdState.status != ObdConnectionStatus.SCANNING,
+                    enabled = !scanning,
                     modifier = Modifier.heightIn(min = tokens.controlMd),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.actionPrimary,
@@ -571,7 +578,7 @@ private fun DiagnosticsAndSettingsPanel(
                     )
                 ) {
                     SettingsActionIcon(CockpitVectors.Bluetooth)
-                    Text(if (obdState.status == ObdConnectionStatus.SCANNING) "스캔 중..." else "DUDU OBD 검색")
+                    Text(if (scanning) "스캔 중..." else "DUDU OBD 검색")
                 }
 
                 if (!btGranted) {
@@ -579,7 +586,7 @@ private fun DiagnosticsAndSettingsPanel(
                         Text("BT/위치 권한 요청")
                     }
                 }
-                if (obdState.deviceAddress.isNotBlank()) {
+                if (obdState.deviceAddress.isNotBlank() || config.obdAddress.isNotBlank()) {
                     Button(
                         onClick = onRequestDisconnectObd,
                         modifier = Modifier.heightIn(min = tokens.controlMd),
@@ -612,11 +619,14 @@ private fun DiagnosticsAndSettingsPanel(
                     }
                     Button(
                         onClick = {
+                            if (config.obdMode == ObdConnectionMode.SIMULATION) {
+                                prefs.setObdMode(ObdConnectionMode.AUTO_BLE_THEN_SPP)
+                            }
                             prefs.setObdDevice(dev.address, dev.name)
                             val updated = prefs.load()
                             ObdCoolantManager.updateConfig(updated)
                             onConfigChanged(updated)
-                            ObdCoolantManager.connect(context, dev.address, dev.name, config.obdMode)
+                            ObdCoolantManager.connect(context, dev.address, dev.name, updated.obdMode)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.actionPrimary,
@@ -636,7 +646,7 @@ private fun DiagnosticsAndSettingsPanel(
                 SplitLaunchFeedbackBanner(
                     result = splitResult,
                     onOpenAccessibility = {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        openSystemActivity(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                 )
                 SettingsCard(
@@ -826,6 +836,9 @@ private fun DiagnosticsAndSettingsPanel(
                                     val updated = prefs.load()
                                     ObdCoolantManager.updateConfig(updated)
                                     onConfigChanged(updated)
+                                    if (mode != ObdConnectionMode.SIMULATION && updated.obdAddress.isNotBlank()) {
+                                        ObdCoolantManager.connect(context, updated.obdAddress, updated.obdName, mode)
+                                    }
                                 },
                                 modifier = Modifier
                                     .heightIn(min = tokens.controlMd)
@@ -978,7 +991,9 @@ private fun DiagnosticsAndSettingsPanel(
                                     val updated = prefs.load()
                                     onConfigChanged(updated)
                                     HeadlightNightMonitor.refreshFromPrefs(context)
-                                    DudufixHudOverlayService.startOrUpdate(context)
+                                    if (overlayGranted && (updated.hudEnabled || updated.nightDimmerPercent > 0 || updated.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)) {
+                                        DudufixHudOverlayService.startOrUpdate(context)
+                                    }
                                 },
                                 modifier = Modifier
                                     .heightIn(min = tokens.controlMd)
@@ -1096,8 +1111,11 @@ private fun DiagnosticsAndSettingsPanel(
                                         config.syncSystemNightOnBrightness,
                                         dimmer
                                     )
-                                    onConfigChanged(prefs.load())
-                                    DudufixHudOverlayService.startOrUpdate(context)
+                                    val updated = prefs.load()
+                                    onConfigChanged(updated)
+                                    if (overlayGranted && (updated.hudEnabled || updated.nightDimmerPercent > 0 || updated.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)) {
+                                        DudufixHudOverlayService.startOrUpdate(context)
+                                    }
                                 },
                                 modifier = Modifier
                                     .heightIn(min = tokens.controlMd)
@@ -1143,8 +1161,11 @@ private fun DiagnosticsAndSettingsPanel(
                             checked = config.use24Hour,
                             onCheckedChange = { use24 ->
                                 prefs.setUse24Hour(use24)
-                                onConfigChanged(prefs.load())
-                                DudufixHudOverlayService.startOrUpdate(context)
+                                val updated = prefs.load()
+                                onConfigChanged(updated)
+                                if (overlayGranted && (updated.hudEnabled || updated.nightDimmerPercent > 0 || updated.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)) {
+                                    DudufixHudOverlayService.startOrUpdate(context)
+                                }
                             }
                         )
                     }
@@ -1177,7 +1198,8 @@ private fun DiagnosticsAndSettingsPanel(
                         }
                         OutlinedButton(
                             onClick = {
-                                context.startActivity(
+                                openSystemActivity(
+                                    context,
                                     Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
@@ -1192,7 +1214,8 @@ private fun DiagnosticsAndSettingsPanel(
                         }
                         OutlinedButton(
                             onClick = {
-                                context.startActivity(
+                                openSystemActivity(
+                                    context,
                                     Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
@@ -1208,11 +1231,14 @@ private fun DiagnosticsAndSettingsPanel(
                         OutlinedButton(
                             onClick = {
                                 if (!batteryIgnored) {
-                                    context.startActivity(
+                                    openSystemActivity(
+                                        context,
                                         Intent(
                                             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                                             Uri.parse("package:${context.packageName}")
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
                                 }
                             },
@@ -1386,4 +1412,15 @@ private fun LabeledSwitchRow(
         Spacer(modifier = Modifier.width(tokens.space2))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
     }
+}
+
+private fun openSystemActivity(context: Context, intent: Intent, fallback: Intent? = null): Boolean {
+    if (runCatching { context.startActivity(intent) }.isSuccess) return true
+    if (fallback != null && runCatching { context.startActivity(fallback) }.isSuccess) return true
+    return runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.isSuccess
 }

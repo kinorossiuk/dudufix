@@ -93,6 +93,7 @@ class DudufixHudOverlayService : Service() {
     private var driftWatchJob: Job? = null
     private var driftCheckJob: Job? = null
     private var periodicGuardJob: Job? = null
+    private var seamFocusJob: Job? = null
 
     private var cachedConfig: CockpitConfig = CockpitConfig()
     private var resolvedLeftPkg: String = CockpitConfig.DEFAULT_LEFT_PACKAGE
@@ -127,6 +128,8 @@ class DudufixHudOverlayService : Service() {
     private var lastWeatherText: String? = null
     private var lastCoolantText: String? = null
     private var lastVoltageText: String? = null
+    private var inForeground: Boolean = false
+    private var lastStartId: Int = 0
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -162,7 +165,7 @@ class DudufixHudOverlayService : Service() {
         // slow OBD/accessibility binder calls for last so the menu is visible
         // before a PIP launch's top-bar timeout can expire.
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        ensureForeground()
         reloadConfig()
         screenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
         weatherRepo = WeatherRepository(this)
@@ -180,10 +183,19 @@ class DudufixHudOverlayService : Service() {
         scope.launch {
             combine(cockpitVisible, temporarilyHidden) { visible, tempHidden -> visible || tempHidden }
                 .collect { shouldHide ->
-                    val vis = if (shouldHide) View.GONE else View.VISIBLE
-                    hudContainer?.visibility = vis
-                    seamGuardView?.visibility = vis
+                    hudContainer?.visibility = if (shouldHide) View.GONE else View.VISIBLE
                 }
+        }
+        scope.launch {
+            combine(
+                cockpitVisible,
+                temporarilyHidden,
+                SplitScreenOrchestrator.freeformPipSessionActiveFlow
+            ) { visible, tempHidden, pipActive ->
+                !pipActive || visible || tempHidden
+            }.collect { shouldHideGuard ->
+                seamGuardView?.visibility = if (shouldHideGuard) View.GONE else View.VISIBLE
+            }
         }
         focusedPkgCollectJob?.cancel()
         focusedPkgCollectJob = scope.launch {
@@ -301,6 +313,8 @@ class DudufixHudOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        ensureForeground()
         reloadConfig()
         when (intent?.action) {
             ACTION_HIDE_HUD -> {
@@ -309,6 +323,7 @@ class DudufixHudOverlayService : Service() {
                     attachOrUpdateOverlay()
                 } else {
                     removeHudPill()
+                    removeSeamGuard()
                 }
                 if (stopOverlayServiceIfIdle()) return START_NOT_STICKY
             }
@@ -337,6 +352,7 @@ class DudufixHudOverlayService : Service() {
         driftWatchJob?.cancel()
         driftCheckJob?.cancel()
         periodicGuardJob?.cancel()
+        seamFocusJob?.cancel()
         scope.cancel()
     }
 
@@ -405,8 +421,8 @@ class DudufixHudOverlayService : Service() {
     }
 
     private suspend fun refreshWeatherInternal() {
-        val cfg = prefs.load()
-        cachedConfig = cfg
+        reloadConfig()
+        val cfg = cachedConfig
         val updated = weatherRepo.fetchCurrentWeather(cfg.fallbackCityKey)
         latestWeather = updated
         _sharedWeather.value = updated
@@ -644,7 +660,11 @@ class DudufixHudOverlayService : Service() {
         attachedAsFreeformBar = false
         hudContainer = root
 
-        runCatching { wm.addView(root, params) }
+        runCatching { wm.addView(root, params) }.onFailure {
+            removeHudPill()
+            android.util.Log.w("DudufixPip", "Could not attach HUD pill", it)
+            return
+        }
         updateHudTexts()
     }
 
@@ -796,7 +816,15 @@ class DudufixHudOverlayService : Service() {
             screenWidthPx = screenW
         )
 
-        val desiredVisibility = if (cockpitVisible.value || temporarilyHidden.value) View.GONE else View.VISIBLE
+        val desiredVisibility = if (
+            !SplitScreenOrchestrator.isFreeformPipSessionActive() ||
+            cockpitVisible.value ||
+            temporarilyHidden.value
+        ) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
         val existingView = seamGuardView
         val existingParams = seamGuardParams
         if (existingView != null && existingParams != null) {
@@ -840,11 +868,14 @@ class DudufixHudOverlayService : Service() {
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) {
+                        if (!moved && seamFocusJob?.isActive != true) {
                             val targetPkg = if (focusedIsRight) resolvedLeftPkg else resolvedRightPkg
-                            focusedIsRight = !focusedIsRight
-                            attachOrUpdateSeamGuard()
-                            SplitScreenOrchestrator.focusPackageInPlace(applicationContext, targetPkg)
+                            seamFocusJob = scope.launch {
+                                if (SplitScreenOrchestrator.focusPackageInPlace(applicationContext, targetPkg)) {
+                                    focusedIsRight = !focusedIsRight
+                                    attachOrUpdateSeamGuard()
+                                }
+                            }
                         }
                         true
                     }
@@ -914,6 +945,12 @@ class DudufixHudOverlayService : Service() {
         removeSeamGuard()
     }
 
+    private fun ensureForeground() {
+        if (inForeground) return
+        startForeground(NOTIFICATION_ID, buildNotification())
+        inForeground = true
+    }
+
     private fun stopOverlayServiceIfIdle(): Boolean {
         val overlayAllowed = Settings.canDrawOverlays(this)
         val shouldRun = overlayAllowed && (
@@ -922,10 +959,16 @@ class DudufixHudOverlayService : Service() {
                 cachedConfig.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
             )
         if (shouldRun) return false
-        removeOverlay()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-        return true
+        val stopped = if (lastStartId > 0) stopSelfResult(lastStartId) else {
+            stopSelf()
+            true
+        }
+        if (stopped) {
+            removeOverlay()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            inForeground = false
+        }
+        return stopped
     }
 
     private fun createNotificationChannel() {
