@@ -1,7 +1,5 @@
 package com.dudufix.cockpit.ui
 
-import android.content.ClipData
-import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,17 +17,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.FileProvider
 import com.dudufix.cockpit.service.PipDiagnostics
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 private const val PIP_LOG_FILENAME = "dudufix-pip.txt"
-private const val EXPORTED_LOG_RETENTION_MILLIS = 24 * 60 * 60 * 1000L
-private const val ANDROID_BLUETOOTH_PACKAGE = "com.android.bluetooth"
 
 @Composable
 internal fun PipDiagnosticsExportButton() {
@@ -80,22 +74,7 @@ internal fun PipDiagnosticsExportButton() {
                         status = "보낼 진단 로그가 없습니다."
                     } else {
                         scope.launch {
-                            val sendFile = withContext(Dispatchers.IO) {
-                                runCatching { createLogFileShareIntent(context, text) }.getOrNull()
-                            }
-                            if (sendFile == null) {
-                                status = "보낼 로그 파일을 만들지 못했습니다."
-                            } else if (runCatching {
-                                    context.startActivity(Intent(sendFile).setPackage(ANDROID_BLUETOOTH_PACKAGE))
-                                }.isSuccess
-                            ) {
-                                status = null
-                            } else {
-                                status = runCatching {
-                                    context.startActivity(Intent.createChooser(sendFile, "진단 로그 파일 공유"))
-                                    "파일 공유 화면에서 블루투스를 선택해 주세요."
-                                }.getOrElse { "파일 공유 화면을 열지 못했습니다." }
-                            }
+                            status = shareTextFileOverBluetooth(context, PIP_LOG_FILENAME, text)
                         }
                     }
                 }) { Text("블루투스로 보내기") }
@@ -120,21 +99,5 @@ internal fun PipDiagnosticsExportButton() {
                 }
             }
         )
-    }
-}
-
-private fun createLogFileShareIntent(context: Context, text: String): Intent {
-    val folder = File(context.cacheDir, "pip-diagnostic-exports").apply { mkdirs() }
-    val cutoff = System.currentTimeMillis() - EXPORTED_LOG_RETENTION_MILLIS
-    folder.listFiles { file -> file.isFile && file.lastModified() < cutoff }
-        ?.forEach { it.delete() }
-    val file = File.createTempFile("dudufix-pip-", ".txt", folder)
-    file.writeText(text, Charsets.UTF_8)
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file, PIP_LOG_FILENAME)
-    return Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        clipData = ClipData.newRawUri(PIP_LOG_FILENAME, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }

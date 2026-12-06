@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -44,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +87,7 @@ import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -1176,6 +1179,9 @@ private fun DiagnosticsAndSettingsPanel(
                 }
             }
             SettingsDisclosure("기기 권한·복구") {
+                val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
+                val shareScope = rememberCoroutineScope()
+                var adbShareStatus by remember { mutableStateOf<String?>(null) }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(tokens.space2),
@@ -1271,12 +1277,25 @@ private fun DiagnosticsAndSettingsPanel(
                         text = if (secureSettingsGranted) {
                             "ADB 접근성 자동복구(WRITE_SECURE_SETTINGS) 활성됨: FYT 절전/재부팅 후 접근성이 꺼져도 자동으로 다시 켭니다."
                         } else {
-                            "ADB 접근성 자동복구 미부여: PC/무선 ADB에서 'adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS' 를 1회 실행하면 절전 후 접근성 초기화가 자동 복구됩니다."
+                            "ADB 접근성 자동복구 미부여. 헤드유닛에 ADB를 연결한 터미널에서 아래 명령을 한 번 실행하면 절전·재부팅 후 접근성을 자동으로 복구합니다.\n$adbCommand"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (secureSettingsGranted) tokens.successText else tokens.warningText
                     )
                 }
+                OutlinedButton(
+                    onClick = {
+                        shareScope.launch {
+                            adbShareStatus = shareTextFileOverBluetooth(
+                                context, "dudufix-adb-accessibility.txt", "$adbCommand\n"
+                            )
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = tokens.controlMd)
+                ) {
+                    Text("ADB 등록 명령 블루투스로 보내기")
+                }
+                adbShareStatus?.let { Text(it, color = tokens.textSecondary) }
                 Text(
                     text = "${config.pipLaunchMode.labelKo} · 오버레이 권한 ${if (overlayGranted) "허용됨" else "미허용"}",
                     style = MaterialTheme.typography.bodyMedium,
