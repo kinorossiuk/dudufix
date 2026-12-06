@@ -1,6 +1,8 @@
 package com.dudufix.cockpit.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -298,7 +300,7 @@ private fun PipLaunchStatus(
                     Text(if (failed) "다시 시도" else "듀얼 PIP 실행")
                 }
                 OutlinedButton(onClick = { onOpenSettings(failed) }) {
-                    Text(if (failed) "테스트 설정" else "설정")
+                    Text(if (result is SplitLaunchResult.NeedsAccessibilityPermission) "권한 설정" else if (failed) "배치 설정" else "설정")
                 }
             }
             if (BuildConfig.PIP_DIAGNOSTICS && failed) {
@@ -418,7 +420,12 @@ private fun DiagnosticsAndSettingsPanel(
     var rightPkgInput by remember(config.rightPackage) { mutableStateOf(config.rightPackage) }
     var showRatioConfirmDialog by remember { mutableStateOf(false) }
     var layoutChangedInSettings by remember { mutableStateOf(false) }
-    var testMode by rememberSaveable(openTestSettings) { mutableStateOf(openTestSettings) }
+    var category by rememberSaveable(openTestSettings) {
+        mutableStateOf(
+            if (openTestSettings && splitResult is SplitLaunchResult.NeedsAccessibilityPermission) SettingsCategory.DEVICE
+            else SettingsCategory.PIP
+        )
+    }
     val nextRatio = if (config.splitRatio == SplitRatioPreset.RATIO_35_65) {
         SplitRatioPreset.RATIO_50_50
     } else {
@@ -468,862 +475,828 @@ private fun DiagnosticsAndSettingsPanel(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.surfaceCard, RoundedCornerShape(tokens.radiusStage))
-            .border(tokens.borderThin, tokens.borderDefault, RoundedCornerShape(tokens.radiusStage))
-            .padding(tokens.space5)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(tokens.space4)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    val pipSettings: @Composable (Modifier) -> Unit = { modifier ->
+        SettingsCard(
+            title = "PIP 배치",
+            subtitle = if (config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
+                "자유창 PIP"
+            } else {
+                "Android 시스템 분할 · 분할선에서 비율 조절"
+            },
+            modifier = modifier
         ) {
-            Text(
-                text = "설정",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineMedium,
-                color = tokens.textPrimary
-            )
-            Spacer(modifier = Modifier.width(tokens.space3))
-            Button(
-                onClick = handleCloseSettings,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = tokens.actionPrimary,
-                    contentColor = tokens.textOnAction
-                )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                verticalArrangement = Arrangement.spacedBy(tokens.space2)
             ) {
-                Text("주행으로 돌아가기")
-            }
-        }
-
-        SettingsModePicker(testMode = testMode, onModeChanged = { testMode = it })
-
-        val pipSettings: @Composable (Modifier) -> Unit = { modifier ->
-            SettingsCard(
-                title = "PIP 배치",
-                subtitle = if (config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
-                    "자유창 PIP"
-                } else {
-                    "Android 시스템 분할 · 분할선에서 비율 조절"
-                },
-                modifier = modifier
-            ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                OutlinedButton(
+                    onClick = {
+                        if (overlayGranted) {
+                            val enabled = !config.hudEnabled
+                            prefs.setHudEnabled(enabled)
+                            onConfigChanged(prefs.load())
+                            DudufixHudOverlayService.startOrUpdate(
+                                context,
+                                if (enabled) DudufixHudOverlayService.ACTION_SHOW_HUD
+                                else DudufixHudOverlayService.ACTION_HIDE_HUD
+                            )
+                        } else {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                 ) {
+                    Text(
+                        if (!overlayGranted) "HUD 권한 허용" else if (config.hudEnabled) "주행 HUD 켜짐" else "주행 HUD 꺼짐",
+                        color = tokens.textPrimary
+                    )
+                }
+                if (config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
                     OutlinedButton(
-                        onClick = {
-                            if (overlayGranted) {
-                                val enabled = !config.hudEnabled
-                                prefs.setHudEnabled(enabled)
-                                onConfigChanged(prefs.load())
-                                DudufixHudOverlayService.startOrUpdate(
-                                    context,
-                                    if (enabled) DudufixHudOverlayService.ACTION_SHOW_HUD
-                                    else DudufixHudOverlayService.ACTION_HIDE_HUD
-                                )
-                            } else {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                )
-                            }
-                        },
+                        onClick = { showRatioConfirmDialog = true },
                         modifier = Modifier.heightIn(min = tokens.controlMd),
                         border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                     ) {
+                        Text("비율 ${config.splitRatio.label}", color = tokens.textPrimary)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        prefs.swapPackages()
+                        SplitScreenOrchestrator.clearStatus(prefs)
+                        layoutChangedInSettings = true
+                        onConfigChanged(prefs.load())
+                        if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
+                    },
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("좌우 전환", color = tokens.textPrimary)
+                }
+            }
+        }
+    }
+    val obdSettings: @Composable (Modifier) -> Unit = { modifier ->
+        val connectionStatus = if (obdState.status == ObdConnectionStatus.IDLE) "미연결" else obdState.status.labelKo
+        val deviceStatus = listOf(connectionStatus, obdState.deviceName, obdState.transportLabel)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+        SettingsCard(title = "OBD 연결", subtitle = deviceStatus, modifier = modifier) {
+            if (!obdState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = obdState.errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.errorText
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                verticalArrangement = Arrangement.spacedBy(tokens.space2)
+            ) {
+                Button(
+                    onClick = { ObdCoolantManager.startScan(context) },
+                    enabled = obdState.status != ObdConnectionStatus.SCANNING,
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.actionPrimary,
+                        contentColor = tokens.textOnAction,
+                        disabledContainerColor = tokens.surfaceDisabled,
+                        disabledContentColor = tokens.textDisabled
+                    )
+                ) {
+                    SettingsActionIcon(CockpitVectors.Bluetooth)
+                    Text(if (obdState.status == ObdConnectionStatus.SCANNING) "스캔 중..." else "DUDU OBD 검색")
+                }
+
+                if (!btGranted) {
+                    OutlinedButton(onClick = onRequestPermissions) {
+                        Text("BT/위치 권한 요청")
+                    }
+                }
+                if (obdState.deviceAddress.isNotBlank()) {
+                    Button(
+                        onClick = onRequestDisconnectObd,
+                        modifier = Modifier.heightIn(min = tokens.controlMd),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.actionDestructive,
+                            contentColor = tokens.textOnAction
+                        )
+                    ) {
+                        Text("OBD 연결 해제")
+                    }
+                }
+            }
+            discoveredDevices.forEach { dev ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(tokens.surfaceRaised, RoundedCornerShape(tokens.radiusCard))
+                        .border(tokens.borderThin, tokens.borderDefault, RoundedCornerShape(tokens.radiusCard))
+                        .padding(tokens.space3),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(dev.name, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                         Text(
-                            if (!overlayGranted) "HUD 권한 허용" else if (config.hudEnabled) "주행 HUD 켜짐" else "주행 HUD 꺼짐",
-                            color = tokens.textPrimary
+                            "${dev.address} · ${if (dev.isBleLikely) "BLE GATT" else "Classic SPP"} · RSSI ${dev.rssi}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
                         )
                     }
-                    if (config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
-                        OutlinedButton(
-                            onClick = { showRatioConfirmDialog = true },
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
-                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                        ) {
-                            Text("비율 ${config.splitRatio.label}", color = tokens.textPrimary)
+                    Button(
+                        onClick = {
+                            prefs.setObdDevice(dev.address, dev.name)
+                            val updated = prefs.load()
+                            ObdCoolantManager.updateConfig(updated)
+                            onConfigChanged(updated)
+                            ObdCoolantManager.connect(context, dev.address, dev.name, config.obdMode)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.actionPrimary,
+                            contentColor = tokens.textOnAction
+                        )
+                    ) {
+                        Text("연결")
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsNavigation(category, isWide, onCategoryChanged = { category = it }, onClose = handleCloseSettings) {
+        when (category) {
+            SettingsCategory.PIP -> {
+                SplitLaunchFeedbackBanner(
+                    result = splitResult,
+                    onOpenAccessibility = {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                )
+                SettingsCard(
+                    title = "PIP 실행 방식",
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        PipLaunchMode.entries.forEach { mode ->
+                            val selected = config.pipLaunchMode == mode
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setPipLaunchMode(mode)
+                                    SplitScreenOrchestrator.clearStatus(prefs)
+                                    layoutChangedInSettings = true
+                                    onConfigChanged(prefs.load())
+                                    if (overlayGranted) {
+                                        DudufixHudOverlayService.startOrUpdate(context)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
+                                )
+                            ) {
+                                Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            }
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            prefs.swapPackages()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        Button(onClick = onLaunchPip, modifier = Modifier.heightIn(min = tokens.controlLg)) {
+                        SettingsActionIcon(CockpitVectors.SplitPane)
+                            Text("듀얼 PIP 실행")
+                        }
+                        if (!splitAccessible || !overlayGranted || !secureSettingsGranted) {
+                            OutlinedButton(onClick = { category = SettingsCategory.DEVICE }, modifier = Modifier.heightIn(min = tokens.controlLg)) {
+                            SettingsActionIcon(CockpitVectors.Shield)
+                                Text("권한 설정")
+                            }
+                        }
+                        if (BuildConfig.PIP_DIAGNOSTICS) {
+                            PipDiagnosticsExportButton()
+                        }
+                    }
+                }
+                pipSettings(Modifier.fillMaxWidth())
+                SettingsCard(title = "자동 실행", modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space4),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        LabeledSwitchRow(
+                            label = "앱을 열 때",
+                            checked = config.autoLaunchOnAppOpen,
+                            onCheckedChange = { enabled ->
+                                prefs.setAutoLaunchOnAppOpen(enabled)
+                                onConfigChanged(prefs.load())
+                            }
+                        )
+                        LabeledSwitchRow(
+                            label = "기기 부팅 후",
+                            checked = config.autoLaunchOnBoot,
+                            onCheckedChange = { boot ->
+                                prefs.setAutoLaunch(boot, config.autoLaunchOnWake)
+                                onConfigChanged(prefs.load())
+                            }
+                        )
+                        LabeledSwitchRow(
+                            label = "절전 복귀 후",
+                            checked = config.autoLaunchOnWake,
+                            onCheckedChange = { wake ->
+                                prefs.setAutoLaunch(config.autoLaunchOnBoot, wake)
+                                onConfigChanged(prefs.load())
+                            }
+                        )
+                    }
+
+                }
+                SettingsDisclosure("좌우 앱 패키지") {
+                    val savePackages = {
+                        if (!packageValidationError) {
+                            prefs.updatePackages(leftPkgInput, rightPkgInput)
                             SplitScreenOrchestrator.clearStatus(prefs)
                             layoutChangedInSettings = true
                             onConfigChanged(prefs.load())
                             if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
-                        },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("좌우 전환", color = tokens.textPrimary)
+                        }
                     }
-                    if (BuildConfig.PIP_DIAGNOSTICS) {
-                        PipDiagnosticsExportButton()
+                    val saveBtnColors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.actionPrimary,
+                        contentColor = tokens.textOnAction,
+                        disabledContainerColor = tokens.surfaceDisabled,
+                        disabledContentColor = tokens.textDisabled
+                    )
+                    if (isWide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(tokens.space3)
+                        ) {
+                            OutlinedTextField(
+                                value = leftPkgInput,
+                                onValueChange = { leftPkgInput = it },
+                                label = { Text("좌측 앱 패키지 (유튜브 뮤직)") },
+                                isError = leftPkgInput.isBlank(),
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = rightPkgInput,
+                                onValueChange = { rightPkgInput = it },
+                                label = { Text("우측 앱 패키지 (네이버지도)") },
+                                isError = rightPkgInput.isBlank(),
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            Button(
+                                onClick = savePackages,
+                                enabled = !packageValidationError,
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .heightIn(min = tokens.controlMd),
+                                colors = saveBtnColors
+                            ) {
+                                Text("저장")
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                        ) {
+                            OutlinedTextField(
+                                value = leftPkgInput,
+                                onValueChange = { leftPkgInput = it },
+                                label = { Text("좌측 앱 패키지 (유튜브 뮤직)") },
+                                isError = leftPkgInput.isBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = rightPkgInput,
+                                onValueChange = { rightPkgInput = it },
+                                label = { Text("우측 앱 패키지 (네이버지도)") },
+                                isError = rightPkgInput.isBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Button(
+                                onClick = savePackages,
+                                enabled = !packageValidationError,
+                                modifier = Modifier.heightIn(min = tokens.controlMd),
+                                colors = saveBtnColors
+                            ) {
+                                Text("저장")
+                            }
+                        }
                     }
                 }
             }
-        }
-        val obdSettings: @Composable (Modifier) -> Unit = { modifier ->
-            val connectionStatus = if (obdState.status == ObdConnectionStatus.IDLE) "미연결" else obdState.status.labelKo
-            val deviceStatus = listOf(connectionStatus, obdState.deviceName, obdState.transportLabel)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-            SettingsCard(title = "OBD 연결", subtitle = deviceStatus, modifier = modifier) {
-                if (!obdState.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = obdState.errorMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.errorText
-                    )
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    Button(
-                        onClick = { ObdCoolantManager.startScan(context) },
-                        enabled = obdState.status != ObdConnectionStatus.SCANNING,
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tokens.actionPrimary,
-                            contentColor = tokens.textOnAction,
-                            disabledContainerColor = tokens.surfaceDisabled,
-                            disabledContentColor = tokens.textDisabled
-                        )
+            SettingsCategory.OBD -> {
+                obdSettings(Modifier.fillMaxWidth())
+                SettingsDisclosure("OBD 연결·수온 테스트") {
+                    Text("OBD 연결 모드", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
-                        Text(
-                            if (obdState.status == ObdConnectionStatus.SCANNING) "스캔 중..." else "DUDU OBD 검색"
-                        )
-                    }
-
-                    if (!btGranted) {
-                        OutlinedButton(onClick = onRequestPermissions) {
-                            Text("BT/위치 권한 요청")
+                        ObdConnectionMode.entries.forEach { mode ->
+                            val selected = config.obdMode == mode
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setObdMode(mode)
+                                    val updated = prefs.load()
+                                    ObdCoolantManager.updateConfig(updated)
+                                    onConfigChanged(updated)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
+                                )
+                            ) {
+                                Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            }
                         }
                     }
-                    if (obdState.deviceAddress.isNotBlank()) {
-                        Button(
-                            onClick = onRequestDisconnectObd,
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.actionDestructive,
-                                contentColor = tokens.textOnAction
-                            )
-                        ) {
-                            Text("OBD 연결 해제")
-                        }
-                    }
-                }
-                discoveredDevices.forEach { dev ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(tokens.surfaceRaised, RoundedCornerShape(tokens.radiusCard))
-                            .border(tokens.borderThin, tokens.borderDefault, RoundedCornerShape(tokens.radiusCard))
+                            .background(tokens.infoBg, RoundedCornerShape(tokens.radiusCard))
+                            .border(tokens.borderThin, tokens.infoBorder, RoundedCornerShape(tokens.radiusCard))
                             .padding(tokens.space3),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(dev.name, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
-                            Text(
-                                "${dev.address} · ${if (dev.isBleLikely) "BLE GATT" else "Classic SPP"} · RSSI ${dev.rssi}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                prefs.setObdDevice(dev.address, dev.name)
-                                val updated = prefs.load()
-                                ObdCoolantManager.updateConfig(updated)
-                                onConfigChanged(updated)
-                                ObdCoolantManager.connect(context, dev.address, dev.name, config.obdMode)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.actionPrimary,
-                                contentColor = tokens.textOnAction
-                            )
-                        ) {
-                            Text("연결")
-                        }
+                        Icon(
+                            imageVector = CockpitVectors.Bluetooth,
+                            contentDescription = null,
+                            tint = tokens.infoIcon,
+                            modifier = Modifier.size(tokens.iconMd)
+                        )
+                        Text(
+                            text = "DUDU 기본 OBD에 연결되어 있다면 DUDU OS의 기기 연결 설정에서 먼저 연결을 해제하세요.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.infoText
+                        )
                     }
-                }
-            }
-        }
-        if (!testMode) {
-            if (isWide) {
-                Row(horizontalArrangement = Arrangement.spacedBy(tokens.space3)) {
-                    pipSettings(Modifier.weight(1f))
-                    obdSettings(Modifier.weight(1f))
-                }
-            } else {
-                pipSettings(Modifier.fillMaxWidth())
-                obdSettings(Modifier.fillMaxWidth())
-            }
-
-            SettingsDisclosure("자동 실행") {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space4),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    LabeledSwitchRow(
-                        label = "앱을 열 때",
-                        checked = config.autoLaunchOnAppOpen,
-                        onCheckedChange = { enabled ->
-                            prefs.setAutoLaunchOnAppOpen(enabled)
-                            onConfigChanged(prefs.load())
-                        }
-                    )
-                    LabeledSwitchRow(
-                        label = "기기 부팅 후",
-                        checked = config.autoLaunchOnBoot,
-                        onCheckedChange = { boot ->
-                            prefs.setAutoLaunch(boot, config.autoLaunchOnWake)
-                            onConfigChanged(prefs.load())
-                        }
-                    )
-                    LabeledSwitchRow(
-                        label = "절전 복귀 후",
-                        checked = config.autoLaunchOnWake,
-                        onCheckedChange = { wake ->
-                            prefs.setAutoLaunch(config.autoLaunchOnBoot, wake)
-                            onConfigChanged(prefs.load())
-                        }
-                    )
-                }
-
-                if (!config.autoLaunchOnAppOpen) {
-                    OutlinedButton(onClick = onLaunchPip) {
-                        Text("듀얼 PIP 실행")
-                    }
-                }
-            }
-            VoiceSettingsPanel(prefs)
-            SettingsDisclosure("날씨·야간 모드") {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space3),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    Text(
-                        "날씨 기준 도시 (GPS 미수신 시 대체) · 현재: ${weatherState.cityLabel}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.textPrimary
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            DudufixHudOverlayService.startOrUpdate(
-                                context,
-                                DudufixHudOverlayService.ACTION_REFRESH_WEATHER
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                    Text("OBD 수온 테스트", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
-                        Text("날씨 새로고침", color = tokens.textPrimary)
+                        OutlinedButton(
+                            onClick = { ObdCoolantManager.simulateCoolant(48) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("48°C 테스트", color = tokens.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { ObdCoolantManager.simulateCoolant(88) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("88°C 테스트", color = tokens.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { ObdCoolantManager.simulateCoolant(108) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("108°C 테스트", color = tokens.textPrimary)
+                        }
+
+                    }
+                    if (obdState.isSimulated) {
+                        TextButton(onClick = { ObdCoolantManager.simulateCoolant(null) }) {
+                            Text("수온 테스트 종료")
+                        }
                     }
                 }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    WeatherCodeMapper.KOREAN_CITIES.forEach { city ->
-                        val selected = config.fallbackCityKey == city.key
+                SettingsDisclosure("OBD 고장코드 진단") {
+                    ObdDiagnosticsPanel(
+                        canDiagnose = obdState.supportsDiagnosis && config.obdMode != ObdConnectionMode.SIMULATION
+                    )
+                }
+            }
+            SettingsCategory.DISPLAY -> {
+                SettingsCard(title = "날씨·야간 모드", modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space3),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        Text(
+                            "날씨 기준 도시 (GPS 미수신 시 대체) · 현재: ${weatherState.cityLabel}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = tokens.textPrimary
+                        )
                         OutlinedButton(
                             onClick = {
-                                prefs.setFallbackCityKey(city.key)
-                                onConfigChanged(prefs.load())
                                 DudufixHudOverlayService.startOrUpdate(
                                     context,
                                     DudufixHudOverlayService.ACTION_REFRESH_WEATHER
                                 )
                             },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                         ) {
-                            Text(city.nameKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            Text("날씨 새로고침", color = tokens.textPrimary)
                         }
                     }
-                }
-                Text(
-                    "화면 테마",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = tokens.textPrimary
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        val selected = config.themeMode == mode
-                        OutlinedButton(
-                            onClick = {
-                                prefs.setThemeMode(mode)
-                                val updated = prefs.load()
-                                onConfigChanged(updated)
-                                HeadlightNightMonitor.refreshFromPrefs(context)
-                                DudufixHudOverlayService.startOrUpdate(context)
-                            },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
-                        ) {
-                            Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                        }
-                    }
-                }
-                LabeledSwitchRow(
-                    label = "네이버지도 야간모드 연동",
-                    checked = config.syncSystemNightOnBrightness,
-                    onCheckedChange = { syncSys ->
-                        prefs.setHeadlightOptions(
-                            config.fytBrightnessDetect,
-                            config.illBrightnessThreshold,
-                            syncSys,
-                            config.nightDimmerPercent
-                        )
-                        onConfigChanged(prefs.load())
-                        HeadlightNightMonitor.refreshFromPrefs(context)
-                    }
-                )
-                Text(
-                    "미등에 맞춰 Android 테마를 바꿉니다. 네이버지도 화면 테마는 기기 설정을 따르도록 선택하세요.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary
-                )
-            }
-            OtaSettingsPanel(prefs)
-        } else {
-            SplitLaunchFeedbackBanner(
-                result = splitResult,
-                onOpenAccessibility = {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-            )
-            SettingsCard(
-                title = "PIP 배치 테스트",
-                subtitle = "현재 선택 · ${config.pipLaunchMode.labelKo}",
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Button(onClick = onLaunchPip) { Text("듀얼 PIP 실행") }
-                if (BuildConfig.PIP_DIAGNOSTICS) {
-                    PipDiagnosticsExportButton()
-                }
-                Text("PIP 실행 방식", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    PipLaunchMode.entries.forEach { mode ->
-                        val selected = config.pipLaunchMode == mode
-                        OutlinedButton(
-                            onClick = {
-                                prefs.setPipLaunchMode(mode)
-                                SplitScreenOrchestrator.clearStatus(prefs)
-                                layoutChangedInSettings = true
-                                onConfigChanged(prefs.load())
-                                if (overlayGranted) {
-                                    DudufixHudOverlayService.startOrUpdate(context)
-                                }
-                            },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
-                        ) {
-                            Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                        }
-                    }
-                }
-            }
-            SettingsDisclosure("좌우 앱 패키지") {
-                val savePackages = {
-                    if (!packageValidationError) {
-                        prefs.updatePackages(leftPkgInput, rightPkgInput)
-                        SplitScreenOrchestrator.clearStatus(prefs)
-                        layoutChangedInSettings = true
-                        onConfigChanged(prefs.load())
-                        if (overlayGranted) DudufixHudOverlayService.startOrUpdate(context)
-                    }
-                }
-                val saveBtnColors = ButtonDefaults.buttonColors(
-                    containerColor = tokens.actionPrimary,
-                    contentColor = tokens.textOnAction,
-                    disabledContainerColor = tokens.surfaceDisabled,
-                    disabledContentColor = tokens.textDisabled
-                )
-                if (isWide) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(tokens.space3)
-                    ) {
-                        OutlinedTextField(
-                            value = leftPkgInput,
-                            onValueChange = { leftPkgInput = it },
-                            label = { Text("좌측 앱 패키지 (유튜브 뮤직)") },
-                            isError = leftPkgInput.isBlank(),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = rightPkgInput,
-                            onValueChange = { rightPkgInput = it },
-                            label = { Text("우측 앱 패키지 (네이버지도)") },
-                            isError = rightPkgInput.isBlank(),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true
-                        )
-                        Button(
-                            onClick = savePackages,
-                            enabled = !packageValidationError,
-                            modifier = Modifier
-                                .align(Alignment.CenterVertically)
-                                .heightIn(min = tokens.controlMd),
-                            colors = saveBtnColors
-                        ) {
-                            Text("저장")
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
                         verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
-                        OutlinedTextField(
-                            value = leftPkgInput,
-                            onValueChange = { leftPkgInput = it },
-                            label = { Text("좌측 앱 패키지 (유튜브 뮤직)") },
-                            isError = leftPkgInput.isBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = rightPkgInput,
-                            onValueChange = { rightPkgInput = it },
-                            label = { Text("우측 앱 패키지 (네이버지도)") },
-                            isError = rightPkgInput.isBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                        Button(
-                            onClick = savePackages,
-                            enabled = !packageValidationError,
-                            modifier = Modifier.heightIn(min = tokens.controlMd),
-                            colors = saveBtnColors
-                        ) {
-                            Text("저장")
+                        WeatherCodeMapper.KOREAN_CITIES.forEach { city ->
+                            val selected = config.fallbackCityKey == city.key
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setFallbackCityKey(city.key)
+                                    onConfigChanged(prefs.load())
+                                    DudufixHudOverlayService.startOrUpdate(
+                                        context,
+                                        DudufixHudOverlayService.ACTION_REFRESH_WEATHER
+                                    )
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
+                                )
+                            ) {
+                                Text(city.nameKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            }
                         }
                     }
-                }
-            }
-            SettingsDisclosure("OBD 연결·수온 테스트") {
-                Text("OBD 연결 모드", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    ObdConnectionMode.entries.forEach { mode ->
-                        val selected = config.obdMode == mode
-                        OutlinedButton(
-                            onClick = {
-                                prefs.setObdMode(mode)
-                                val updated = prefs.load()
-                                ObdCoolantManager.updateConfig(updated)
-                                onConfigChanged(updated)
-                            },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
-                        ) {
-                            Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(tokens.infoBg, RoundedCornerShape(tokens.radiusCard))
-                        .border(tokens.borderThin, tokens.infoBorder, RoundedCornerShape(tokens.radiusCard))
-                        .padding(tokens.space3),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = CockpitVectors.Bluetooth,
-                        contentDescription = null,
-                        tint = tokens.infoIcon,
-                        modifier = Modifier.size(tokens.iconMd)
-                    )
                     Text(
-                        text = "DUDU 기본 OBD에 연결되어 있다면 DUDU OS의 기기 연결 설정에서 먼저 연결을 해제하세요.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.infoText
+                        "화면 테마",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.textPrimary
                     )
-                }
-                Text("OBD 수온 테스트", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    OutlinedButton(
-                        onClick = { ObdCoolantManager.simulateCoolant(48) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
-                        Text("48°C 테스트", color = tokens.textPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = { ObdCoolantManager.simulateCoolant(88) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("88°C 테스트", color = tokens.textPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = { ObdCoolantManager.simulateCoolant(108) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("108°C 테스트", color = tokens.textPrimary)
-                    }
-
-                }
-                if (obdState.isSimulated) {
-                    TextButton(onClick = { ObdCoolantManager.simulateCoolant(null) }) {
-                        Text("수온 테스트 종료")
-                    }
-                }
-                obdSettings(Modifier.fillMaxWidth())
-            }
-            SettingsDisclosure("OBD 고장코드 진단") {
-                ObdDiagnosticsPanel(
-                    canDiagnose = obdState.supportsDiagnosis && config.obdMode != ObdConnectionMode.SIMULATION
-                )
-            }
-            SettingsDisclosure("미등·야간 테스트") {
-                Text(
-                    "현재 감지: ${headlightState.source.labelKo} · 화면 밝기 ${headlightState.currentBrightness}/255 (미등 기준 <= ${config.illBrightnessThreshold})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary
-                )
-                Text(
-                    "Android 테마: ${if (headlightState.isSystemNight) "야간" else "주간"} · ${headlightState.systemNightSyncStatus.labelKo}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    OutlinedButton(
-                        onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, true) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("미등 켜짐 테스트", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, false) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("미등 꺼짐 테스트", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, null) },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text("실차 센서 복귀", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
-                    }
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    listOf(90, 115, 140).forEach { threshold ->
-                        val selected = config.illBrightnessThreshold == threshold
-                        OutlinedButton(
-                            onClick = {
-                                prefs.setHeadlightOptions(
-                                    config.fytBrightnessDetect,
-                                    threshold,
-                                    config.syncSystemNightOnBrightness,
-                                    config.nightDimmerPercent
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = config.themeMode == mode
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setThemeMode(mode)
+                                    val updated = prefs.load()
+                                    onConfigChanged(updated)
+                                    HeadlightNightMonitor.refreshFromPrefs(context)
+                                    DudufixHudOverlayService.startOrUpdate(context)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
                                 )
-                                onConfigChanged(prefs.load())
-                                HeadlightNightMonitor.refreshFromPrefs(context)
-                            },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
-                        ) {
-                            Text("밝기 기준 <= $threshold", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            ) {
+                                Text(mode.labelKo, style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            }
                         }
                     }
-                    listOf(0, 15, 30).forEach { dimmer ->
-                        val selected = config.nightDimmerPercent == dimmer
-                        OutlinedButton(
-                            onClick = {
-                                prefs.setHeadlightOptions(
-                                    config.fytBrightnessDetect,
-                                    config.illBrightnessThreshold,
-                                    config.syncSystemNightOnBrightness,
-                                    dimmer
-                                )
-                                onConfigChanged(prefs.load())
-                                DudufixHudOverlayService.startOrUpdate(context)
-                            },
-                            modifier = Modifier
-                                .heightIn(min = tokens.controlMd)
-                                .semantics { this.selected = selected },
-                            border = BorderStroke(
-                                tokens.borderThin,
-                                if (selected) tokens.selectedBorder else tokens.borderStrong
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (selected) tokens.selectedBg else Color.Transparent
-                            )
-                        ) {
-                            Text(
-                                if (dimmer == 0) "야간 디머 꺼짐" else "야간 디머 $dimmer%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textPrimary
-                            )
-                        }
-                    }
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space4),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
                     LabeledSwitchRow(
-                        label = "FYT 밝기 감쇠로 미등 감지",
-                        checked = config.fytBrightnessDetect,
-                        onCheckedChange = { detect ->
+                        label = "네이버지도 야간모드 연동",
+                        checked = config.syncSystemNightOnBrightness,
+                        onCheckedChange = { syncSys ->
                             prefs.setHeadlightOptions(
-                                detect,
+                                config.fytBrightnessDetect,
                                 config.illBrightnessThreshold,
-                                config.syncSystemNightOnBrightness,
+                                syncSys,
                                 config.nightDimmerPercent
                             )
                             onConfigChanged(prefs.load())
                             HeadlightNightMonitor.refreshFromPrefs(context)
                         }
                     )
-                    LabeledSwitchRow(
-                        label = "24시간 시계",
-                        checked = config.use24Hour,
-                        onCheckedChange = { use24 ->
-                            prefs.setUse24Hour(use24)
-                            onConfigChanged(prefs.load())
-                            DudufixHudOverlayService.startOrUpdate(context)
-                        }
+                    Text(
+                        "미등에 맞춰 Android 테마를 바꿉니다. 네이버지도 화면 테마는 기기 설정을 따르도록 선택하세요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
                     )
                 }
-            }
-            SettingsDisclosure("기기 권한·복구") {
-                val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
-                val shareScope = rememberCoroutineScope()
-                var adbShareStatus by remember { mutableStateOf<String?>(null) }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space2)
-                ) {
-                    OutlinedButton(
-                        onClick = onRequestPermissions,
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text(
-                            if (btGranted) "BT/위치 권한 확인됨" else "BT/위치 권한 요청",
-                            color = tokens.textPrimary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            context.startActivity(
-                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text(
-                            if (splitAccessible) "접근성 분할 서비스 활성" else "접근성 분할 서비스 켜기",
-                            color = tokens.textPrimary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            context.startActivity(
-                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                    ) {
-                        Text(
-                            if (mediaListenerEnabled) "미디어 알림 권한 활성" else "유튜브 뮤직 제어 권한",
-                            color = tokens.textPrimary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (!batteryIgnored) {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}")
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
-                        modifier = Modifier.heightIn(min = tokens.controlMd),
-                        border = BorderStroke(
-                            tokens.borderThin,
-                            if (batteryIgnored) tokens.successBorder else tokens.borderStrong
-                        )
-                    ) {
-                        Text(
-                            if (batteryIgnored) "배터리 최적화 제외됨" else "배터리 최적화 제외",
-                            color = tokens.textPrimary
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (secureSettingsGranted) tokens.successBg else tokens.warningBg,
-                            RoundedCornerShape(tokens.radiusCard)
-                        )
-                        .border(
-                            tokens.borderThin,
-                            if (secureSettingsGranted) tokens.successBorder else tokens.warningBorder,
-                            RoundedCornerShape(tokens.radiusCard)
-                        )
-                        .padding(tokens.space3),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space2),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = CockpitVectors.SplitPane,
-                        contentDescription = null,
-                        tint = if (secureSettingsGranted) tokens.successIcon else tokens.warningIcon,
-                        modifier = Modifier.size(tokens.iconMd)
+                SettingsDisclosure("미등·야간 테스트") {
+                    Text(
+                        "현재 감지: ${headlightState.source.labelKo} · 화면 밝기 ${headlightState.currentBrightness}/255 (미등 기준 <= ${config.illBrightnessThreshold})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
                     )
                     Text(
-                        text = if (secureSettingsGranted) {
-                            "ADB 접근성 자동복구(WRITE_SECURE_SETTINGS) 활성됨: FYT 절전/재부팅 후 접근성이 꺼져도 자동으로 다시 켭니다."
-                        } else {
-                            "ADB 접근성 자동복구 미부여. 헤드유닛에 ADB를 연결한 터미널에서 아래 명령을 한 번 실행하면 절전·재부팅 후 접근성을 자동으로 복구합니다.\n$adbCommand"
-                        },
+                        "Android 테마: ${if (headlightState.isSystemNight) "야간" else "주간"} · ${headlightState.systemNightSyncStatus.labelKo}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (secureSettingsGranted) tokens.successText else tokens.warningText
+                        color = tokens.textSecondary
                     )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        OutlinedButton(
+                            onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, true) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("미등 켜짐 테스트", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, false) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("미등 꺼짐 테스트", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { HeadlightNightMonitor.setSimulatedHeadlights(context, null) },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text("실차 센서 복귀", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        listOf(90, 115, 140).forEach { threshold ->
+                            val selected = config.illBrightnessThreshold == threshold
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setHeadlightOptions(
+                                        config.fytBrightnessDetect,
+                                        threshold,
+                                        config.syncSystemNightOnBrightness,
+                                        config.nightDimmerPercent
+                                    )
+                                    onConfigChanged(prefs.load())
+                                    HeadlightNightMonitor.refreshFromPrefs(context)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
+                                )
+                            ) {
+                                Text("밝기 기준 <= $threshold", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                            }
+                        }
+                        listOf(0, 15, 30).forEach { dimmer ->
+                            val selected = config.nightDimmerPercent == dimmer
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.setHeadlightOptions(
+                                        config.fytBrightnessDetect,
+                                        config.illBrightnessThreshold,
+                                        config.syncSystemNightOnBrightness,
+                                        dimmer
+                                    )
+                                    onConfigChanged(prefs.load())
+                                    DudufixHudOverlayService.startOrUpdate(context)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = tokens.controlMd)
+                                    .semantics { this.selected = selected },
+                                border = BorderStroke(
+                                    tokens.borderThin,
+                                    if (selected) tokens.selectedBorder else tokens.borderStrong
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) tokens.selectedBg else Color.Transparent
+                                )
+                            ) {
+                                Text(
+                                    if (dimmer == 0) "야간 디머 꺼짐" else "야간 디머 $dimmer%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space4),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        LabeledSwitchRow(
+                            label = "FYT 밝기 감쇠로 미등 감지",
+                            checked = config.fytBrightnessDetect,
+                            onCheckedChange = { detect ->
+                                prefs.setHeadlightOptions(
+                                    detect,
+                                    config.illBrightnessThreshold,
+                                    config.syncSystemNightOnBrightness,
+                                    config.nightDimmerPercent
+                                )
+                                onConfigChanged(prefs.load())
+                                HeadlightNightMonitor.refreshFromPrefs(context)
+                            }
+                        )
+                        LabeledSwitchRow(
+                            label = "24시간 시계",
+                            checked = config.use24Hour,
+                            onCheckedChange = { use24 ->
+                                prefs.setUse24Hour(use24)
+                                onConfigChanged(prefs.load())
+                                DudufixHudOverlayService.startOrUpdate(context)
+                            }
+                        )
+                    }
                 }
-                OutlinedButton(
-                    onClick = {
-                        shareScope.launch {
-                            adbShareStatus = shareTextFileOverBluetooth(
-                                context, "dudufix-adb-accessibility.txt", "$adbCommand\n"
+            }
+            SettingsCategory.VOICE -> {
+                SettingsCard(title = "음성 제어", modifier = Modifier.fillMaxWidth()) {
+                    VoiceSettingsPanel(prefs)
+                }
+            }
+            SettingsCategory.DEVICE -> {
+                SettingsCard(title = "기기 권한·복구", modifier = Modifier.fillMaxWidth()) {
+                    val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
+                    val shareScope = rememberCoroutineScope()
+                    var adbShareStatus by remember { mutableStateOf<String?>(null) }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRequestPermissions,
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text(
+                                if (btGranted) "BT/위치 권한 확인됨" else "BT/위치 권한 요청",
+                                color = tokens.textPrimary
                             )
                         }
-                    },
-                    modifier = Modifier.heightIn(min = tokens.controlMd)
-                ) {
-                    Text("ADB 등록 명령 블루투스로 보내기")
-                }
-                adbShareStatus?.let { Text(it, color = tokens.textSecondary) }
-                Text(
-                    text = "${config.pipLaunchMode.labelKo} · 오버레이 권한 ${if (overlayGranted) "허용됨" else "미허용"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.textSecondary
-                )
-            }
-        }
-    }
-}
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text(
+                                if (splitAccessible) "접근성 분할 서비스 활성" else "접근성 분할 서비스 켜기",
+                                color = tokens.textPrimary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            Text(
+                                if (mediaListenerEnabled) "미디어 알림 권한 활성" else "유튜브 뮤직 제어 권한",
+                                color = tokens.textPrimary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (!batteryIgnored) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlMd),
+                            border = BorderStroke(
+                                tokens.borderThin,
+                                if (batteryIgnored) tokens.successBorder else tokens.borderStrong
+                            )
+                        ) {
+                            Text(
+                                if (batteryIgnored) "배터리 최적화 제외됨" else "배터리 최적화 제외",
+                                color = tokens.textPrimary
+                            )
+                        }
+                    }
 
-@Composable
-private fun SettingsModePicker(testMode: Boolean, onModeChanged: (Boolean) -> Unit) {
-    val tokens = LocalDsTokens.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(tokens.space2)
-    ) {
-        listOf(false to "간편 설정", true to "테스트 설정").forEach { (mode, label) ->
-            val active = testMode == mode
-            OutlinedButton(
-                onClick = { onModeChanged(mode) },
-                modifier = Modifier.weight(1f).semantics { selected = active },
-                border = BorderStroke(tokens.borderThin, if (active) tokens.selectedBorder else tokens.borderStrong),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (active) tokens.selectedBg else Color.Transparent
-                )
-            ) {
-                Text(label, color = tokens.textPrimary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (secureSettingsGranted) tokens.successBg else tokens.warningBg,
+                                RoundedCornerShape(tokens.radiusCard)
+                            )
+                            .border(
+                                tokens.borderThin,
+                                if (secureSettingsGranted) tokens.successBorder else tokens.warningBorder,
+                                RoundedCornerShape(tokens.radiusCard)
+                            )
+                            .padding(tokens.space3),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = CockpitVectors.SplitPane,
+                            contentDescription = null,
+                            tint = if (secureSettingsGranted) tokens.successIcon else tokens.warningIcon,
+                            modifier = Modifier.size(tokens.iconMd)
+                        )
+                        Text(
+                            text = if (secureSettingsGranted) {
+                                "접근성 자동복구 권한이 등록되어 있습니다."
+                            } else {
+                                "절전·재부팅 후 접근성을 복구하려면 헤드유닛에 ADB를 연결하고 등록 명령을 한 번 실행하세요."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (secureSettingsGranted) tokens.successText else tokens.warningText
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space2)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                shareScope.launch {
+                                    adbShareStatus = shareTextFileOverBluetooth(
+                                        context, "dudufix-adb-accessibility.txt", "$adbCommand\n"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlLg)
+                        ) {
+                            SettingsActionIcon(CockpitVectors.Bluetooth)
+                            Text("ADB 명령 보내기")
+                        }
+                        TextButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("ADB 등록 명령", adbCommand))
+                                adbShareStatus = if (clipboard == null) "클립보드를 열 수 없습니다." else "ADB 명령을 복사했습니다."
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlLg)
+                        ) {
+                            Text("명령 복사")
+                        }
+                    }
+                    adbShareStatus?.let { Text(it, color = tokens.textSecondary) }
+                    Text(
+                        text = "${config.pipLaunchMode.labelKo} · 오버레이 권한 ${if (overlayGranted) "허용됨" else "미허용"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
+                    )
+                }
+                OtaSettingsPanel(prefs)
             }
         }
     }
@@ -1332,7 +1305,7 @@ private fun SettingsModePicker(testMode: Boolean, onModeChanged: (Boolean) -> Un
 @Composable
 private fun SettingsCard(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     modifier: Modifier,
     content: @Composable () -> Unit
 ) {
@@ -1345,7 +1318,7 @@ private fun SettingsCard(
         verticalArrangement = Arrangement.spacedBy(tokens.space2)
     ) {
         Text(title, style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary) }
         content()
     }
 }

@@ -144,16 +144,9 @@ internal fun isReinstallMarkerValid(
 internal fun shouldClearOtaServerResult(reflectedUrl: String?, newUrl: String): Boolean =
     reflectedUrl != null && reflectedUrl != newUrl
 
-@Composable
-internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
-    SettingsDisclosure("앱 업데이트") {
-        OtaControls(prefs)
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OtaControls(prefs: CockpitPreferences) {
+internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -360,21 +353,14 @@ private fun OtaControls(prefs: CockpitPreferences) {
         verticalArrangement = Arrangement.spacedBy(tokens.space3)
     ) {
         Text(
-            text = "현재 설치 버전: ${currentName.ifBlank { "-" }} (빌드 $currentCode)",
-            style = MaterialTheme.typography.titleMedium,
+            text = "앱 업데이트",
+            style = MaterialTheme.typography.titleLarge,
             color = tokens.textPrimary
         )
-
-        OutlinedTextField(
-            value = otaUrlInput,
-            onValueChange = {
-                otaUrlInput = it
-                urlError = false
-            },
-            label = { Text("OTA 서버 주소 (version.json 또는 APK URL)") },
-            isError = urlError,
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+        Text(
+            text = "설치 버전 ${currentName.ifBlank { "-" }} (빌드 $currentCode)",
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.textSecondary
         )
 
         FlowRow(
@@ -382,31 +368,6 @@ private fun OtaControls(prefs: CockpitPreferences) {
             horizontalArrangement = Arrangement.spacedBy(tokens.space2),
             verticalArrangement = Arrangement.spacedBy(tokens.space2)
         ) {
-            OutlinedButton(
-                onClick = { saveValidUrl() },
-                enabled = !isChecking && !isDownloading,
-                modifier = Modifier.heightIn(min = tokens.controlMd),
-                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-            ) {
-                Text("주소 저장", color = tokens.textPrimary)
-            }
-
-            OutlinedButton(
-                onClick = {
-                    otaUrlInput = CockpitConfig.DEFAULT_OTA_URL
-                    urlError = false
-                    prefs.setOtaUrl(CockpitConfig.DEFAULT_OTA_URL)
-                    clearStaleServerResult(CockpitConfig.DEFAULT_OTA_URL)
-                    statusTone = OtaStatusTone.INFO
-                    statusMessage = "기본 OTA 주소로 복원했습니다."
-                },
-                enabled = !isChecking && !isDownloading,
-                modifier = Modifier.heightIn(min = tokens.controlMd),
-                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-            ) {
-                Text("기본값 복원", color = tokens.textPrimary)
-            }
-
             OutlinedButton(
                 onClick = startCheckOnly,
                 enabled = !isChecking && !isDownloading,
@@ -422,6 +383,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
                     Spacer(modifier = Modifier.width(tokens.space2))
                     Text("확인 중...", color = tokens.textPrimary)
                 } else {
+                    SettingsActionIcon(CockpitVectors.Refresh)
                     Text("업데이트 확인", color = tokens.textPrimary)
                 }
             }
@@ -437,7 +399,7 @@ private fun OtaControls(prefs: CockpitPreferences) {
             val installButtonLabel = when {
                 isDownloading -> "다운로드 중..."
                 BuildConfig.PIP_DIAGNOSTICS && currentServerUrl == CockpitConfig.DEFAULT_OTA_URL -> "일반 버전 설치"
-                release == null -> "바로 다운로드 및 설치"
+                release == null -> "업데이트 설치"
                 release.versionCode > currentCode -> "다운로드 및 설치 (${release.versionName})"
                 else -> "최신 버전 다시 설치"
             }
@@ -564,6 +526,51 @@ private fun OtaControls(prefs: CockpitPreferences) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = cardTextColor
             )
+        }
+        SettingsDisclosure("OTA 서버 설정") {
+            OutlinedTextField(
+                value = otaUrlInput,
+                onValueChange = {
+                    otaUrlInput = it
+                    urlError = false
+                },
+                label = { Text("OTA 서버 주소 (version.json 또는 APK URL)") },
+                isError = urlError,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(tokens.space2),
+                verticalArrangement = Arrangement.spacedBy(tokens.space2)
+            ) {
+                OutlinedButton(
+                    onClick = { saveValidUrl() },
+                    enabled = !isChecking && !isDownloading,
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("주소 저장", color = tokens.textPrimary)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        otaUrlInput = CockpitConfig.DEFAULT_OTA_URL
+                        urlError = false
+                        prefs.setOtaUrl(CockpitConfig.DEFAULT_OTA_URL)
+                        clearStaleServerResult(CockpitConfig.DEFAULT_OTA_URL)
+                        statusTone = OtaStatusTone.INFO
+                        statusMessage = "기본 OTA 주소로 복원했습니다."
+                    },
+                    enabled = !isChecking && !isDownloading,
+                    modifier = Modifier.heightIn(min = tokens.controlMd),
+                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                ) {
+                    Text("기본값 복원", color = tokens.textPrimary)
+                }
+
+            }
         }
     }
 }

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dudufix Cockpit 1.0.8 미리보기</title>
-  <link rel="stylesheet" href="./theme.css?v=1.0.8" />
+  <title>Dudufix Cockpit 미리보기</title>
+  <link rel="stylesheet" href="./theme.css?v=1.0.16" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -111,247 +111,274 @@
           <h2 class="settings-title" id="settings-title">설정</h2>
           <button type="button" class="btn btn-primary" id="close-diagnostics-btn">주행으로 돌아가기</button>
         </div>
-        <div class="settings-mode-picker" role="group" aria-label="설정 모드">
-          <button type="button" class="btn btn-secondary" data-settings-mode="simple" aria-pressed="true" aria-controls="simple-settings">간편 설정</button>
-          <button type="button" class="btn btn-secondary" data-settings-mode="test" aria-pressed="false" aria-controls="test-settings">테스트 설정</button>
-        </div>
-
-        <div class="settings-content" id="simple-settings">
-          <div class="settings-core-grid" id="obd-simple-slot">
-            <section class="settings-card" aria-labelledby="pip-card-title">
-              <h3 id="pip-card-title">PIP 배치</h3>
-              <p class="settings-hint" id="pip-basic-mode">자유창 PIP</p>
-              <div class="chip-row" role="group" aria-label="PIP 배치">
-                <button type="button" class="btn btn-secondary" id="hud-toggle-btn" aria-pressed="true" aria-controls="telemetry-values">주행 HUD 켜짐</button>
-                <button type="button" class="btn btn-secondary" id="ratio-toggle-btn" aria-haspopup="dialog">비율 50:50</button>
-                <button type="button" class="btn btn-secondary" id="swap-panes-btn">좌우 전환</button>
-              </div>
+        <div class="settings-workspace">
+          <nav class="settings-category-list" aria-label="설정 분류">
+            <button type="button" class="btn btn-secondary settings-category" data-settings-category="pip" aria-pressed="true" aria-controls="settings-pip">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3z M10 5v14" /></svg><span>PIP·실행</span>
+            </button>
+            <button type="button" class="btn btn-secondary settings-category" data-settings-category="obd" aria-pressed="false" aria-controls="settings-obd">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18l-2 9H5z M12 15v6 M8 10h.1m3.9 0h.1m3.9 0h.1" /></svg><span>OBD</span>
+            </button>
+            <button type="button" class="btn btn-secondary settings-category" data-settings-category="display" aria-pressed="false" aria-controls="settings-display">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3z M12 16v5m-4 0h8" /></svg><span>화면·날씨</span>
+            </button>
+            <button type="button" class="btn btn-secondary settings-category" data-settings-category="voice" aria-pressed="false" aria-controls="settings-voice">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6" /></svg><span>음성</span>
+            </button>
+            <button type="button" class="btn btn-secondary settings-category" data-settings-category="device" aria-pressed="false" aria-controls="settings-device">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 4-3 7-8 9-5-2-8-5-8-9V6z m-3 9 2 2 4-4" /></svg><span>앱·권한</span>
+            </button>
+          </nav>
+          <div class="settings-category-body">
+            <section class="settings-content" id="settings-pip" aria-label="PIP·실행">
+              <p class="pip-launch-error" id="test-last-failure" role="status" hidden></p>
+              <section class="settings-card" aria-labelledby="pip-test-title">
+                <h3 id="pip-test-title">PIP 실행 방식</h3>
+                <p class="settings-hint" id="pip-test-mode">현재 선택 · DUDU 자유창 PIP (권장)</p>
+                <div class="chip-row">
+                  <button type="button" class="btn btn-primary" id="pip-test-run-btn">듀얼 PIP 실행</button>
+                  <button type="button" class="btn btn-secondary" id="pip-failure-btn">배치 실패 미리보기</button>
+                </div>
+                <div class="chip-row" role="group" aria-label="PIP 실행 방식">
+                  <button type="button" class="btn btn-secondary pip-mode-btn" data-mode="freeform" aria-pressed="true">DUDU 자유창 PIP (권장)</button>
+                  <button type="button" class="btn btn-secondary pip-mode-btn" data-mode="system" aria-pressed="false">Android 시스템 분할</button>
+                </div>
+              </section>
+              <section class="settings-card" aria-labelledby="pip-card-title">
+                <h3 id="pip-card-title">PIP 배치</h3>
+                <p class="settings-hint" id="pip-basic-mode">자유창 PIP</p>
+                <div class="chip-row" role="group" aria-label="PIP 배치">
+                  <button type="button" class="btn btn-secondary" id="hud-toggle-btn" aria-pressed="true" aria-controls="telemetry-values">주행 HUD 켜짐</button>
+                  <button type="button" class="btn btn-secondary" id="ratio-toggle-btn" aria-haspopup="dialog">비율 50:50</button>
+                  <button type="button" class="btn btn-secondary" id="swap-panes-btn">좌우 전환</button>
+                </div>
+              </section>
+              <details class="settings-disclosure" id="auto-settings" open>
+                <summary>자동 실행</summary>
+                <div class="settings-detail-body">
+                  <div class="settings-switches">
+                    <label><input type="checkbox" role="switch" checked /> 앱을 열 때</label>
+                    <label><input type="checkbox" role="switch" checked /> 기기 부팅 후</label>
+                    <label><input type="checkbox" role="switch" checked /> 절전 복귀 후</label>
+                  </div>
+                </div>
+              </details>
+              <details class="settings-disclosure" id="package-settings">
+                <summary>좌우 앱 패키지</summary>
+                <div class="settings-detail-body">
+                  <form class="settings-package-form" id="split-package-form">
+                    <label class="field-row">
+                      <span class="field-label">좌측 앱 패키지 (유튜브 뮤직)</span>
+                      <input class="text-input" id="left-pkg-input" value="com.google.android.apps.youtube.music" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <label class="field-row">
+                      <span class="field-label">우측 앱 패키지 (네이버지도)</span>
+                      <input class="text-input" id="right-pkg-input" value="com.nhn.android.nmap" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <button class="btn btn-primary" type="submit">저장</button>
+                  </form>
+                  <p class="settings-hint" id="split-package-status" role="status"></p>
+                </div>
+              </details>
             </section>
-            <section class="settings-card" id="obd-connection-card" aria-labelledby="obd-settings-title">
-              <h3 id="obd-settings-title">OBD 연결</h3>
-              <p class="settings-hint" id="obd-connection-info" role="status"><span id="obd-connection-state">미연결</span><span id="obd-connected-device"></span></p>
-              <div class="chip-row">
-                <button type="button" class="btn btn-primary" id="obd-scan-btn" aria-controls="obd-device-list">DUDU OBD 검색</button>
-                <button type="button" class="btn btn-secondary" id="open-obd-diagnostics-btn" aria-controls="obd-diagnostics">고장코드 진단</button>
-                <button type="button" class="btn btn-destructive" id="open-disconnect-modal-btn" hidden>OBD 연결 해제</button>
-              </div>
-              <p class="settings-hint" id="obd-scan-status" role="status"></p>
-              <ul class="obd-device-list" id="obd-device-list" aria-label="검색된 예시 OBD 기기" hidden>
-                <li class="settings-row">
-                  <div><strong>DUDU OBD</strong><p class="settings-hint">BLE GATT</p></div>
-                  <button type="button" class="btn btn-primary obd-connect-btn" data-name="DUDU OBD" data-protocol="BLE GATT" aria-label="DUDU OBD 연결">연결</button>
-                </li>
-                <li class="settings-row">
-                  <div><strong>ELM327</strong><p class="settings-hint">Classic SPP</p></div>
-                  <button type="button" class="btn btn-primary obd-connect-btn" data-name="ELM327" data-protocol="Classic SPP" aria-label="ELM327 연결">연결</button>
-                </li>
-              </ul>
+            <section class="settings-content" id="settings-obd" aria-label="OBD" hidden>
+              <section class="settings-card" id="obd-connection-card" aria-labelledby="obd-settings-title">
+                <h3 id="obd-settings-title">OBD 연결</h3>
+                <p class="settings-hint" id="obd-connection-info" role="status"><span id="obd-connection-state">미연결</span><span id="obd-connected-device"></span></p>
+                <div class="chip-row">
+                  <button type="button" class="btn btn-primary" id="obd-scan-btn" aria-controls="obd-device-list">DUDU OBD 검색</button>
+                  <button type="button" class="btn btn-secondary" id="open-obd-diagnostics-btn" aria-controls="obd-diagnostics">고장코드 진단</button>
+                  <button type="button" class="btn btn-destructive" id="open-disconnect-modal-btn" hidden>OBD 연결 해제</button>
+                </div>
+                <p class="settings-hint" id="obd-scan-status" role="status"></p>
+                <ul class="obd-device-list" id="obd-device-list" aria-label="검색된 예시 OBD 기기" hidden>
+                  <li class="settings-row">
+                    <div><strong>DUDU OBD</strong><p class="settings-hint">BLE GATT</p></div>
+                    <button type="button" class="btn btn-primary obd-connect-btn" data-name="DUDU OBD" data-protocol="BLE GATT" aria-label="DUDU OBD 연결">연결</button>
+                  </li>
+                  <li class="settings-row">
+                    <div><strong>ELM327</strong><p class="settings-hint">Classic SPP</p></div>
+                    <button type="button" class="btn btn-primary obd-connect-btn" data-name="ELM327" data-protocol="Classic SPP" aria-label="ELM327 연결">연결</button>
+                  </li>
+                </ul>
+              </section>
+              <details class="settings-disclosure" id="obd-test-settings">
+                <summary>OBD 연결·수온 테스트</summary>
+                <div class="settings-detail-body">
+                  <h3 class="setting-heading">OBD 연결 모드</h3>
+                  <div class="chip-row" id="obd-mode-options" role="group" aria-label="OBD 연결 모드">
+                    <button type="button" class="btn btn-secondary" aria-pressed="true">자동 (BLE 우선 + SPP 폴백)</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false">DUDU BLE OBD (GATT)</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false">클래식 ELM327 (RFCOMM)</button>
+                    <button type="button" class="btn btn-secondary" data-mode="simulation" aria-pressed="false">벤치 테스트 시뮬레이션</button>
+                  </div>
+                  <p class="settings-notice" data-tone="info">
+                    DUDU 기본 OBD에 연결되어 있다면 DUDU OS의 기기 연결 설정에서 먼저 연결을 해제하세요.
+                  </p>
+                  <h3 class="setting-heading">OBD 수온 테스트</h3>
+                  <div class="chip-row">
+                    <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="48" aria-pressed="false">48°C 테스트</button>
+                    <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="88" aria-pressed="false">88°C 테스트</button>
+                    <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="108" aria-pressed="false">108°C 테스트</button>
+                  </div>
+                  <button type="button" class="btn btn-secondary setting-button" id="obd-test-stop-btn" hidden>수온 테스트 종료</button>
+                </div>
+              </details>
+              <details class="settings-disclosure" id="obd-diagnostics">
+                <summary>OBD 고장코드 진단</summary>
+                <div class="settings-detail-body">
+                  <p class="settings-hint" id="obd-dtc-status" role="status">OBD 연결·수온 테스트에서 예시 기기를 연결한 뒤 조회하세요.</p>
+                  <p class="setting-heading" id="obd-dtc-code" hidden></p>
+                  <div class="chip-row">
+                    <button type="button" class="btn btn-primary" id="obd-dtc-read" disabled>고장코드 조회</button>
+                    <button type="button" class="btn btn-secondary" id="obd-dtc-clear" disabled>고장코드 소거</button>
+                  </div>
+                </div>
+              </details>
+            </section>
+            <section class="settings-content" id="settings-display" aria-label="화면·날씨" hidden>
+              <details class="settings-disclosure" id="weather-settings" open>
+                <summary>날씨·야간 모드</summary>
+                <div class="settings-detail-body">
+                  <div class="chip-row settings-inline">
+                    <h3 class="setting-heading" id="weather-settings-title">날씨 기준 도시 (GPS 미수신 시 대체) · 현재: <span id="weather-city">서울</span></h3>
+                    <button type="button" class="btn btn-secondary" id="weather-refresh-btn">날씨 새로고침</button>
+                  </div>
+                  <div class="chip-row" id="weather-cities" role="group" aria-label="날씨 기준 도시">
+                    <button type="button" class="btn btn-secondary" aria-pressed="true" data-latitude="37.5665" data-longitude="126.9780">서울</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="37.4563" data-longitude="126.7052">인천</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.1796" data-longitude="129.0756">부산</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.8714" data-longitude="128.6014">대구</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="36.3504" data-longitude="127.3845">대전</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.1595" data-longitude="126.8526">광주</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.5384" data-longitude="129.3114">울산</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="33.4996" data-longitude="126.5312">제주</button>
+                  </div>
+                  <p class="settings-hint" id="weather-location-status" role="status"></p>
+                  <h3 class="setting-heading">화면 테마</h3>
+                  <div class="chip-row" id="theme-options" role="group" aria-label="화면 테마">
+                    <button type="button" class="btn btn-secondary" data-theme-mode="auto" aria-pressed="true">미등 연동 자동</button>
+                    <button type="button" class="btn btn-secondary" data-theme-mode="dark" aria-pressed="false">항상 야간 다크</button>
+                    <button type="button" class="btn btn-secondary" data-theme-mode="light" aria-pressed="false">항상 주간 라이트</button>
+                  </div>
+                  <div class="settings-switches">
+                    <label><input type="checkbox" role="switch" id="map-night-sync" /> 네이버지도 야간모드 연동</label>
+                  </div>
+                  <p class="settings-hint">미등에 맞춰 Android 테마를 바꿉니다. 네이버지도 화면 테마는 기기 설정을 따르도록 선택하세요.</p>
+                </div>
+              </details>
+              <details class="settings-disclosure" id="headlight-test-settings">
+                <summary>미등·야간 테스트</summary>
+                <div class="settings-detail-body">
+                  <p class="settings-hint" id="headlight-status">현재 감지: 미리보기 · 화면 밝기 115/255 (미등 기준 &lt;= 115)</p>
+                  <p class="settings-hint" id="system-night-preview" role="status"></p>
+                  <div class="chip-row">
+                    <button type="button" class="btn btn-secondary" data-headlights="on">미등 켜짐 테스트</button>
+                    <button type="button" class="btn btn-secondary" data-headlights="off">미등 꺼짐 테스트</button>
+                    <button type="button" class="btn btn-secondary" data-headlights="sensor">실차 센서 복귀</button>
+                  </div>
+                  <div class="chip-row">
+                    <div class="chip-row" id="brightness-options" role="group" aria-label="미등 밝기 기준">
+                      <button type="button" class="btn btn-secondary" data-threshold="90" aria-pressed="false">밝기 기준 &lt;= 90</button>
+                      <button type="button" class="btn btn-secondary" data-threshold="115" aria-pressed="true">밝기 기준 &lt;= 115</button>
+                      <button type="button" class="btn btn-secondary" data-threshold="140" aria-pressed="false">밝기 기준 &lt;= 140</button>
+                    </div>
+                    <div class="chip-row" id="dimmer-options" role="group" aria-label="야간 디머">
+                      <button type="button" class="btn btn-secondary" data-dimmer="0" aria-pressed="true">야간 디머 꺼짐</button>
+                      <button type="button" class="btn btn-secondary" data-dimmer="15" aria-pressed="false">야간 디머 15%</button>
+                      <button type="button" class="btn btn-secondary" data-dimmer="30" aria-pressed="false">야간 디머 30%</button>
+                    </div>
+                  </div>
+                  <div class="settings-switches">
+                    <label><input type="checkbox" role="switch" id="fyt-brightness-switch" checked /> FYT 밝기 감쇠로 미등 감지</label>
+                    <label><input type="checkbox" role="switch" id="clock-format-switch" checked /> 24시간 시계</label>
+                  </div>
+                </div>
+              </details>
+            </section>
+            <section class="settings-content" id="settings-voice" aria-label="음성" hidden>
+              <details class="settings-disclosure" id="voice-preview" open>
+                <summary>음성 제어</summary>
+                <div class="settings-detail-body">
+                  <div class="settings-switches">
+                    <label><input type="checkbox" role="switch" id="voice-wake-toggle" /> 재미나이 호출 대기</label>
+                  </div>
+                  <button type="button" class="btn btn-primary" id="voice-test-btn" aria-controls="wake-word-form">마이크 테스트</button>
+                  <form class="setting-block" id="wake-word-form" hidden>
+                    <label class="field-label" for="wake-word-input">미리보기 명령</label>
+                    <div class="chip-row">
+                      <input class="text-input" id="wake-word-input" type="text" placeholder="볼륨 삼십" autocomplete="off" required />
+                      <button type="submit" class="btn btn-secondary">말하기 완료</button>
+                    </div>
+                  </form>
+                  <p class="settings-hint" id="wake-word-response" role="status"></p>
+                  <form class="setting-block" id="voice-home-form">
+                    <label class="field-label" for="voice-home-coordinates">집 좌표</label>
+                    <div class="chip-row">
+                      <input class="text-input" id="voice-home-coordinates" type="text" placeholder="위도, 경도" autocomplete="off" />
+                      <button type="submit" class="btn btn-secondary">저장</button>
+                    </div>
+                    <p class="settings-hint" id="voice-home-status" role="status"></p>
+                  </form>
+                </div>
+              </details>
+            </section>
+            <section class="settings-content" id="settings-device" aria-label="앱·권한" hidden>
+              <details class="settings-disclosure" id="permission-settings" open>
+                <summary>기기 권한·복구</summary>
+                <div class="settings-detail-body">
+                  <div class="chip-row" id="permission-controls" role="group" aria-label="시스템 권한">
+                    <button type="button" class="btn btn-secondary">BT/위치 권한 확인됨</button>
+                    <button type="button" class="btn btn-secondary">접근성 분할 서비스 활성</button>
+                    <button type="button" class="btn btn-secondary">유튜브 뮤직 제어 권한</button>
+                    <button type="button" class="btn btn-secondary">배터리 최적화 제외</button>
+                  </div>
+                  <p class="settings-hint" id="permission-status" role="status"></p>
+                  <p class="settings-notice" data-tone="warning">
+                    절전·재부팅 후 접근성 복구를 사용하려면 ADB 등록 명령을 한 번 실행하세요.
+                  </p>
+                  <div class="chip-row">
+                    <button type="button" class="btn btn-secondary" id="adb-share-preview"><svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10-5 5V2l5 5L7 17" /></svg>ADB 명령 보내기</button>
+                    <button type="button" class="btn btn-secondary" id="adb-copy-preview">명령 복사</button>
+                  </div>
+                  <p class="settings-hint" id="pip-mode-status">DUDU 자유창 PIP (권장) · 오버레이 권한 허용됨</p>
+                </div>
+              </details>
+              <details class="settings-disclosure" id="ota-preview" open>
+                <summary>앱 업데이트</summary>
+                <div class="settings-detail-body">
+                  <form class="setting-block" id="ota-form" novalidate>
+                    <h3 class="setting-heading">설치 버전 1.0.16-fyt7862s (빌드 18)</h3>
+                    <div class="chip-row">
+                      <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
+                      <button type="button" class="btn btn-primary" id="ota-install-btn">업데이트 설치</button>
+                    </div>
+                    <p class="settings-hint" id="ota-status" role="status">업데이트 확인을 누르면 서버의 새 버전을 조회합니다.</p>
+                    <details class="settings-disclosure">
+                      <summary>OTA 서버 설정</summary>
+                      <div class="settings-detail-body">
+                        <label class="field-row">
+                          <span class="field-label">OTA 서버 주소 (version.json 또는 APK URL)</span>
+                          <input class="text-input" id="ota-url" type="url" value="https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json" />
+                        </label>
+                        <div class="chip-row">
+                          <button type="submit" class="btn btn-secondary">주소 저장</button>
+                          <button type="button" class="btn btn-secondary" id="ota-reset-btn">기본값 복원</button>
+                        </div>
+                      </div>
+                    </details>
+                  </form>
+                </div>
+              </details>
             </section>
           </div>
-
-          <details class="settings-disclosure" id="auto-settings">
-            <summary>자동 실행</summary>
-            <div class="settings-detail-body">
-              <div class="settings-switches">
-                <label><input type="checkbox" role="switch" checked /> 앱을 열 때</label>
-                <label><input type="checkbox" role="switch" checked /> 기기 부팅 후</label>
-                <label><input type="checkbox" role="switch" checked /> 절전 복귀 후</label>
-              </div>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="voice-preview">
-            <summary>음성 제어</summary>
-            <div class="settings-detail-body">
-              <div class="settings-switches">
-                <label><input type="checkbox" role="switch" id="voice-wake-toggle" /> 재미나이 호출 대기</label>
-              </div>
-              <button type="button" class="btn btn-primary" id="voice-test-btn" aria-controls="wake-word-form">마이크 테스트</button>
-              <form class="setting-block" id="wake-word-form" hidden>
-                <label class="field-label" for="wake-word-input">미리보기 명령</label>
-                <div class="chip-row">
-                  <input class="text-input" id="wake-word-input" type="text" placeholder="볼륨 삼십" autocomplete="off" required />
-                  <button type="submit" class="btn btn-secondary">말하기 완료</button>
-                </div>
-              </form>
-              <p class="settings-hint" id="wake-word-response" role="status"></p>
-              <form class="setting-block" id="voice-home-form">
-                <label class="field-label" for="voice-home-coordinates">집 좌표</label>
-                <div class="chip-row">
-                  <input class="text-input" id="voice-home-coordinates" type="text" placeholder="위도, 경도" autocomplete="off" />
-                  <button type="submit" class="btn btn-secondary">저장</button>
-                </div>
-                <p class="settings-hint" id="voice-home-status" role="status"></p>
-              </form>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="weather-settings">
-            <summary>날씨·야간 모드</summary>
-            <div class="settings-detail-body">
-              <div class="chip-row settings-inline">
-                <h3 class="setting-heading" id="weather-settings-title">날씨 기준 도시 (GPS 미수신 시 대체) · 현재: <span id="weather-city">서울</span></h3>
-                <button type="button" class="btn btn-secondary" id="weather-refresh-btn">날씨 새로고침</button>
-              </div>
-              <div class="chip-row" id="weather-cities" role="group" aria-label="날씨 기준 도시">
-                <button type="button" class="btn btn-secondary" aria-pressed="true" data-latitude="37.5665" data-longitude="126.9780">서울</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="37.4563" data-longitude="126.7052">인천</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.1796" data-longitude="129.0756">부산</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.8714" data-longitude="128.6014">대구</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="36.3504" data-longitude="127.3845">대전</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.1595" data-longitude="126.8526">광주</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.5384" data-longitude="129.3114">울산</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="33.4996" data-longitude="126.5312">제주</button>
-              </div>
-              <p class="settings-hint" id="weather-location-status" role="status"></p>
-              <h3 class="setting-heading">화면 테마</h3>
-              <div class="chip-row" id="theme-options" role="group" aria-label="화면 테마">
-                <button type="button" class="btn btn-secondary" data-theme-mode="auto" aria-pressed="true">미등 연동 자동</button>
-                <button type="button" class="btn btn-secondary" data-theme-mode="dark" aria-pressed="false">항상 야간 다크</button>
-                <button type="button" class="btn btn-secondary" data-theme-mode="light" aria-pressed="false">항상 주간 라이트</button>
-              </div>
-              <div class="settings-switches">
-                <label><input type="checkbox" role="switch" id="map-night-sync" /> 네이버지도 야간모드 연동</label>
-              </div>
-              <p class="settings-hint">미등에 맞춰 Android 테마를 바꿉니다. 네이버지도 화면 테마는 기기 설정을 따르도록 선택하세요.</p>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="ota-preview">
-            <summary>앱 업데이트</summary>
-            <div class="settings-detail-body">
-              <form class="setting-block" id="ota-form" novalidate>
-                <h3 class="setting-heading">현재 설치 버전: 1.0.8-fyt7862s (빌드 10)</h3>
-                <label class="field-row">
-                  <span class="field-label">OTA 서버 주소 (version.json 또는 APK URL)</span>
-                  <input class="text-input" id="ota-url" type="url" value="https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json" />
-                </label>
-                <div class="chip-row">
-                  <button type="submit" class="btn btn-secondary">주소 저장</button>
-                  <button type="button" class="btn btn-secondary" id="ota-reset-btn">기본값 복원</button>
-                  <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
-                  <button type="button" class="btn btn-primary" id="ota-install-btn">바로 다운로드 및 설치</button>
-                </div>
-                <p class="settings-hint" id="ota-status" role="status">업데이트 확인을 누르면 서버의 새 버전을 조회합니다.</p>
-              </form>
-            </div>
-          </details>
-        </div>
-
-        <div class="settings-content" id="test-settings" hidden>
-          <p class="pip-launch-error" id="test-last-failure" role="status" hidden></p>
-          <section class="settings-card" aria-labelledby="pip-test-title">
-            <h3 id="pip-test-title">PIP 배치 테스트</h3>
-            <p class="settings-hint" id="pip-test-mode">현재 선택 · DUDU 자유창 PIP (권장)</p>
-            <div class="chip-row">
-              <button type="button" class="btn btn-primary" id="pip-test-run-btn">듀얼 PIP 실행</button>
-              <button type="button" class="btn btn-secondary" id="pip-failure-btn">배치 실패 미리보기</button>
-            </div>
-            <h4 class="setting-heading">PIP 실행 방식</h4>
-            <div class="chip-row" role="group" aria-label="PIP 실행 방식">
-              <button type="button" class="btn btn-secondary pip-mode-btn" data-mode="freeform" aria-pressed="true">DUDU 자유창 PIP (권장)</button>
-              <button type="button" class="btn btn-secondary pip-mode-btn" data-mode="system" aria-pressed="false">Android 시스템 분할</button>
-            </div>
-          </section>
-          <details class="settings-disclosure" id="package-settings">
-            <summary>좌우 앱 패키지</summary>
-            <div class="settings-detail-body">
-              <form class="settings-package-form" id="split-package-form">
-                <label class="field-row">
-                  <span class="field-label">좌측 앱 패키지 (유튜브 뮤직)</span>
-                  <input class="text-input" id="left-pkg-input" value="com.google.android.apps.youtube.music" autocomplete="off" spellcheck="false" />
-                </label>
-                <label class="field-row">
-                  <span class="field-label">우측 앱 패키지 (네이버지도)</span>
-                  <input class="text-input" id="right-pkg-input" value="com.nhn.android.nmap" autocomplete="off" spellcheck="false" />
-                </label>
-                <button class="btn btn-primary" type="submit">저장</button>
-              </form>
-              <p class="settings-hint" id="split-package-status" role="status"></p>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="obd-test-settings">
-            <summary>OBD 연결·수온 테스트</summary>
-            <div class="settings-detail-body">
-              <h3 class="setting-heading">OBD 연결 모드</h3>
-              <div class="chip-row" id="obd-mode-options" role="group" aria-label="OBD 연결 모드">
-                <button type="button" class="btn btn-secondary" aria-pressed="true">자동 (BLE 우선 + SPP 폴백)</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false">DUDU BLE OBD (GATT)</button>
-                <button type="button" class="btn btn-secondary" aria-pressed="false">클래식 ELM327 (RFCOMM)</button>
-                <button type="button" class="btn btn-secondary" data-mode="simulation" aria-pressed="false">벤치 테스트 시뮬레이션</button>
-              </div>
-              <p class="settings-notice" data-tone="info">
-                DUDU 기본 OBD에 연결되어 있다면 DUDU OS의 기기 연결 설정에서 먼저 연결을 해제하세요.
-              </p>
-              <h3 class="setting-heading">OBD 수온 테스트</h3>
-              <div class="chip-row">
-                <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="48" aria-pressed="false">48°C 테스트</button>
-                <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="88" aria-pressed="false">88°C 테스트</button>
-                <button type="button" class="btn btn-secondary sim-obd-btn" data-temp="108" aria-pressed="false">108°C 테스트</button>
-              </div>
-              <button type="button" class="btn btn-secondary setting-button" id="obd-test-stop-btn" hidden>수온 테스트 종료</button>
-              <div id="obd-test-slot"></div>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="obd-diagnostics">
-            <summary>OBD 고장코드 진단</summary>
-            <div class="settings-detail-body">
-              <p class="settings-hint" id="obd-dtc-status" role="status">OBD 연결·수온 테스트에서 예시 기기를 연결한 뒤 조회하세요.</p>
-              <p class="setting-heading" id="obd-dtc-code" hidden></p>
-              <div class="chip-row">
-                <button type="button" class="btn btn-primary" id="obd-dtc-read" disabled>고장코드 조회</button>
-                <button type="button" class="btn btn-secondary" id="obd-dtc-clear" disabled>고장코드 소거</button>
-              </div>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="headlight-test-settings">
-            <summary>미등·야간 테스트</summary>
-            <div class="settings-detail-body">
-              <p class="settings-hint" id="headlight-status">현재 감지: 미리보기 · 화면 밝기 115/255 (미등 기준 &lt;= 115)</p>
-              <p class="settings-hint" id="system-night-preview" role="status"></p>
-              <div class="chip-row">
-                <button type="button" class="btn btn-secondary" data-headlights="on">미등 켜짐 테스트</button>
-                <button type="button" class="btn btn-secondary" data-headlights="off">미등 꺼짐 테스트</button>
-                <button type="button" class="btn btn-secondary" data-headlights="sensor">실차 센서 복귀</button>
-              </div>
-              <div class="chip-row">
-                <div class="chip-row" id="brightness-options" role="group" aria-label="미등 밝기 기준">
-                  <button type="button" class="btn btn-secondary" data-threshold="90" aria-pressed="false">밝기 기준 &lt;= 90</button>
-                  <button type="button" class="btn btn-secondary" data-threshold="115" aria-pressed="true">밝기 기준 &lt;= 115</button>
-                  <button type="button" class="btn btn-secondary" data-threshold="140" aria-pressed="false">밝기 기준 &lt;= 140</button>
-                </div>
-                <div class="chip-row" id="dimmer-options" role="group" aria-label="야간 디머">
-                  <button type="button" class="btn btn-secondary" data-dimmer="0" aria-pressed="true">야간 디머 꺼짐</button>
-                  <button type="button" class="btn btn-secondary" data-dimmer="15" aria-pressed="false">야간 디머 15%</button>
-                  <button type="button" class="btn btn-secondary" data-dimmer="30" aria-pressed="false">야간 디머 30%</button>
-                </div>
-              </div>
-              <div class="settings-switches">
-                <label><input type="checkbox" role="switch" id="fyt-brightness-switch" checked /> FYT 밝기 감쇠로 미등 감지</label>
-                <label><input type="checkbox" role="switch" id="clock-format-switch" checked /> 24시간 시계</label>
-              </div>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="permission-settings">
-            <summary>기기 권한·복구</summary>
-            <div class="settings-detail-body">
-              <div class="chip-row" id="permission-controls" role="group" aria-label="시스템 권한">
-                <button type="button" class="btn btn-secondary">BT/위치 권한 확인됨</button>
-                <button type="button" class="btn btn-secondary">접근성 분할 서비스 활성</button>
-                <button type="button" class="btn btn-secondary">유튜브 뮤직 제어 권한</button>
-                <button type="button" class="btn btn-secondary">배터리 최적화 제외</button>
-              </div>
-              <p class="settings-hint" id="permission-status" role="status"></p>
-              <p class="settings-notice" data-tone="warning">
-                ADB 접근성 자동복구 미부여: PC/무선 ADB에서 <code>adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS</code> 를 1회 실행하면 절전 후 접근성 초기화가 자동 복구됩니다.
-              </p>
-              <p class="settings-hint" id="pip-mode-status">DUDU 자유창 PIP (권장) · 오버레이 권한 허용됨</p>
-            </div>
-          </details>
         </div>
       </section>
     </main>
 
     <footer class="preview-tools" id="preview-tools" hidden>
       <p class="settings-hint" id="preview-device-note">미리보기에 표시되는 권한과 기기 값은 예시입니다.</p>
-      <a class="btn btn-secondary btn-link" href="./gallery.html" id="gallery-link">1.0.8 예상 화면 갤러리</a>
+      <a class="btn btn-secondary btn-link" href="./gallery.html" id="gallery-link">화면 갤러리</a>
     </footer>
   </div>
 
@@ -388,6 +415,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.8"></script>
+  <script src="./app.js?v=1.0.16"></script>
 </body>
 </html>

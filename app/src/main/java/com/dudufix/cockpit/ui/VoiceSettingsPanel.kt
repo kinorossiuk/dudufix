@@ -45,6 +45,7 @@ import com.dudufix.cockpit.domain.voice.VoiceMap
 import com.dudufix.cockpit.domain.voice.VoiceTestResult
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.service.playReadyTone
+import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -57,13 +58,6 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
-    SettingsDisclosure("음성 제어") {
-        VoiceControls(prefs)
-    }
-}
-
-@Composable
-private fun VoiceControls(prefs: CockpitPreferences) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -205,7 +199,10 @@ private fun VoiceControls(prefs: CockpitPreferences) {
                     },
                     modifier = Modifier.heightIn(min = tokens.controlMd),
                     colors = primaryBtnColors
-                ) { Text("마이크 테스트") }
+                ) {
+                    SettingsActionIcon(CockpitVectors.Microphone)
+                    Text("마이크 테스트")
+                }
             }
             if (capture != null) {
                 OutlinedButton(

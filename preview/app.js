@@ -5,12 +5,7 @@
   const diagnosticsBtn = document.getElementById("diagnostics-toggle-btn");
   const closeDiagnosticsBtn = document.getElementById("close-diagnostics-btn");
   const diagnosticsPanel = document.getElementById("diagnostics-panel");
-  const settingsModeButtons = document.querySelectorAll("[data-settings-mode]");
-  const simpleSettings = document.getElementById("simple-settings");
-  const testSettings = document.getElementById("test-settings");
-  const obdConnectionCard = document.getElementById("obd-connection-card");
-  const obdSimpleSlot = document.getElementById("obd-simple-slot");
-  const obdTestSlot = document.getElementById("obd-test-slot");
+  const settingsCategoryButtons = Array.from(document.querySelectorAll("[data-settings-category]"));
   const previewTools = document.getElementById("preview-tools");
 
   const cockpitTelemetry = document.getElementById("cockpit-telemetry");
@@ -264,25 +259,19 @@
   function setDiagnosticsOpen(open) {
     diagnosticsPanel.hidden = !open;
     diagnosticsBtn.setAttribute("aria-expanded", String(open));
-    if (!open) {
-      diagnosticsPanel.querySelectorAll("details[open]").forEach(details => { details.open = false; });
-    }
     updateStage();
   }
 
-  function setSettingsMode(mode) {
-    const testMode = mode === "test";
-    simpleSettings.hidden = testMode;
-    testSettings.hidden = !testMode;
-    (testMode ? obdTestSlot : obdSimpleSlot).append(obdConnectionCard);
-    if (openObdDiagnosticsBtn) openObdDiagnosticsBtn.hidden = testMode;
-    settingsModeButtons.forEach(button => {
-      button.setAttribute("aria-pressed", String(button.dataset.settingsMode === mode));
+  function setSettingsCategory(category) {
+    settingsCategoryButtons.forEach(button => {
+      const selected = button.dataset.settingsCategory === category;
+      button.setAttribute("aria-pressed", String(selected));
+      document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
     });
   }
 
-  function openDiagnostics(mode) {
-    setSettingsMode(mode);
+  function openDiagnostics(category) {
+    setSettingsCategory(category);
     setDiagnosticsOpen(true);
     closeDiagnosticsBtn.focus();
     window.scrollTo(0, 0);
@@ -295,17 +284,30 @@
   }
 
   openObdDiagnosticsBtn?.addEventListener("click", function () {
-    setSettingsMode("test");
     if (!connectedObd) document.getElementById("obd-test-settings").open = true;
     showObdDiagnosis();
   });
 
-  settingsModeButtons.forEach(button => {
-    button.addEventListener("click", () => setSettingsMode(button.dataset.settingsMode));
+  settingsCategoryButtons.forEach(button => {
+    button.addEventListener("click", () => setSettingsCategory(button.dataset.settingsCategory));
   });
-  diagnosticsBtn.addEventListener("click", () => openDiagnostics("simple"));
-  pipStatusSettingsBtn.addEventListener("click", () => openDiagnostics(pipError ? "test" : "simple"));
+  diagnosticsBtn.addEventListener("click", () => openDiagnostics("pip"));
+  pipStatusSettingsBtn.addEventListener("click", () => openDiagnostics("pip"));
   closeDiagnosticsBtn.addEventListener("click", () => previewPipLaunch());
+
+  const adbCommand = "adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS";
+  const permissionStatus = document.getElementById("permission-status");
+  document.getElementById("adb-share-preview").addEventListener("click", () => {
+    permissionStatus.textContent = "Android 앱에서 블루투스 기기 선택 화면이 열립니다.";
+  });
+  document.getElementById("adb-copy-preview").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(adbCommand);
+      permissionStatus.textContent = "ADB 명령을 복사했습니다.";
+    } catch {
+      permissionStatus.textContent = adbCommand;
+    }
+  });
 
   const wakeWordForm = document.getElementById("wake-word-form");
   const wakeWordInput = document.getElementById("wake-word-input");
@@ -783,7 +785,6 @@
     updateHeadlightPreview();
   });
 
-  const permissionStatus = document.getElementById("permission-status");
   document.getElementById("permission-controls").addEventListener("click", function (event) {
     if (event.target.closest("button")) permissionStatus.textContent = "권한은 Android 기기 설정에서 확인하거나 변경할 수 있습니다.";
   });
@@ -860,10 +861,10 @@
   });
 
   if (initialView === "settings") {
-    const mode = new URLSearchParams(window.location.search).get("mode");
-    openDiagnostics(mode === "test" ? "test" : "simple");
-    if (mode === "test" && obdDiagnostics && window.location.hash === "#obd-diagnostics") {
-      showObdDiagnosis();
-    }
+    const category = new URLSearchParams(window.location.search).get("category");
+    const showObd = window.location.hash === "#obd-diagnostics";
+    const matchingCategory = settingsCategoryButtons.find(button => button.dataset.settingsCategory === category);
+    openDiagnostics(showObd ? "obd" : matchingCategory?.dataset.settingsCategory ?? "pip");
+    if (showObd) showObdDiagnosis();
   }
 })();
