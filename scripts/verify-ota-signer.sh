@@ -16,9 +16,10 @@ fi
 # Public certificate of the fixed GitHub Actions signing key, used from v1.0.7 onward.
 EXPECTED_SIGNER=ccb79aa7162b8291420341c27399d1b0691b4aeb24722207e982ae8ea4196530
 REPORT=$("$APKSIGNER" verify --min-sdk-version 28 --print-certs "$APK")
-SIGNER=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' <<< "$REPORT")
-if [[ "$SIGNER" != "$EXPECTED_SIGNER" ]]; then
+# Newer apksigner versions print the signing scheme before each signer.
+SIGNER_DIGESTS=$(awk '/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer( #[0-9]+)?):? certificate SHA-256 digest: / {print $NF}' <<< "$REPORT" | sort -u)
+if [[ "$SIGNER_DIGESTS" != "$EXPECTED_SIGNER" ]]; then
   echo "APK certificate does not match the Dudufix OTA signing certificate." >&2
   exit 1
 fi
-echo "Verified Dudufix OTA signing certificate $SIGNER"
+echo "Verified Dudufix OTA signing certificate $SIGNER_DIGESTS"
