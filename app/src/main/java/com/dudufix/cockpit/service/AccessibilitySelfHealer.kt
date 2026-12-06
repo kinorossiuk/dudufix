@@ -92,26 +92,15 @@ object AccessibilitySelfHealer {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             )
             val merged = mergeComponentIntoColonList(current, full, short)
-            if (merged != current.orEmpty()) {
-                Settings.Secure.putString(
-                    cr,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    merged
-                )
-            }
+            if (merged != current.orEmpty() &&
+                !Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged)
+            ) return@runCatching false
             val masterEnabled = Settings.Secure.getInt(
                 cr,
                 Settings.Secure.ACCESSIBILITY_ENABLED,
                 0
             )
-            if (masterEnabled != 1) {
-                Settings.Secure.putInt(
-                    cr,
-                    Settings.Secure.ACCESSIBILITY_ENABLED,
-                    1
-                )
-            }
-            true
+            masterEnabled == 1 || Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
         }.getOrDefault(false)
     }
 }

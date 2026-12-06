@@ -128,33 +128,52 @@ internal enum class FreeformSupport {
     DISABLED
 }
 
-internal fun prepareFreeformSupport(context: Context): FreeformSupport {
-    if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)) {
-        return FreeformSupport.READY
+internal data class FreeformDeviceSettings(
+    val advertised: Boolean,
+    val enabled: Boolean,
+    val forceResizable: Boolean
+) {
+    fun changesNeeded(): List<String> = listOfNotNull(
+        "enable_freeform_support".takeUnless { advertised || enabled },
+        "force_resizable_activities".takeUnless { forceResizable }
+    )
+
+    fun support(restartPending: Boolean): FreeformSupport = when {
+        restartPending -> FreeformSupport.RESTART_REQUIRED
+        advertised || enabled -> FreeformSupport.READY
+        else -> FreeformSupport.DISABLED
     }
+}
+
+internal data class FreeformPreparation(val support: FreeformSupport, val settings: FreeformDeviceSettings)
+
+internal fun prepareFreeformSupport(context: Context): FreeformPreparation {
     val cr = context.contentResolver
     val prefs = CockpitPreferences(context)
     val bootCount = Settings.Global.getInt(cr, Settings.Global.BOOT_COUNT, -1)
-    val freeformEnabled = Settings.Global.getInt(cr, "enable_freeform_support", 0) == 1
-    val forceResizable = Settings.Global.getInt(cr, "force_resizable_activities", 0) == 1
-    if (AccessibilitySelfHealer.hasWriteSecureSettings(context) && (!freeformEnabled || !forceResizable)) {
-        val changed = listOfNotNull(
-            "enable_freeform_support".takeUnless { freeformEnabled },
-            "force_resizable_activities".takeUnless { forceResizable }
-        ).map { key ->
+    val settings = FreeformDeviceSettings(
+        advertised = context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT),
+        enabled = Settings.Global.getInt(cr, "enable_freeform_support", 0) != 0,
+        forceResizable = Settings.Global.getInt(cr, "force_resizable_activities", 0) != 0
+    )
+    val restartPending = bootCount >= 0 && prefs.freeformSettingsChangedOnBoot(bootCount)
+    if (!restartPending && AccessibilitySelfHealer.hasWriteSecureSettings(context)) {
+        val changed = settings.changesNeeded().map { key ->
             runCatching { Settings.Global.putInt(cr, key, 1) }.getOrDefault(false)
         }.any { it }
         if (changed) {
             if (bootCount >= 0) prefs.markFreeformSettingsChanged(bootCount)
-            return FreeformSupport.RESTART_REQUIRED
+            return FreeformPreparation(FreeformSupport.RESTART_REQUIRED, settings)
         }
     }
-    if (!freeformEnabled) return FreeformSupport.DISABLED
-    if (bootCount >= 0 && prefs.freeformSettingsChangedOnBoot(bootCount)) {
-        return FreeformSupport.RESTART_REQUIRED
-    }
-    return FreeformSupport.READY
+    return FreeformPreparation(settings.support(restartPending), settings)
 }
+
+internal fun spansFreeformLayout(window: FreeformWindowRect, layout: FreeformLayoutGeometry): Boolean =
+    intrudesTopBar(window, minOf(layout.leftBounds.top, layout.rightBounds.top)) &&
+        window.left <= layout.leftBounds.left + FREEFORM_LAYOUT_TOLERANCE_PX &&
+        window.right >= layout.rightBounds.right - FREEFORM_LAYOUT_TOLERANCE_PX &&
+        window.bottom >= minOf(layout.leftBounds.bottom, layout.rightBounds.bottom) - FREEFORM_LAYOUT_TOLERANCE_PX
 
 internal fun buildFreeformActivityOptionsBundle(bounds: Rect): Bundle {
     return ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle().apply {

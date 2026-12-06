@@ -20,6 +20,9 @@ import com.dudufix.cockpit.domain.obd.withLiveVoltage
 import com.dudufix.cockpit.domain.obd.withTestCoolant
 import com.dudufix.cockpit.domain.ota.OtaReleaseInfo
 import com.dudufix.cockpit.domain.ota.OtaUpdater
+import com.dudufix.cockpit.service.FreeformDeviceSettings
+import com.dudufix.cockpit.service.FreeformLayoutGeometry
+import com.dudufix.cockpit.service.FreeformSupport
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
 import com.dudufix.cockpit.service.PendingWakeLaunch
@@ -47,9 +50,11 @@ import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.placeFreeformPair
 import com.dudufix.cockpit.service.placeFreeformPane
+import com.dudufix.cockpit.service.preferredFreeformEntry
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
+import com.dudufix.cockpit.service.spansFreeformLayout
 import com.dudufix.cockpit.ui.checkedOtaReleaseForInstall
 import com.dudufix.cockpit.ui.installableCachedOtaApk
 import com.dudufix.cockpit.ui.isReinstallMarkerValid
@@ -913,6 +918,39 @@ class ReviewRegressionTest {
         )
         assertTrue(canAcceptFreeformPanePlacement(counterpartFullscreen, leftPkg, expected))
         assertFalse(canAcceptFreeformPanePlacement(counterpartFullscreen, rightPkg, expected))
+    }
+
+    @Test
+    fun anAdvertisedFreeformDeviceStillNeedsItsResizeSettingChecked() {
+        val device = FreeformDeviceSettings(advertised = true, enabled = false, forceResizable = false)
+        assertEquals(listOf("force_resizable_activities"), device.changesNeeded())
+        assertEquals(FreeformSupport.RESTART_REQUIRED, device.support(restartPending = true))
+        assertEquals(FreeformSupport.READY, device.support(restartPending = false))
+        assertTrue(device.copy(forceResizable = true).changesNeeded().isEmpty())
+
+        val softwareOnly = device.copy(advertised = false)
+        assertEquals(listOf("enable_freeform_support", "force_resizable_activities"), softwareOnly.changesNeeded())
+        assertEquals(FreeformSupport.DISABLED, softwareOnly.support(restartPending = false))
+    }
+
+    @Test
+    fun coldNaverMapUsesItsMainScreenAndVisibleAppsKeepTheirLauncherEntry() {
+        assertEquals("VIEW", preferredFreeformEntry("MAIN", "VIEW", alreadyVisible = false))
+        assertEquals("MAIN", preferredFreeformEntry("MAIN", "VIEW", alreadyVisible = true))
+        assertEquals("MAIN", preferredFreeformEntry("MAIN", null, alreadyVisible = false))
+    }
+
+    @Test
+    fun identifiesTheFullscreenWindowInTheVehiclePipLog() {
+        val layout = FreeformLayoutGeometry(
+            leftBounds = FreeformWindowRect(0, 48, 639, 662),
+            rightBounds = FreeformWindowRect(641, 48, 1280, 662),
+            screenWidthPx = 1280,
+            statusBarHeightPx = 0
+        )
+        assertTrue(spansFreeformLayout(FreeformWindowRect(0, 0, 1280, 662), layout))
+        assertFalse(spansFreeformLayout(FreeformWindowRect(458, 151, 758, 449), layout))
+        assertFalse(spansFreeformLayout(layout.leftBounds, layout))
     }
 
     @Test
