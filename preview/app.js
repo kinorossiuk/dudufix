@@ -237,7 +237,7 @@
     pipLaunchStatus.hidden = drivingVisible || settingsOpen;
     pipLaunchProgress.hidden = !arranging;
     pipRecoveryActions.hidden = arranging;
-    pipStatusSettingsBtn.textContent = pipError ? "테스트 설정" : "설정";
+    pipStatusSettingsBtn.textContent = pipError ? "배치 설정" : "설정";
     pipLaunchError.hidden = !pipError;
     pipLaunchError.textContent = pipError;
     testLastFailure.hidden = !pipError;
@@ -314,7 +314,7 @@
   const wakeWordResponse = document.getElementById("wake-word-response");
   const wakeToggle = document.getElementById("voice-wake-toggle");
   const voiceTestBtn = document.getElementById("voice-test-btn");
-  const wakeWord = /^(?:재미\s*나이|제미\s*나이)[\s,，>]*/;
+  const wakeWord = /^(?:재미\s*나이|제미\s*나이)[\s,，>.!?。！？]*/;
   const volumeStep = 10;
   const naverMapPackage = "com.nhn.android.nmap";
   const googleMapPackage = "com.google.android.apps.maps";
@@ -421,7 +421,7 @@
       setPlayback(false);
       return "음악을 일시정지했습니다.";
     }
-    const track = command.match(/^(다음|이전)곡(?:으로)?(?:넘겨줘|틀어줘|재생해줘)?$/);
+    const track = command.match(/^(다음|이전)곡(?:으로)?(?:(?:넘겨|틀어|재생)(?:해줘|해주세요|줘|주세요)?)?$/);
     if (!track) return null;
     skipTrack(track[1] === "다음" ? 1 : -1);
     return tracks[trackIndex].title + (isPlaying ? " 곡을 재생합니다." : " 곡으로 이동했습니다.");
@@ -456,7 +456,7 @@
         }, 8000);
       }
       response = "네, 말씀하세요.";
-    } else if (wakeEnabled && (wakeTimer === null || wakeWord.test(text))) {
+    } else if (wakeEnabled && wakeTimer === null) {
       response = "먼저 ‘재미나이’를 부르고 안내음을 기다려 주세요.";
     } else {
       closeWakeWindow();
@@ -817,14 +817,18 @@
   });
 
   // Accessible destructive confirmation modal with focus trap
+  const cockpitShell = document.querySelector(".cockpit-shell");
+
   function openDisconnectModal() {
     lastTriggerEl = document.activeElement;
+    if (cockpitShell) cockpitShell.inert = true;
     disconnectModal.hidden = false;
     cancelDisconnectBtn.focus();
   }
 
   function closeDisconnectModal() {
     disconnectModal.hidden = true;
+    if (cockpitShell) cockpitShell.inert = false;
     (lastTriggerEl?.hidden ? obdScanBtn : lastTriggerEl)?.focus();
   }
 
@@ -837,7 +841,8 @@
     closeDisconnectModal();
   });
 
-  disconnectModal.addEventListener("keydown", function (e) {
+  document.addEventListener("keydown", function (e) {
+    if (disconnectModal.hidden) return;
     if (e.key === "Escape") {
       e.preventDefault();
       closeDisconnectModal();
@@ -846,16 +851,17 @@
     if (e.key === "Tab") {
       const focusables = [cancelDisconnectBtn, confirmDisconnectBtn];
       const idx = focusables.indexOf(document.activeElement);
-      if (e.shiftKey) {
-        if (idx <= 0) {
+      if (idx < 0) {
+        e.preventDefault();
+        (e.shiftKey ? focusables[focusables.length - 1] : focusables[0]).focus();
+      } else if (e.shiftKey) {
+        if (idx === 0) {
           e.preventDefault();
           focusables[focusables.length - 1].focus();
         }
-      } else {
-        if (idx === focusables.length - 1) {
-          e.preventDefault();
-          focusables[0].focus();
-        }
+      } else if (idx === focusables.length - 1) {
+        e.preventDefault();
+        focusables[0].focus();
       }
     }
   });

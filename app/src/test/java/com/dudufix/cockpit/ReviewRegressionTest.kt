@@ -1,6 +1,7 @@
 package com.dudufix.cockpit
 
 import android.view.Surface
+import android.view.accessibility.AccessibilityWindowInfo
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.ObdConnectionMode
 import com.dudufix.cockpit.data.OtaReinstallMarker
@@ -39,6 +40,7 @@ import com.dudufix.cockpit.service.boundsRoughlyMatch
 import com.dudufix.cockpit.service.canAcceptFreeformPanePlacement
 import com.dudufix.cockpit.service.clampHudOffsetX
 import com.dudufix.cockpit.service.computeFreeformPipBounds
+import com.dudufix.cockpit.service.computeHorizontalNavigationInsetsPx
 import com.dudufix.cockpit.service.computeMaxHudOffsetX
 import com.dudufix.cockpit.service.computeNavigationBarHeightPx
 import com.dudufix.cockpit.service.computeSeamGuardRect
@@ -49,6 +51,8 @@ import com.dudufix.cockpit.service.isAlreadySystemSplitLayout
 import com.dudufix.cockpit.service.isFreeformTopBarReady
 import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
+import com.dudufix.cockpit.service.isSecuritySensitivePackage
+import com.dudufix.cockpit.service.shouldBlockOverlayForFocusedPackage
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
 import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
@@ -58,6 +62,7 @@ import com.dudufix.cockpit.service.placeFreeformPane
 import com.dudufix.cockpit.service.preferredFreeformEntry
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
 import com.dudufix.cockpit.service.selectPrimaryWindowRect
+import com.dudufix.cockpit.service.shouldAcceptWindowStatePackage
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
 import com.dudufix.cockpit.service.spansFreeformLayout
@@ -1724,5 +1729,143 @@ class ReviewRegressionTest {
         assertFalse(isUsableLocation(0.0, 0.0, now - 60_000L, now))
         assertFalse(isUsableLocation(Double.NaN, 126.9780, now - 60_000L, now))
         assertFalse(isUsableLocation(37.5665, 126.9780, now - WEATHER_LOCATION_MAX_AGE_MILLIS - 1L, now))
+        assertFalse(isUsableLocation(37.5665, 126.9780, 0L, now))
+        assertFalse(isUsableLocation(37.5665, 126.9780, -1000L, now))
+        assertFalse(isUsableLocation(37.5665, 126.9780, now + 10L * 60L * 1000L, now))
+    }
+
+    @Test
+    fun accessibilityWindowFilterRejectsToastsAndUnfocusedOverlays() {
+        assertFalse(
+            shouldAcceptWindowStatePackage(
+                eventPackage = "com.syu.ms",
+                eventClassName = "android.widget.Toast\$TN",
+                windowType = null,
+                focusedApplicationPackage = null,
+                hasWindowList = false
+            )
+        )
+        assertFalse(
+            shouldAcceptWindowStatePackage(
+                eventPackage = "com.syu.ms",
+                eventClassName = "com.syu.ms.VolumeOsd",
+                windowType = AccessibilityWindowInfo.TYPE_SYSTEM,
+                focusedApplicationPackage = "com.nhn.android.nmap",
+                hasWindowList = true
+            )
+        )
+        assertFalse(
+            shouldAcceptWindowStatePackage(
+                eventPackage = "com.syu.ms",
+                eventClassName = "com.syu.ms.VolumeOsd",
+                windowType = null,
+                focusedApplicationPackage = "com.nhn.android.nmap",
+                hasWindowList = true
+            )
+        )
+        assertTrue(
+            shouldAcceptWindowStatePackage(
+                eventPackage = "com.nhn.android.nmap",
+                eventClassName = "com.nhn.android.nmap.MapActivity",
+                windowType = null,
+                focusedApplicationPackage = "com.nhn.android.nmap",
+                hasWindowList = true
+            )
+        )
+        assertTrue(
+            shouldAcceptWindowStatePackage(
+                eventPackage = "com.nhn.android.nmap",
+                eventClassName = "com.nhn.android.nmap.MapActivity",
+                windowType = null,
+                focusedApplicationPackage = null,
+                hasWindowList = true
+            )
+        )
+    }
+
+    @Test
+    fun securitySensitivePackagesIdentifyInstallerAndPermissionDialogsOnly() {
+        assertTrue(isSecuritySensitivePackage("com.android.packageinstaller"))
+        assertTrue(isSecuritySensitivePackage("com.google.android.packageinstaller"))
+        assertTrue(isSecuritySensitivePackage("com.android.permissioncontroller"))
+        assertTrue(isSecuritySensitivePackage("com.google.android.permissioncontroller"))
+        assertFalse(isSecuritySensitivePackage("com.android.systemui"))
+        assertFalse(isSecuritySensitivePackage("com.nhn.android.nmap"))
+        assertFalse(isSecuritySensitivePackage(null))
+        assertFalse(isSecuritySensitivePackage(""))
+    }
+
+    @Test
+    fun installPermissionSettingsRetainsAnExistingOverlayBlock() {
+        assertTrue(shouldBlockOverlayForFocusedPackage("com.android.settings", alreadyBlocked = true))
+        assertFalse(shouldBlockOverlayForFocusedPackage("com.android.settings", alreadyBlocked = false))
+        assertTrue(shouldBlockOverlayForFocusedPackage("com.android.packageinstaller", alreadyBlocked = false))
+        assertFalse(shouldBlockOverlayForFocusedPackage("com.nhn.android.nmap", alreadyBlocked = true))
+    }
+
+    @Test
+    fun reconnectAddressMatchingIgnoresCaseAndWhitespace() {
+        val now = 60_000L
+        val live = connected.copy(
+            deviceAddress = "AA:BB:CC:DD:EE:FF",
+            lastUpdatedMillis = now - 1_000L
+        )
+        assertTrue(shouldSkipReconnect(live, "aa:bb:cc:dd:ee:ff", hasTransport = true, now = now))
+        assertTrue(shouldSkipReconnect(live, "  aa:bb:cc:dd:ee:ff  ", hasTransport = true, now = now))
+        assertFalse(shouldSkipReconnect(live, " ", hasTransport = true, now = now))
+        assertFalse(shouldSkipReconnect(live, "11:22:33:44:55:66", hasTransport = true, now = now))
+    }
+
+    @Test
+    fun horizontalNavigationBarInsetsShiftFreeformPanesAndSeamGuard() {
+        assertEquals(0 to 0, computeHorizontalNavigationInsetsPx(1280, 1280, Surface.ROTATION_0))
+        assertEquals(0 to 72, computeHorizontalNavigationInsetsPx(1280, 1208, Surface.ROTATION_90))
+        assertEquals(72 to 0, computeHorizontalNavigationInsetsPx(1280, 1208, Surface.ROTATION_270))
+
+        val (leftRightBar, rightRightBar) = computeFreeformPipBounds(
+            screenWidthPx = 1280,
+            screenHeightPx = 720,
+            statusBarHeightPx = 24,
+            navBarHeightPx = 0,
+            topBarHeightPx = 46,
+            edgePaddingPx = 0,
+            centerGapPx = 2,
+            leftWeight = 0.50f,
+            leftInsetPx = 0,
+            rightInsetPx = 72
+        )
+        assertEquals(0, leftRightBar.left)
+        assertEquals(1208, rightRightBar.right)
+        assertEquals(2, rightRightBar.left - leftRightBar.right)
+
+        val (leftLeftBar, rightLeftBar) = computeFreeformPipBounds(
+            screenWidthPx = 1280,
+            screenHeightPx = 720,
+            statusBarHeightPx = 24,
+            navBarHeightPx = 0,
+            topBarHeightPx = 46,
+            edgePaddingPx = 0,
+            centerGapPx = 2,
+            leftWeight = 0.50f,
+            leftInsetPx = 72,
+            rightInsetPx = 0
+        )
+        assertEquals(72, leftLeftBar.left)
+        assertEquals(1280, rightLeftBar.right)
+        assertEquals(2, rightLeftBar.left - leftLeftBar.right)
+
+        val seamGuard = computeSeamGuardRect(
+            leftBounds = leftLeftBar,
+            rightBounds = rightLeftBar,
+            topBarHeightPx = 46,
+            statusBarHeightPx = 24,
+            focusedIsRight = true,
+            guardWidthPx = 40,
+            overlapPx = 4,
+            screenWidthPx = 1280,
+            leftInsetPx = 72,
+            rightInsetPx = 0
+        )
+        assertEquals(rightLeftBar.left - 72 + 4 - 40, seamGuard.x)
     }
 }

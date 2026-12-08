@@ -8,7 +8,9 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${1:-}"
 ADB=(adb)
 if [ -n "$TARGET" ]; then
-  adb connect "$TARGET"
+  if [[ "$TARGET" == *:* ]]; then
+    adb connect "$TARGET" || true
+  fi
   if ! adb -s "$TARGET" get-state >/dev/null 2>&1; then
     echo "Failed to connect to ADB device $TARGET" >&2
     exit 1

@@ -94,6 +94,7 @@ data class DsTokens(
     val iconSm: Dp = 16.dp,
     val iconMd: Dp = 20.dp,
     val iconLg: Dp = 24.dp,
+    val settingsNavWidth: Dp = 176.dp,
     val radiusSm: Dp = 4.dp,
     val radiusButton: Dp = 6.dp,
     val radiusCard: Dp = 8.dp,

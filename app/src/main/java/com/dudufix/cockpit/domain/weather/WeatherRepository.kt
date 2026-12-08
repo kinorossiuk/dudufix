@@ -97,6 +97,8 @@ internal fun isWeatherCacheFresh(
     return age in 0L..maxAgeMillis
 }
 
+internal const val WEATHER_LOCATION_MAX_FUTURE_SKEW_MILLIS = 5L * 60L * 1000L
+
 internal fun isUsableLocation(
     latitude: Double,
     longitude: Double,
@@ -107,7 +109,9 @@ internal fun isUsableLocation(
     if (!latitude.isFinite() || !longitude.isFinite()) return false
     if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return false
     if (abs(latitude) < 0.0001 && abs(longitude) < 0.0001) return false
-    if (fixTimeMillis > 0L && nowMillis - fixTimeMillis > maxAgeMillis) return false
+    if (fixTimeMillis <= 0L) return false
+    val age = nowMillis - fixTimeMillis
+    if (age > maxAgeMillis || age < -WEATHER_LOCATION_MAX_FUTURE_SKEW_MILLIS) return false
     return true
 }
 
@@ -121,12 +125,13 @@ class WeatherRepository(context: Context) {
             it.isFinite() && isWeatherCacheFresh(cfg.cachedWeatherTimestampMillis, nowMillis)
         }
         val (condKo, cat) = WeatherCodeMapper.mapWmoCode(cfg.cachedWeatherCode)
+        val fallbackCity = WeatherCodeMapper.findPreset(cfg.fallbackCityKey).nameKo
         return WeatherUiState(
             tempC = cachedTemp,
             weatherCode = cfg.cachedWeatherCode,
             conditionKo = if (cachedTemp != null) condKo else "미수신",
             category = cat,
-            cityLabel = cfg.cachedWeatherCity,
+            cityLabel = if (cachedTemp != null) cfg.cachedWeatherCity else fallbackCity,
             isCached = cachedTemp != null
         )
     }
@@ -224,6 +229,20 @@ class WeatherRepository(context: Context) {
             gps != null && net != null -> if (gps.time >= net.time) gps else net
             gps != null -> gps
             else -> net
+        }
+    }
+
+    companion object {
+        fun hasLocationPermission(context: Context): Boolean {
+            val fine = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            return fine || coarse
         }
     }
 }

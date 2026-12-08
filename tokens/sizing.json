@@ -12,6 +12,9 @@
     "lg": { "$type": "dimension", "$value": "24px" },
     "xl": { "$type": "dimension", "$value": "32px" }
   },
+  "layout": {
+    "settings-nav-width": { "$type": "dimension", "$value": "176px" }
+  },
   "screen": {
     "media-max-block": { "$type": "dimension", "$value": "60vh" },
     "media-max-inline": { "$type": "dimension", "$value": "100%" },

@@ -7,9 +7,11 @@ import android.os.Build
 import android.provider.Settings
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
+import com.dudufix.cockpit.data.ThemeMode
 import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
 import com.dudufix.cockpit.service.DudufixHudOverlayService
+import com.dudufix.cockpit.service.DudufixSplitAccessibilityService
 import com.dudufix.cockpit.service.HeadlightNightMonitor
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
@@ -58,7 +60,10 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
             val cfg = CockpitPreferences(context).load()
             AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
-            if (cfg.syncSystemNightOnBrightness || cfg.nightDimmerPercent > 0) {
+            if (cfg.themeMode == ThemeMode.AUTO_HEADLIGHT ||
+                cfg.syncSystemNightOnBrightness ||
+                cfg.nightDimmerPercent > 0
+            ) {
                 HeadlightNightMonitor.init(context)
             }
 
@@ -68,9 +73,14 @@ class BootAndWakeReceiver : BroadcastReceiver() {
             if (restoreHud && needsOverlay && Settings.canDrawOverlays(context)) {
                 runCatching { DudufixHudOverlayService.startOrUpdate(context) }
             }
+            ObdCoolantManager.updateConfig(cfg)
             ObdCoolantManager.init(context)
             ObdCoolantManager.reconnectIfNeeded(context, cfg)
-            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) VoiceWakeService.startIfEnabled(context)
+            val canStartVoiceWake = Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q ||
+                isBoot ||
+                Settings.canDrawOverlays(context) ||
+                DudufixSplitAccessibilityService.currentInstance() != null
+            if (canStartVoiceWake) VoiceWakeService.startIfEnabled(context)
 
             val autoLaunch = if (isBoot) cfg.autoLaunchOnBoot else cfg.autoLaunchOnWake
             if (autoLaunch) {

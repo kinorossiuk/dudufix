@@ -21,6 +21,7 @@ import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
 import com.dudufix.cockpit.service.DudufixHudOverlayService
 import com.dudufix.cockpit.service.HeadlightNightMonitor
+import com.dudufix.cockpit.service.SplitLaunchResult
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.ui.CockpitScreen
@@ -37,12 +38,23 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { grants ->
         resumeVersion++
-        if (Settings.canDrawOverlays(this) &&
-            (configState.hudEnabled || configState.nightDimmerPercent > 0 || configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)
-        ) {
-            DudufixHudOverlayService.startOrUpdate(this)
+        DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+        ObdCoolantManager.reconnectIfNeeded(this, configState)
+        val locationNewlyGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        val needsOverlay = configState.hudEnabled ||
+            configState.nightDimmerPercent > 0 ||
+            configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
+        if (Settings.canDrawOverlays(this) && needsOverlay) {
+            DudufixHudOverlayService.startOrUpdate(
+                this,
+                if (locationNewlyGranted) DudufixHudOverlayService.ACTION_REFRESH_WEATHER
+                else DudufixHudOverlayService.ACTION_SHOW_HUD
+            )
+        } else if (locationNewlyGranted) {
+            DudufixHudOverlayService.startOrUpdate(this, DudufixHudOverlayService.ACTION_REFRESH_WEATHER)
         }
     }
 
@@ -135,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
         DudufixHudOverlayService.setCockpitVisible(true)
         resumeVersion++
         configState = prefs.load()
@@ -145,10 +158,13 @@ class MainActivity : ComponentActivity() {
         SplitScreenOrchestrator.clearStatusIfAccessibilityConnected()
         HeadlightNightMonitor.refreshFromPrefs(this)
         VoiceWakeService.startIfEnabled(this)
-        if (Settings.canDrawOverlays(this) &&
-            (configState.hudEnabled || configState.nightDimmerPercent > 0 || configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)
-        ) {
+        val needsOverlay = configState.hudEnabled ||
+            configState.nightDimmerPercent > 0 ||
+            configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
+        if (Settings.canDrawOverlays(this) && needsOverlay) {
             DudufixHudOverlayService.startOrUpdate(this)
+        } else {
+            DudufixHudOverlayService.stopIfIdle()
         }
         if (pendingAutoLaunchOnOpen) {
             pendingAutoLaunchOnOpen = false
@@ -159,7 +175,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         hasWindowFocus = hasFocus
-        if (hasFocus) {
+        if (hasFocus && (showSettings || SplitScreenOrchestrator.launchResult.value !is SplitLaunchResult.Launching)) {
             DudufixHudOverlayService.setCockpitVisible(true)
         }
     }
@@ -191,6 +207,7 @@ class MainActivity : ComponentActivity() {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
         permissionLauncher.launch(perms.toTypedArray())
     }
 

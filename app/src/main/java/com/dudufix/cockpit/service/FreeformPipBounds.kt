@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.TypedValue
+import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.dudufix.cockpit.data.CockpitPreferences
@@ -30,7 +31,9 @@ internal data class FreeformLayoutGeometry(
     val leftBounds: FreeformWindowRect,
     val rightBounds: FreeformWindowRect,
     val screenWidthPx: Int,
-    val statusBarHeightPx: Int
+    val statusBarHeightPx: Int,
+    val leftInsetPx: Int = 0,
+    val rightInsetPx: Int = 0
 )
 
 internal fun computeActiveFreeformPipLayout(
@@ -42,22 +45,26 @@ internal fun computeActiveFreeformPipLayout(
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), dm).roundToInt()
 
     val (screenW, screenH) = measureFreeformScreenSize(context)
-    val (statusBarH, navBarH) = measureSystemBarHeightsPx(context, screenH)
+    val insets = measureSystemBarInsetsPx(context, screenW, screenH)
     val (leftBounds, rightBounds) = computeFreeformPipBounds(
         screenWidthPx = screenW,
         screenHeightPx = screenH,
-        statusBarHeightPx = statusBarH,
-        navBarHeightPx = navBarH,
+        statusBarHeightPx = insets.statusTop,
+        navBarHeightPx = insets.navBottom,
         topBarHeightPx = dpPx(FREEFORM_TOP_BAR_HEIGHT_DP),
         edgePaddingPx = 0,
         centerGapPx = dpPx(2),
-        leftWeight = leftWeight
+        leftWeight = leftWeight,
+        leftInsetPx = insets.navLeft,
+        rightInsetPx = insets.navRight
     )
     return FreeformLayoutGeometry(
         leftBounds = leftBounds,
         rightBounds = rightBounds,
         screenWidthPx = screenW,
-        statusBarHeightPx = statusBarH
+        statusBarHeightPx = insets.statusTop,
+        leftInsetPx = insets.navLeft,
+        rightInsetPx = insets.navRight
     )
 }
 
@@ -76,14 +83,17 @@ internal fun computeSeamGuardRect(
     focusedIsRight: Boolean,
     guardWidthPx: Int,
     overlapPx: Int,
-    screenWidthPx: Int
+    screenWidthPx: Int,
+    leftInsetPx: Int = 0,
+    rightInsetPx: Int = 0
 ): SeamGuardRect {
-    val clampedWidth = guardWidthPx.coerceIn(1, screenWidthPx.coerceAtLeast(1))
-    val maxX = (screenWidthPx - clampedWidth).coerceAtLeast(0)
+    val usableScreenWidth = (screenWidthPx - leftInsetPx - rightInsetPx).coerceAtLeast(1)
+    val clampedWidth = guardWidthPx.coerceIn(1, usableScreenWidth)
+    val maxX = (usableScreenWidth - clampedWidth).coerceAtLeast(0)
     val x = if (focusedIsRight) {
-        (rightBounds.left + overlapPx - clampedWidth).coerceIn(0, maxX)
+        (rightBounds.left - leftInsetPx + overlapPx - clampedWidth).coerceIn(0, maxX)
     } else {
-        (leftBounds.right - overlapPx).coerceIn(0, maxX)
+        (leftBounds.right - leftInsetPx - overlapPx).coerceIn(0, maxX)
     }
     val height = (leftBounds.bottom - statusBarHeightPx - topBarHeightPx).coerceAtLeast(100)
     return SeamGuardRect(x = x, y = topBarHeightPx, width = clampedWidth, height = height)
@@ -97,11 +107,13 @@ internal fun computeFreeformPipBounds(
     topBarHeightPx: Int,
     edgePaddingPx: Int,
     centerGapPx: Int,
-    leftWeight: Float
+    leftWeight: Float,
+    leftInsetPx: Int = 0,
+    rightInsetPx: Int = 0
 ): Pair<FreeformWindowRect, FreeformWindowRect> {
-    val areaLeft = edgePaddingPx
+    val areaLeft = leftInsetPx + edgePaddingPx
     val areaTop = statusBarHeightPx + topBarHeightPx + edgePaddingPx
-    val areaRight = (screenWidthPx - edgePaddingPx).coerceAtLeast(areaLeft + 200)
+    val areaRight = (screenWidthPx - rightInsetPx - edgePaddingPx).coerceAtLeast(areaLeft + 200)
     val areaBottom = (screenHeightPx - navBarHeightPx - edgePaddingPx).coerceAtLeast(areaTop + 200)
     val usableWidth = (areaRight - areaLeft - centerGapPx).coerceAtLeast(100)
     val weight = leftWeight.coerceIn(0.25f, 0.75f)
@@ -282,13 +294,35 @@ internal fun computeNavigationBarHeightPx(
     return if (hasHardwareNavBar) navigationBarResourcePx.coerceAtLeast(0) else 0
 }
 
+internal fun computeHorizontalNavigationInsetsPx(
+    realScreenWidthPx: Int,
+    appWidthPx: Int,
+    rotation: Int
+): Pair<Int, Int> {
+    if (realScreenWidthPx <= 0 || appWidthPx !in 1..realScreenWidthPx) return 0 to 0
+    val barWidth = (realScreenWidthPx - appWidthPx).coerceAtLeast(0)
+    if (barWidth == 0) return 0 to 0
+    return if (rotation == Surface.ROTATION_270) barWidth to 0 else 0 to barWidth
+}
+
+private data class SystemBarInsetsPx(
+    val statusTop: Int,
+    val navBottom: Int,
+    val navLeft: Int,
+    val navRight: Int
+)
+
 /**
- * Real system bar heights for the freeform bounds. On API 30+ the window
+ * Real system bar insets for the freeform bounds. On API 30+ the window
  * insets are authoritative; on Android 10 the app display metrics are compared
- * with the real display size because getMetrics() excludes only the bottom
- * navigation bar.
+ * with the real display size because getMetrics() excludes the navigation bar
+ * whether it sits at the bottom or along a landscape edge.
  */
-private fun measureSystemBarHeightsPx(context: Context, realScreenHeightPx: Int): Pair<Int, Int> {
+private fun measureSystemBarInsetsPx(
+    context: Context,
+    realScreenWidthPx: Int,
+    realScreenHeightPx: Int
+): SystemBarInsetsPx {
     val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val insets = wm.currentWindowMetrics.windowInsets
@@ -297,19 +331,38 @@ private fun measureSystemBarHeightsPx(context: Context, realScreenHeightPx: Int)
         // back to the 24 dp framework resource would push the panes down on
         // head units that have no status bar at all.
         val statusTop = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
-        val navBottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
-        return statusTop.coerceAtLeast(0) to navBottom.coerceAtLeast(0)
+        val navInsets = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+        return SystemBarInsetsPx(
+            statusTop = statusTop.coerceAtLeast(0),
+            navBottom = navInsets.bottom.coerceAtLeast(0),
+            navLeft = navInsets.left.coerceAtLeast(0),
+            navRight = navInsets.right.coerceAtLeast(0)
+        )
     }
 
     val statusBarH = readSystemBarDimensionPx(context, "status_bar_height")
     val appDm = DisplayMetrics()
     @Suppress("DEPRECATION")
-    wm?.defaultDisplay?.getMetrics(appDm)
+    val defaultDisplay = wm?.defaultDisplay
+    @Suppress("DEPRECATION")
+    defaultDisplay?.getMetrics(appDm)
     val navBarH = computeNavigationBarHeightPx(
         realScreenHeightPx = realScreenHeightPx,
         appHeightPx = appDm.heightPixels,
         hasHardwareNavBar = readSystemBoolResource(context, "config_showNavigationBar"),
         navigationBarResourcePx = readSystemBarDimensionPx(context, "navigation_bar_height")
     )
-    return statusBarH to navBarH
+    @Suppress("DEPRECATION")
+    val rotation = defaultDisplay?.rotation ?: Surface.ROTATION_0
+    val (navLeft, navRight) = computeHorizontalNavigationInsetsPx(
+        realScreenWidthPx = realScreenWidthPx,
+        appWidthPx = appDm.widthPixels,
+        rotation = rotation
+    )
+    return SystemBarInsetsPx(
+        statusTop = statusBarH,
+        navBottom = navBarH,
+        navLeft = navLeft,
+        navRight = navRight
+    )
 }

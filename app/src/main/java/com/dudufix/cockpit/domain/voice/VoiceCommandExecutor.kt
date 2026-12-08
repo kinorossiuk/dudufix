@@ -124,10 +124,14 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
     private enum class LaunchOutcome { LAUNCHED, BLOCKED, FAILED }
 
     private fun startActivityForVoice(intent: Intent): LaunchOutcome {
+        val options = SplitScreenOrchestrator.freeformOptionsForActivePane(context, intent.`package`)
+        if (options != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
         val a11yService = DudufixSplitAccessibilityService.currentInstance()
         if (a11yService != null) {
             return try {
-                a11yService.startActivity(intent)
+                a11yService.startActivity(intent, options)
                 LaunchOutcome.LAUNCHED
             } catch (_: ActivityNotFoundException) {
                 LaunchOutcome.FAILED
@@ -140,7 +144,7 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
             Settings.canDrawOverlays(context)
         if (!canLaunchDirectly) return LaunchOutcome.BLOCKED
         return try {
-            context.startActivity(intent)
+            context.startActivity(intent, options)
             LaunchOutcome.LAUNCHED
         } catch (_: ActivityNotFoundException) {
             LaunchOutcome.FAILED

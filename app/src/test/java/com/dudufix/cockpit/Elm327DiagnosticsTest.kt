@@ -143,4 +143,20 @@ class Elm327DiagnosticsTest {
         assertEquals(listOf("P0300"), diagnosis.codes)
         assertTrue(diagnosis.usesCan)
     }
+
+    @Test
+    fun parsesMultiFrameCanReplyWhenAnotherEcuInterleavesASingleFrame() {
+        val interleavedZero = "00A\r0: 43 04 01 33 03 01\r43 00\r1: 41 23 81 23 00 00 00\r>"
+        assertEquals(
+            listOf("P0133", "P0301", "C0123", "B0123"),
+            Elm327Diagnostics.storedCodes(interleavedZero, usesCan = true)
+        )
+        val interleavedWithDtc = "00A\r0: 43 04 01 33 03 01\r43 01 07 00\r1: 41 23 81 23 00 00 00\r>"
+        assertEquals(
+            listOf("P0700", "P0133", "P0301", "C0123", "B0123"),
+            Elm327Diagnostics.storedCodes(interleavedWithDtc, usesCan = true)
+        )
+        val missingContinuation = "00A\r0: 43 04 01 33 03 01\r43 00\r>"
+        assertNull(Elm327Diagnostics.storedCodes(missingContinuation, usesCan = true))
+    }
 }

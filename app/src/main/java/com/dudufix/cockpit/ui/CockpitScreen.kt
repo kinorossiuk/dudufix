@@ -78,6 +78,7 @@ import com.dudufix.cockpit.domain.obd.ObdConnectionStatus
 import com.dudufix.cockpit.domain.obd.ObdCoolantManager
 import com.dudufix.cockpit.domain.obd.ObdTelemetryState
 import com.dudufix.cockpit.domain.weather.WeatherCodeMapper
+import com.dudufix.cockpit.domain.weather.WeatherRepository
 import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
 import com.dudufix.cockpit.service.DudufixHudOverlayService
@@ -126,10 +127,11 @@ fun CockpitScreen(
     var nowText by remember { mutableStateOf("") }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(config.use24Hour, lifecycleOwner) {
+    LaunchedEffect(showSettings, config.use24Hour, lifecycleOwner) {
+        if (!showSettings) return@LaunchedEffect
         val timePattern = if (config.use24Hour) "HH:mm" else "a h:mm"
         val formatter = DateTimeFormatter.ofPattern(timePattern, Locale.KOREA)
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 nowText = ZonedDateTime.now().format(formatter)
                 delay(1000L)
@@ -139,6 +141,7 @@ fun CockpitScreen(
 
     val overlayGranted = remember(resumeVersion) { Settings.canDrawOverlays(context) }
     val btGranted = remember(resumeVersion) { ObdCoolantManager.hasBluetoothPermissions(context) }
+    val locationGranted = remember(resumeVersion) { WeatherRepository.hasLocationPermission(context) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = tokens.surfacePage) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -167,6 +170,7 @@ fun CockpitScreen(
                         splitAccessible = splitAccessible,
                         mediaListenerEnabled = mediaListenerEnabled,
                         btGranted = btGranted,
+                        locationGranted = locationGranted,
                         onClose = onCloseSettings,
                         onLaunchPip = onLaunchPip,
                         onConfigChanged = onConfigChanged,
@@ -403,6 +407,7 @@ private fun DiagnosticsAndSettingsPanel(
     splitAccessible: Boolean,
     mediaListenerEnabled: Boolean,
     btGranted: Boolean,
+    locationGranted: Boolean,
     onClose: (Boolean) -> Unit,
     onLaunchPip: () -> Unit,
     onConfigChanged: (CockpitConfig) -> Unit,
@@ -1105,6 +1110,7 @@ private fun DiagnosticsAndSettingsPanel(
                             val selected = config.nightDimmerPercent == dimmer
                             OutlinedButton(
                                 onClick = {
+                                    val hadDimmer = config.nightDimmerPercent > 0
                                     prefs.setHeadlightOptions(
                                         config.fytBrightnessDetect,
                                         config.illBrightnessThreshold,
@@ -1113,7 +1119,7 @@ private fun DiagnosticsAndSettingsPanel(
                                     )
                                     val updated = prefs.load()
                                     onConfigChanged(updated)
-                                    if (overlayGranted && (updated.hudEnabled || updated.nightDimmerPercent > 0 || updated.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)) {
+                                    if (overlayGranted && (hadDimmer || updated.hudEnabled || updated.nightDimmerPercent > 0 || updated.pipLaunchMode == PipLaunchMode.FREEFORM_PIP)) {
                                         DudufixHudOverlayService.startOrUpdate(context)
                                     }
                                 },
@@ -1192,7 +1198,7 @@ private fun DiagnosticsAndSettingsPanel(
                             border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                         ) {
                             Text(
-                                if (btGranted) "BT/위치 권한 확인됨" else "BT/위치 권한 요청",
+                                if (btGranted && locationGranted) "BT/위치 권한 확인됨" else "BT/위치 권한 요청",
                                 color = tokens.textPrimary
                             )
                         }

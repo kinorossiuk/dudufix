@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -178,7 +179,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     // collapsed and reopened; the APK path itself encodes its source server.
     var cachedApkFile by remember { mutableStateOf<File?>(null) }
     var cachedApkUrl by remember { mutableStateOf<String?>(null) }
-    var cachedApkVersionCode by remember { mutableStateOf(0L) }
+    var cachedApkVersionCode by remember { mutableLongStateOf(0L) }
     var diagnosticCachedApk by remember { mutableStateOf<OtaUpdater.CachedOtaApk?>(null) }
     // Persisted so a reinstall survives the permission screen and an activity
     // recreation while the driver is away.

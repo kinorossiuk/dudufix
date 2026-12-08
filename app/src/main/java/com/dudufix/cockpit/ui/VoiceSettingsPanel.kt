@@ -134,7 +134,9 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                         VoiceTestResult.NoRecognizedSpeech -> "마이크 입력은 들어왔지만 음성을 인식하지 못했습니다. 가까이에서 다시 말해 주세요."
                         is VoiceTestResult.Recognized -> {
                             val command = VoiceCommand.parse(result.text)
-                            val feedback = command?.let(executor::execute) ?: "등록된 명령을 찾지 못했습니다."
+                            val feedback = command?.let {
+                                withContext(Dispatchers.IO) { executor.execute(it) }
+                            } ?: "등록된 명령을 찾지 못했습니다."
                             "‘${result.text.take(60)}’ · $feedback"
                         }
                     }

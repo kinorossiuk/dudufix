@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.service
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -130,6 +132,7 @@ object SplitScreenOrchestrator {
      * screen-on signal that does not need the binding arrives afterwards.
      */
     private var pendingWakeLaunch: PendingWakeLaunch? = null
+    @SuppressLint("StaticFieldLeak")
     private var pendingWakeContext: Context? = null
 
     fun isFreeformPipSessionActive(): Boolean = _freeformPipSessionActive.value
@@ -432,11 +435,19 @@ object SplitScreenOrchestrator {
                 if (leftPkg == null) add("좌측 앱(${cfg.leftPackage})")
                 if (rightPkg == null) add("우측 앱(${cfg.rightPackage})")
             }.joinToString(", ")
-            _launchResult.value = SplitLaunchResult.Error("$missing 이(가) 기기에 설치되어 있지 않습니다.")
+            val errorMsg = "$missing 이(가) 기기에 설치되어 있지 않습니다."
+            _launchResult.value = SplitLaunchResult.Error(errorMsg)
+            if (!currentLaunchWakeLike && !currentLaunchCancellable && !DudufixHudOverlayService.isCockpitVisible()) {
+                DudufixSplitAccessibilityService.currentInstance()?.let { showLaunchFailure(it, errorMsg) }
+            }
             return
         }
         if (leftPkg == rightPkg) {
-            _launchResult.value = SplitLaunchResult.Error("서로 다른 좌우 앱을 지정해 주세요.")
+            val errorMsg = "서로 다른 좌우 앱을 지정해 주세요."
+            _launchResult.value = SplitLaunchResult.Error(errorMsg)
+            if (!currentLaunchWakeLike && !currentLaunchCancellable && !DudufixHudOverlayService.isCockpitVisible()) {
+                DudufixSplitAccessibilityService.currentInstance()?.let { showLaunchFailure(it, errorMsg) }
+            }
             return
         }
 
@@ -476,17 +487,36 @@ object SplitScreenOrchestrator {
             val cfg = CockpitPreferences(appCtx).load()
             val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage) ?: return@withContext null
             val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage) ?: return@withContext null
-            val layout = computeActiveFreeformPipLayout(appCtx, cfg.splitRatio.leftWeight)
+            val layout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
             val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
             val targetBounds = expected[packageName] ?: return@withContext null
             if (!service.doVisibleWindowsMatchFreeformLayout(expected)) return@withContext null
             targetBounds
         } ?: return false
-        val intent = freeformLaunchIntent(appCtx, packageName) ?: return false
+        val intent = freeformLaunchIntent(appCtx, packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            ?: return false
         return runCatching {
             service.startActivity(intent, buildFreeformActivityOptionsBundle(bounds.toAndroidRect()))
             true
         }.getOrDefault(false)
+    }
+
+    internal fun freeformOptionsForActivePane(context: Context, packageName: String?): Bundle? {
+        if (packageName.isNullOrBlank() || !isFreeformPipSessionActive()) return null
+        val appCtx = context.applicationContext
+        val cfg = CockpitPreferences(appCtx).load()
+        if (cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP) return null
+        val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage)
+        val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage)
+        val uiCtx = DudufixSplitAccessibilityService.currentInstance() ?: context
+        val layout = computeActiveFreeformPipLayout(uiCtx, cfg.splitRatio.leftWeight)
+        val targetBounds = when (packageName) {
+            leftPkg -> layout.leftBounds
+            rightPkg -> layout.rightBounds
+            else -> null
+        } ?: return null
+        return buildFreeformActivityOptionsBundle(targetBounds.toAndroidRect())
     }
 
     private fun freeformLaunchIntent(context: Context, packageName: String): Intent? =
@@ -517,7 +547,7 @@ object SplitScreenOrchestrator {
         val rightIntent = freeformLaunchIntent(service, rightPkg)
         pipDiagnostics?.record("Freeform launcher intents: left=${leftIntent != null} right=${rightIntent != null}")
         if (leftIntent == null || rightIntent == null) {
-            _launchResult.value = SplitLaunchResult.Error("런처 인텐트를 생성할 수 없습니다.")
+            showLaunchFailure(service, "런처 인텐트를 생성할 수 없습니다.")
             return
         }
         if (!Settings.canDrawOverlays(service)) {
@@ -534,7 +564,7 @@ object SplitScreenOrchestrator {
                 Log.w(TAG, "Could not start the freeform top bar", it)
             }
 
-        val layout = computeActiveFreeformPipLayout(service.applicationContext, cfg.splitRatio.leftWeight)
+        val layout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
         val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         val naverPackage = CockpitConfig.DEFAULT_RIGHT_PACKAGE
         val naverEntry = if (naverPackage in expected) naverMapMainIntent(service) else null
@@ -618,6 +648,22 @@ object SplitScreenOrchestrator {
                 }
                 showLaunchFailure(service, message)
                 return
+            }
+
+            // When both freeform panes were already at their expected bounds,
+            // neither pane was started above; if MainActivity still holds window
+            // focus, bring the right pane into focus so the Cockpit does not stay
+            // focused behind the pair and hide the top bar on future events.
+            val preMenuSnapshot = withContext(Dispatchers.Default) {
+                service.captureFreeformWindowSnapshot(expected.keys)
+            }
+            if (preMenuSnapshot?.focusedPackage == service.packageName) {
+                requestPaneStart(
+                    service,
+                    rightPkg,
+                    Intent(rightIntent).addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+                    expected.getValue(rightPkg)
+                )
             }
 
             // The apps are launched while the bar is hidden so it cannot
@@ -813,20 +859,20 @@ object SplitScreenOrchestrator {
         }
 
         if (firstIntent == null || secondIntent == null) {
-            _launchResult.value = SplitLaunchResult.Error("런처 인텐트를 생성할 수 없습니다.")
+            showLaunchFailure(service, "런처 인텐트를 생성할 수 없습니다.")
             return
         }
         if ((cfg.hudEnabled || cfg.nightDimmerPercent > 0) && Settings.canDrawOverlays(appCtx)) {
             runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
         }
-        val (screenWidth, screenHeight) = measureFreeformScreenSize(appCtx)
+        val (screenWidth, screenHeight) = measureFreeformScreenSize(service)
         val splitExtent = if (isLandscape) screenWidth else screenHeight
         val packages = setOf(leftPkg, rightPkg)
         val (currentWindows, initialFreeformChrome) = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(packages) to service.hasFreeformWindowChrome(packages)
         }
         pipDiagnostics?.record("Initial system split windows=${currentWindows?.visibleBoundsByPackage}")
-        val freeformLayout = computeActiveFreeformPipLayout(appCtx, cfg.splitRatio.leftWeight)
+        val freeformLayout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
         // Survives a process restart: an already-open system split from before
         // must still be recognised after the HUD/accessibility service is
         // recreated, otherwise the toggle can close it.
@@ -848,6 +894,7 @@ object SplitScreenOrchestrator {
             // toggle would close an existing split, so accept the current
             // layout without calling it again. The app's own freeform PIP pair
             // is side-by-side too, so isAlreadySystemSplitLayout excludes it.
+            DudufixHudOverlayService.setCockpitVisible(false)
             lastLaunchWasSystemSplit = true
             pipDiagnostics?.record("Existing system split layout accepted")
             CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
@@ -913,6 +960,7 @@ object SplitScreenOrchestrator {
             showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
             return
         }
+        DudufixHudOverlayService.setCockpitVisible(false)
         lastLaunchWasSystemSplit = true
         val verifiedWindows = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage

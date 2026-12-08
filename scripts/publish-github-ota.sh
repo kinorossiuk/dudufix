@@ -50,7 +50,7 @@ DIAGNOSTIC_APK="app/build/outputs/apk/pipDiagnostic/app-pipDiagnostic.apk"
 resolve_aapt2() {
   local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
   if [ -z "$sdk" ] && [ -f local.properties ]; then
-    sdk=$(sed -n 's/^sdk\.dir=//p' local.properties | head -n1)
+    sdk=$(sed -n 's/^sdk\.dir=//p' local.properties | head -n1 | tr -d '\r')
   fi
   [ -n "$sdk" ] || return 1
   ls -d "$sdk"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n1
@@ -209,9 +209,13 @@ else:
       fi
     done
     for manifest in "${MANIFESTS[@]}"; do
+      EXISTING_ASSET_API_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
       EXISTING_VERSION_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
       EXISTING_SHA=""
-      if [ -n "$EXISTING_VERSION_URL" ]; then
+      if [ -n "$EXISTING_ASSET_API_URL" ]; then
+        EXISTING_SHA=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "$EXISTING_ASSET_API_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
+      fi
+      if [ -z "$EXISTING_SHA" ] && [ -n "$EXISTING_VERSION_URL" ]; then
         EXISTING_SHA=$(curl -fsSL "$EXISTING_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
       fi
       LOCAL_SHA=$(python3 -c 'import sys, json; print(json.load(open(sys.argv[1]))["sha256"])' "dist/$manifest")
@@ -228,6 +232,10 @@ else:
   # uploaded. A failed upload leaves a retryable draft instead of an empty
   # public release that releases/latest could already point at.
   if [ -z "$RELEASE_ID" ]; then
+    if ! curl -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+      echo "Remote tag ${TAG} does not exist on ${REPO}. Create and push tag ${TAG} before publishing." >&2
+      exit 1
+    fi
     CREATE_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"tag_name": sys.argv[1], "name": sys.argv[2], "body": sys.argv[3], "draft": True, "prerelease": False}))' "$TAG" "Dudufix Cockpit ${VERSION_NAME}" "$NOTES")
     RELEASE_JSON=$(curl -fsSL -X POST -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases" -d "$CREATE_PAYLOAD")
     RELEASE_ID=$(python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' <<< "$RELEASE_JSON")
@@ -261,9 +269,13 @@ else:
     fi
   elif [ "$LATEST_HTTP_STATUS" = "200" ]; then
     LATEST_JSON=${LATEST_RESPONSE%$'\n'*}
+    LATEST_ASSET_API_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin)["assets"]; print(next((a.get("url", "") for a in items if a["name"] == "version.json"), ""))' <<< "$LATEST_JSON")
     LATEST_VERSION_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin)["assets"]; print(next((a["browser_download_url"] for a in items if a["name"] == "version.json"), ""))' <<< "$LATEST_JSON")
     LATEST_CODE=""
-    if [ -n "$LATEST_VERSION_URL" ]; then
+    if [ -n "$LATEST_ASSET_API_URL" ]; then
+      LATEST_CODE=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "$LATEST_ASSET_API_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
+    fi
+    if [ -z "$LATEST_CODE" ] && [ -n "$LATEST_VERSION_URL" ]; then
       LATEST_CODE=$(curl -fsSL "$LATEST_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
     fi
     if ! [[ "${LATEST_CODE:-}" =~ ^[1-9][0-9]*$ ]]; then

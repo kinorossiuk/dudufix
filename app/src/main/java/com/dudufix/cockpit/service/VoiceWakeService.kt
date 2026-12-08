@@ -52,6 +52,7 @@ internal class VoiceWakeService : Service() {
     private var worker: Job? = null
     @Volatile private var stopping = false
     @Volatile private var foreground = false
+    @Volatile private var screenInteractive = true
     private var lastStartId = 0
     @Volatile private var transientFocusRequest: AudioFocusRequest? = null
 
@@ -59,11 +60,13 @@ internal class VoiceWakeService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
                     if (!foreground || stopping) return
                     worker?.cancel()
                     publish("화면을 켜면 호출어 대기를 재개합니다.")
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    screenInteractive = true
                     if (foreground && !stopping) startListening()
                 }
             }
@@ -72,6 +75,7 @@ internal class VoiceWakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        screenInteractive = getSystemService(PowerManager::class.java)?.isInteractive != false
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         safeRegisterReceiver(screenReceiver, filter, exported = false)
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(
@@ -133,13 +137,14 @@ internal class VoiceWakeService : Service() {
 
     private fun startListening() {
         if (!foreground || stopping || worker != null) return
-        if (getSystemService(PowerManager::class.java)?.isInteractive == false) {
+        if (!screenInteractive || getSystemService(PowerManager::class.java)?.isInteractive == false) {
             publish("화면을 켜면 호출어 대기를 재개합니다.")
             return
         }
         publish("호출어 대기를 준비합니다.")
+        var taskRef: Job? = null
         val task = scope.launch(start = CoroutineStart.LAZY) {
-            var restart = false
+            var wasCancelled = false
             var retryAttempt = 0
             try {
                 val executor = VoiceCommandExecutor(this@VoiceWakeService, prefs)
@@ -178,8 +183,7 @@ internal class VoiceWakeService : Service() {
                         break
                     } catch (cancelled: CancellationException) {
                         abandonCommandAudioFocus()
-                        restart = !stopping && foreground &&
-                            getSystemService(PowerManager::class.java)?.isInteractive == true
+                        wasCancelled = true
                         throw cancelled
                     } catch (_: SecurityException) {
                         abandonCommandAudioFocus()
@@ -204,17 +208,19 @@ internal class VoiceWakeService : Service() {
                         delay(pendingBackoffMillis)
                     } catch (cancelled: CancellationException) {
                         abandonCommandAudioFocus()
-                        restart = !stopping && foreground &&
-                            getSystemService(PowerManager::class.java)?.isInteractive == true
+                        wasCancelled = true
                         throw cancelled
                     }
                 }
             } finally {
                 abandonCommandAudioFocus()
-                worker = null
-                if (restart) startListening()
+                if (worker === taskRef) worker = null
+                val shouldRestart = wasCancelled && !stopping && foreground &&
+                    screenInteractive && getSystemService(PowerManager::class.java)?.isInteractive != false
+                if (shouldRestart) startListening()
             }
         }
+        taskRef = task
         worker = task
         task.start()
     }

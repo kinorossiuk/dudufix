@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 
@@ -100,7 +99,7 @@ internal fun SettingsNavigation(
                 horizontalArrangement = Arrangement.spacedBy(tokens.space4)
             ) {
                 Column(
-                    modifier = Modifier.width(176.dp).selectableGroup().verticalScroll(rememberScrollState()),
+                    modifier = Modifier.width(tokens.settingsNavWidth).selectableGroup().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(tokens.space2)
                 ) {
                     for (item in SettingsCategory.entries) {

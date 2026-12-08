@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dudufix Cockpit 미리보기</title>
-  <link rel="stylesheet" href="./theme.css?v=1.0.16" />
+  <link rel="stylesheet" href="./theme.css?v=1.0.20" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -231,7 +231,7 @@
                   <p class="setting-heading" id="obd-dtc-code" hidden></p>
                   <div class="chip-row">
                     <button type="button" class="btn btn-primary" id="obd-dtc-read" disabled>고장코드 조회</button>
-                    <button type="button" class="btn btn-secondary" id="obd-dtc-clear" disabled>고장코드 소거</button>
+                    <button type="button" class="btn btn-destructive" id="obd-dtc-clear" disabled>고장코드 소거</button>
                   </div>
                 </div>
               </details>
@@ -348,7 +348,7 @@
                 <summary>앱 업데이트</summary>
                 <div class="settings-detail-body">
                   <form class="setting-block" id="ota-form" novalidate>
-                    <h3 class="setting-heading">설치 버전 1.0.16-fyt7862s (빌드 18)</h3>
+                    <h3 class="setting-heading">설치 버전 1.0.20-fyt7862s (빌드 22)</h3>
                     <div class="chip-row">
                       <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
                       <button type="button" class="btn btn-primary" id="ota-install-btn">업데이트 설치</button>
@@ -415,6 +415,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.16"></script>
+  <script src="./app.js?v=1.0.20"></script>
 </body>
 </html>

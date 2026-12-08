@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.dudufix.cockpit.data.CockpitConfig
+import com.dudufix.cockpit.service.DudufixHudOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -528,9 +529,13 @@ object OtaUpdater {
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             return runCatching {
+                DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
                 context.startActivity(permIntent)
                 OtaInstallOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION
-            }.getOrDefault(OtaInstallOutcome.ERROR)
+            }.getOrElse {
+                DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+                OtaInstallOutcome.ERROR
+            }
         }
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
@@ -538,9 +543,13 @@ object OtaUpdater {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
             context.startActivity(installIntent)
             OtaInstallOutcome.LAUNCHED_INSTALLER
-        }.getOrDefault(OtaInstallOutcome.ERROR)
+        }.getOrElse {
+            DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+            OtaInstallOutcome.ERROR
+        }
     }
 
     private suspend fun openHttpGet(url: String, revalidate: Boolean = false): HttpURLConnection {

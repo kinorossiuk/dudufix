@@ -15,10 +15,13 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.ZonedDateTime
@@ -68,6 +72,7 @@ class DudufixHudOverlayService : Service() {
     private lateinit var prefs: CockpitPreferences
     private lateinit var weatherRepo: WeatherRepository
     private var windowManager: WindowManager? = null
+    private var overlayWindowContext: Context? = null
 
     private var hudContainer: LinearLayout? = null
     private var hudBackground: GradientDrawable? = null
@@ -130,6 +135,7 @@ class DudufixHudOverlayService : Service() {
     private var lastVoltageText: String? = null
     private var inForeground: Boolean = false
     private var lastStartId: Int = 0
+    private var keepAliveForWeatherRefresh: Boolean = false
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -181,20 +187,31 @@ class DudufixHudOverlayService : Service() {
         attachOrUpdateOverlay()
         startTelemetryLoops()
         scope.launch {
-            combine(cockpitVisible, temporarilyHidden) { visible, tempHidden -> visible || tempHidden }
-                .collect { shouldHide ->
-                    hudContainer?.visibility = if (shouldHide) View.GONE else View.VISIBLE
-                }
+            combine(
+                cockpitVisible,
+                temporarilyHidden,
+                systemDialogObscureBlocked
+            ) { visible, tempHidden, dialogBlocked ->
+                visible || tempHidden || dialogBlocked
+            }.collect { shouldHide ->
+                hudContainer?.visibility = if (shouldHide) View.GONE else View.VISIBLE
+            }
         }
         scope.launch {
             combine(
                 cockpitVisible,
                 temporarilyHidden,
+                systemDialogObscureBlocked,
                 SplitScreenOrchestrator.freeformPipSessionActiveFlow
-            ) { visible, tempHidden, pipActive ->
-                !pipActive || visible || tempHidden
+            ) { visible, tempHidden, dialogBlocked, pipActive ->
+                !pipActive || visible || tempHidden || dialogBlocked
             }.collect { shouldHideGuard ->
                 seamGuardView?.visibility = if (shouldHideGuard) View.GONE else View.VISIBLE
+            }
+        }
+        scope.launch {
+            systemDialogObscureBlocked.collect {
+                updateDimmerOverlay()
             }
         }
         focusedPkgCollectJob?.cancel()
@@ -258,6 +275,7 @@ class DudufixHudOverlayService : Service() {
             cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP ||
             cockpitVisible.value ||
             temporarilyHidden.value ||
+            systemDialogObscureBlocked.value ||
             !Settings.canDrawOverlays(this)
         ) {
             return
@@ -298,7 +316,7 @@ class DudufixHudOverlayService : Service() {
         }
 
         val layout = computeActiveFreeformPipLayout(
-            context = this,
+            context = uiContext(),
             leftWeight = cfg.splitRatio.leftWeight
         )
         val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
@@ -327,7 +345,7 @@ class DudufixHudOverlayService : Service() {
                 }
                 if (stopOverlayServiceIfIdle()) return START_NOT_STICKY
             }
-            ACTION_REFRESH_WEATHER -> refreshWeatherNow()
+            ACTION_REFRESH_WEATHER -> restartWeatherLoop(stopIfIdleAfterFirstFetch = true)
             else -> {
                 attachOrUpdateOverlay()
                 if (stopOverlayServiceIfIdle()) return START_NOT_STICKY
@@ -343,6 +361,7 @@ class DudufixHudOverlayService : Service() {
         if (activeInstance === this) activeInstance = null
         runCatching { unregisterReceiver(wakeReceiver) }
         removeOverlay()
+        overlayWindowContext = null
         clockJob?.cancel()
         weatherJob?.cancel()
         obdCollectJob?.cancel()
@@ -387,13 +406,7 @@ class DudufixHudOverlayService : Service() {
             }
         }
 
-        weatherJob?.cancel()
-        weatherJob = scope.launch {
-            while (isActive) {
-                refreshWeatherInternal()
-                delay(WEATHER_REFRESH_MILLIS)
-            }
-        }
+        restartWeatherLoop(stopIfIdleAfterFirstFetch = false)
 
         obdCollectJob?.cancel()
         obdCollectJob = scope.launch {
@@ -413,11 +426,37 @@ class DudufixHudOverlayService : Service() {
         }
     }
 
-    private fun refreshWeatherNow() {
-        scope.launch {
-            refreshWeatherInternal()
-            stopOverlayServiceIfIdle()
+    private fun restartWeatherLoop(stopIfIdleAfterFirstFetch: Boolean = false) {
+        weatherJob?.cancel()
+        keepAliveForWeatherRefresh = stopIfIdleAfterFirstFetch
+        weatherJob = scope.launch {
+            var firstIteration = true
+            while (isActive) {
+                try {
+                    refreshWeatherInternal()
+                } finally {
+                    if (firstIteration && weatherJob === coroutineContext.job) {
+                        keepAliveForWeatherRefresh = false
+                    }
+                }
+                if (firstIteration && stopIfIdleAfterFirstFetch && stopOverlayServiceIfIdle()) {
+                    return@launch
+                }
+                firstIteration = false
+                delay(WEATHER_REFRESH_MILLIS)
+            }
         }
+    }
+
+    private fun uiContext(): Context {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+        overlayWindowContext?.let { return it }
+        return runCatching {
+            val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+                ?: return@runCatching null
+            createDisplayContext(display)
+                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        }.getOrNull()?.also { overlayWindowContext = it } ?: this
     }
 
     private suspend fun refreshWeatherInternal() {
@@ -450,7 +489,7 @@ class DudufixHudOverlayService : Service() {
             return
         }
 
-        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val wm = uiContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         windowManager = wm
 
         val tvTime = TextView(this).apply {
@@ -527,7 +566,11 @@ class DudufixHudOverlayService : Service() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), 0, dp(16), 0)
-                visibility = if (cockpitVisible.value || temporarilyHidden.value) View.GONE else View.VISIBLE
+                visibility = if (cockpitVisible.value || temporarilyHidden.value || systemDialogObscureBlocked.value) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
                 addView(tvSettings)
                 addView(tvRelayout)
                 addView(spacer)
@@ -579,7 +622,11 @@ class DudufixHudOverlayService : Service() {
             minimumHeight = dp(44)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = backgroundDrawable
-            visibility = if (cockpitVisible.value || temporarilyHidden.value) View.GONE else View.VISIBLE
+            visibility = if (cockpitVisible.value || temporarilyHidden.value || systemDialogObscureBlocked.value) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
             setOnClickListener {
                 val openSettings = Intent(this@DudufixHudOverlayService, MainActivity::class.java).apply {
                     action = MainActivity.ACTION_OPEN_SETTINGS
@@ -761,9 +808,12 @@ class DudufixHudOverlayService : Service() {
 
     private fun updateDimmerOverlay() {
         val cfg = cachedConfig
-        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
+        val wm = windowManager ?: (uiContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
         windowManager = wm
-        val shouldDim = latestIsNight && cfg.nightDimmerPercent > 0 && Settings.canDrawOverlays(this)
+        val shouldDim = latestIsNight &&
+            cfg.nightDimmerPercent > 0 &&
+            !systemDialogObscureBlocked.value &&
+            Settings.canDrawOverlays(this)
         if (!shouldDim) {
             removeDimmerOverlay()
             return
@@ -798,28 +848,31 @@ class DudufixHudOverlayService : Service() {
             removeSeamGuard()
             return
         }
-        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
+        val wm = windowManager ?: (uiContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
         windowManager = wm
 
-        val (leftBounds, rightBounds, screenW, statusBarH) = computeActiveFreeformPipLayout(
-            context = this,
+        val layout = computeActiveFreeformPipLayout(
+            context = uiContext(),
             leftWeight = cfg.splitRatio.leftWeight
         )
         val guardRect = computeSeamGuardRect(
-            leftBounds = leftBounds,
-            rightBounds = rightBounds,
+            leftBounds = layout.leftBounds,
+            rightBounds = layout.rightBounds,
             topBarHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP),
-            statusBarHeightPx = statusBarH,
+            statusBarHeightPx = layout.statusBarHeightPx,
             focusedIsRight = focusedIsRight,
             guardWidthPx = dp(40),
             overlapPx = dp(4),
-            screenWidthPx = screenW
+            screenWidthPx = layout.screenWidthPx,
+            leftInsetPx = layout.leftInsetPx,
+            rightInsetPx = layout.rightInsetPx
         )
 
         val desiredVisibility = if (
             !SplitScreenOrchestrator.isFreeformPipSessionActive() ||
             cockpitVisible.value ||
-            temporarilyHidden.value
+            temporarilyHidden.value ||
+            systemDialogObscureBlocked.value
         ) {
             View.GONE
         } else {
@@ -952,6 +1005,7 @@ class DudufixHudOverlayService : Service() {
     }
 
     private fun stopOverlayServiceIfIdle(): Boolean {
+        if (keepAliveForWeatherRefresh) return false
         val overlayAllowed = Settings.canDrawOverlays(this)
         val shouldRun = overlayAllowed && (
             cachedConfig.hudEnabled ||
@@ -1021,6 +1075,7 @@ class DudufixHudOverlayService : Service() {
 
         private val cockpitVisible = MutableStateFlow(false)
         private val temporarilyHidden = MutableStateFlow(false)
+        private val systemDialogObscureBlocked = MutableStateFlow(false)
         // Cleared in onDestroy(). The service owns the overlay views and the
         // orchestrator queries this instance for the top-bar visibility.
         @SuppressLint("StaticFieldLeak")
@@ -1034,8 +1089,21 @@ class DudufixHudOverlayService : Service() {
             cockpitVisible.value = visible
         }
 
+        internal fun isCockpitVisible(): Boolean = cockpitVisible.value
+
         fun setTopBarTemporarilyHidden(hidden: Boolean) {
             temporarilyHidden.value = hidden
+        }
+
+        fun setSystemDialogObscureBlocked(blocked: Boolean) {
+            systemDialogObscureBlocked.value = blocked
+        }
+
+        internal fun updateSystemDialogObscureBlock(focusedPackage: String) {
+            systemDialogObscureBlocked.value = shouldBlockOverlayForFocusedPackage(
+                focusedPackage,
+                alreadyBlocked = systemDialogObscureBlocked.value
+            )
         }
 
         fun notifySeamLayoutUpdated(focusedRight: Boolean = true) {
@@ -1065,6 +1133,13 @@ class DudufixHudOverlayService : Service() {
                 this.action = action
             }
             context.startForegroundService(intent)
+        }
+
+        internal fun stopIfIdle() {
+            activeInstance?.run {
+                reloadConfig()
+                stopOverlayServiceIfIdle()
+            }
         }
     }
 

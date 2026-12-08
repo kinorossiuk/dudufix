@@ -176,7 +176,10 @@ internal fun shouldSkipReconnect(
     now: Long,
     connectTimeoutMillis: Long = CONNECT_TIMEOUT_MILLIS
 ): Boolean {
-    if (live.deviceAddress != targetAddress) return false
+    val normalizedTarget = targetAddress.trim()
+    if (normalizedTarget.isEmpty() || !live.deviceAddress.trim().equals(normalizedTarget, ignoreCase = true)) {
+        return false
+    }
     if (live.status == ObdConnectionStatus.CONNECTING) {
         return live.lastUpdatedMillis == 0L || (now - live.lastUpdatedMillis) < connectTimeoutMillis
     }
@@ -308,6 +311,8 @@ object ObdCoolantManager {
     private val blePromptSeq = AtomicLong(0)
     /** Incremented by the GATT write callback so the next write can wait. */
     private val bleWriteSeq = AtomicLong(0)
+    @Volatile
+    private var bleLastWriteStatus = BluetoothGatt.GATT_SUCCESS
     @Volatile
     private var reconnectAttempt = 0
     @Volatile
@@ -864,7 +869,10 @@ object ObdCoolantManager {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
-                if (connectionId.get() == id) bleWriteSeq.incrementAndGet()
+                if (connectionId.get() == id) {
+                    bleLastWriteStatus = status
+                    bleWriteSeq.incrementAndGet()
+                }
             }
 
             @Deprecated("Deprecated in Android 13; required for Android 10 FYT 7862S")
@@ -983,17 +991,14 @@ object ObdCoolantManager {
                     // Read the voltage every cycle so it has its own freshness
                     // window. If 0105 timed out without '>', avoid sending ATRV
                     // mid-search and let the adapter return to prompt first.
-                    val voltage = if (coolantHasPrompt) {
-                        sendBleCommand(id, "ATRV\r")?.let { raw ->
-                            if (raw.contains('>')) receivedAnyResponse = true
-                            Elm327Parser.parseBatteryVoltage(raw)
-                        }
-                    } else null
+                    val atrvRaw = if (coolantHasPrompt) sendBleCommand(id, "ATRV\r") else null
+                    if (atrvRaw?.contains('>') == true) receivedAnyResponse = true
+                    val voltage = atrvRaw?.let(Elm327Parser::parseBatteryVoltage)
                     if (tempC != null) {
                         consecutiveMisses = 0
                         consecutiveSilentCycles = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage, true)
+                        publishCoolant(id, tempC, voltage, voltageQueried = atrvRaw != null)
                     } else {
                         if (voltage != null) {
                             publishVoltage(id, voltage)
@@ -1115,6 +1120,7 @@ object ObdCoolantManager {
         @Suppress("DEPRECATION")
         writeChar.value = payload
         val beforeWriteSeq = bleWriteSeq.get()
+        bleLastWriteStatus = BluetoothGatt.GATT_SUCCESS
         @Suppress("DEPRECATION")
         val writing = g.writeCharacteristic(writeChar)
         if (!writing) return null
@@ -1124,6 +1130,11 @@ object ObdCoolantManager {
             val now = SystemClock.elapsedRealtime()
             val promptReceived = blePromptSeq.get() != beforePrompt
             if (promptReceived) break
+            if (bleWriteSeq.get() != beforeWriteSeq &&
+                bleLastWriteStatus != BluetoothGatt.GATT_SUCCESS
+            ) {
+                return null
+            }
             val isSearching = synchronized(bleResponseBuffer) {
                 bleResponseBuffer.contains("SEARCHING", ignoreCase = true)
             }
@@ -1131,18 +1142,21 @@ object ObdCoolantManager {
             if (now - start >= effectiveTimeout) break
             delay(40L)
         }
-        // Android 10's BluetoothGatt still reports the characteristic as busy
-        // until onCharacteristicWrite arrives, so a prompt alone is not enough
-        // before the next command is written.
-        if (writeChar.writeType == BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) {
-            val settleStart = SystemClock.elapsedRealtime()
-            while (bleWriteSeq.get() == beforeWriteSeq &&
-                SystemClock.elapsedRealtime() - settleStart < BLE_WRITE_SETTLE_TIMEOUT_MILLIS
-            ) {
-                delay(20L)
-            }
+        // Android's BluetoothGatt keeps mDeviceBusy set until onCharacteristicWrite
+        // fires for both default and write-no-response characteristics, so a prompt
+        // alone is not enough before the next command is written.
+        val settleStart = SystemClock.elapsedRealtime()
+        while (bleWriteSeq.get() == beforeWriteSeq &&
+            SystemClock.elapsedRealtime() - settleStart < BLE_WRITE_SETTLE_TIMEOUT_MILLIS
+        ) {
+            delay(20L)
         }
-        return synchronized(bleResponseBuffer) { bleResponseBuffer.toString() }
+        if (bleWriteSeq.get() != beforeWriteSeq && bleLastWriteStatus != BluetoothGatt.GATT_SUCCESS) {
+            return null
+        }
+        return synchronized(bleResponseBuffer) {
+            if (connectionId.get() == id) bleResponseBuffer.toString() else null
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1240,17 +1254,18 @@ object ObdCoolantManager {
                     pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val coolantRaw = sendSpp("0105\r", cmdTimeout)
+                    val coolantHasPrompt = coolantRaw.contains('>')
                     val tempC = Elm327Parser.parseCoolantTempCelsius(coolantRaw)
                     // Voltage is read every cycle with its own freshness; if 0105
                     // timed out without '>', skip ATRV so we don't abort/desync ELM327.
-                    val voltage = if (coolantRaw.contains('>')) {
+                    val voltage = if (coolantHasPrompt) {
                         Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r"))
                     } else null
                     if (tempC != null) {
                         consecutiveMisses = 0
                         consecutiveSilentCycles = 0
                         needsProtocolSearch = false
-                        publishCoolant(id, tempC, voltage, true)
+                        publishCoolant(id, tempC, voltage, voltageQueried = coolantHasPrompt)
                     } else {
                         if (voltage != null) {
                             publishVoltage(id, voltage)

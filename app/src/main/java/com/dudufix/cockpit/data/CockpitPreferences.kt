@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 enum class ObdConnectionMode(val labelKo: String) {
     AUTO_BLE_THEN_SPP("자동 (BLE 우선 + SPP 폴백)"),
@@ -197,8 +198,8 @@ class CockpitPreferences(context: Context) {
 
     fun setObdDevice(address: String, name: String) {
         prefs.edit()
-            .putString(KEY_OBD_ADDR, address)
-            .putString(KEY_OBD_NAME, name)
+            .putString(KEY_OBD_ADDR, address.trim().uppercase(Locale.US))
+            .putString(KEY_OBD_NAME, name.trim())
             .apply()
     }
 

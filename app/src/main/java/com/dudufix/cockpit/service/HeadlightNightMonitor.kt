@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.service
 
+import android.Manifest
 import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -187,28 +188,36 @@ object HeadlightNightMonitor {
                 )
             }
 
-            val receiver = object : BroadcastReceiver() {
+            val configReceiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
-                    when (intent?.action) {
-                        Intent.ACTION_CONFIGURATION_CHANGED -> {
-                            evaluateAndPublish(appCtx, appCtx.resources.configuration)
-                        }
-                        ACTION_HEADLIGHT_OVERRIDE -> {
-                            simulatedOverride = if (intent.hasExtra(EXTRA_HEADLIGHT_ON)) {
-                                intent.getBooleanExtra(EXTRA_HEADLIGHT_ON, false)
-                            } else {
-                                null
-                            }
-                            evaluateAndPublish(appCtx, appCtx.resources.configuration)
-                        }
+                    if (intent?.action == Intent.ACTION_CONFIGURATION_CHANGED) {
+                        evaluateAndPublish(appCtx, appCtx.resources.configuration)
                     }
                 }
             }
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
-                addAction(ACTION_HEADLIGHT_OVERRIDE)
+            appCtx.safeRegisterReceiver(
+                configReceiver,
+                IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED),
+                exported = false
+            )
+
+            val overrideReceiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action != ACTION_HEADLIGHT_OVERRIDE) return
+                    simulatedOverride = if (intent.hasExtra(EXTRA_HEADLIGHT_ON)) {
+                        intent.getBooleanExtra(EXTRA_HEADLIGHT_ON, false)
+                    } else {
+                        null
+                    }
+                    evaluateAndPublish(appCtx, appCtx.resources.configuration)
+                }
             }
-            appCtx.safeRegisterReceiver(receiver, filter, exported = false)
+            appCtx.safeRegisterReceiver(
+                overrideReceiver,
+                IntentFilter(ACTION_HEADLIGHT_OVERRIDE),
+                exported = true,
+                broadcastPermission = Manifest.permission.WRITE_SECURE_SETTINGS
+            )
         }
         evaluateAndPublish(appCtx, appCtx.resources.configuration)
     }

@@ -73,12 +73,26 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                             src.recycle()
                         }
                     }
-                    if (windowType != null && windowType != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    val windowListAvailable = windowType == null && windows != null
+                    val focusedAppPkg = if (windowListAvailable) resolveFocusedApplicationPackage() else null
+                    if (!shouldAcceptWindowStatePackage(
+                            eventPackage = pkg,
+                            eventClassName = cls,
+                            windowType = windowType,
+                            focusedApplicationPackage = focusedAppPkg,
+                            hasWindowList = windowListAvailable
+                        )
+                    ) {
+                        return
+                    }
+                    if (isSecuritySensitivePackage(pkg)) {
+                        DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
                         return
                     }
                     if (isSystemOverlayExemptPackage(pkg) || isActiveInputMethodPackage(pkg)) {
                         return
                     }
+                    DudufixHudOverlayService.updateSystemDialogObscureBlock(pkg)
                     _lastFocusedPackage.value = pkg
                     if (pkg == packageName) {
                         if (cls == MainActivity::class.java.name) {
@@ -92,10 +106,15 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 _windowLayoutTick.value = _windowLayoutTick.value + 1L
                 val focusedPkg = resolveFocusedApplicationPackage()
-                if (!focusedPkg.isNullOrBlank() && !isSystemOverlayExemptPackage(focusedPkg)) {
-                    _lastFocusedPackage.value = focusedPkg
-                    if (focusedPkg != packageName) {
-                        DudufixHudOverlayService.setCockpitVisible(false)
+                if (!focusedPkg.isNullOrBlank()) {
+                    if (isSecuritySensitivePackage(focusedPkg)) {
+                        DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
+                    } else if (!isSystemOverlayExemptPackage(focusedPkg) && !isActiveInputMethodPackage(focusedPkg)) {
+                        DudufixHudOverlayService.updateSystemDialogObscureBlock(focusedPkg)
+                        _lastFocusedPackage.value = focusedPkg
+                        if (focusedPkg != packageName) {
+                            DudufixHudOverlayService.setCockpitVisible(false)
+                        }
                     }
                 }
             }
@@ -392,6 +411,39 @@ private val SYSTEM_OVERLAY_EXEMPT_PACKAGES = setOf(
     "com.android.packageinstaller",
     "com.google.android.packageinstaller"
 )
+
+private val SECURITY_SENSITIVE_PACKAGES = setOf(
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller"
+)
+
+internal fun isSecuritySensitivePackage(pkg: String?): Boolean =
+    !pkg.isNullOrBlank() && pkg in SECURITY_SENSITIVE_PACKAGES
+
+// Unknown-source install permission opens Android Settings before the installer.
+internal fun shouldBlockOverlayForFocusedPackage(packageName: String, alreadyBlocked: Boolean): Boolean =
+    isSecuritySensitivePackage(packageName) || (alreadyBlocked && packageName == "com.android.settings")
+
+internal fun shouldAcceptWindowStatePackage(
+    eventPackage: String,
+    eventClassName: String?,
+    windowType: Int?,
+    focusedApplicationPackage: String?,
+    hasWindowList: Boolean
+): Boolean {
+    if (eventPackage.isBlank()) return false
+    if (eventClassName?.startsWith("android.widget.Toast") == true) return false
+    if (windowType != null && windowType != AccessibilityWindowInfo.TYPE_APPLICATION) return false
+    if (windowType == null && hasWindowList &&
+        !focusedApplicationPackage.isNullOrBlank() &&
+        focusedApplicationPackage != eventPackage
+    ) {
+        return false
+    }
+    return true
+}
 
 internal fun isSystemOverlayExemptPackage(pkg: String): Boolean =
     pkg in SYSTEM_OVERLAY_EXEMPT_PACKAGES

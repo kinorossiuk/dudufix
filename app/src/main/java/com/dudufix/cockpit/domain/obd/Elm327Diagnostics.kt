@@ -124,7 +124,14 @@ internal object Elm327Diagnostics {
         val assembled = StringBuilder()
         for (line in lines) {
             if (expectedChars > 0) {
-                val match = frame.matchEntire(line) ?: return null
+                val match = frame.matchEntire(line)
+                if (match == null) {
+                    if (usesCan && line.length % 2 == 0 && hex.matches(line)) {
+                        payloads += line
+                        continue
+                    }
+                    return null
+                }
                 if (match.groupValues[1].toInt(16) != frameIndex % 16) return null
                 val bytes = match.groupValues[2]
                 if (bytes.length % 2 != 0) return null

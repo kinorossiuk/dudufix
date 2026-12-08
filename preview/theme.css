@@ -143,6 +143,7 @@
   --max-shell: 1280px;
   --freeform-topbar-h: 46px;
   --topbar-action-h: 40px;
+  --settings-nav-w: 176px;
   --outline-offset: 2px;
   --modal-max-w: 440px;
   --speed-limit-box: 44px;
@@ -1239,7 +1240,7 @@ html[data-view="settings"] .cockpit-topbar {
 
   .settings-workspace {
     align-items: start;
-    grid-template-columns: 176px minmax(0, 1fr);
+    grid-template-columns: var(--settings-nav-w) minmax(0, 1fr);
   }
 
   .settings-category-list {
