@@ -1182,6 +1182,11 @@ private fun DiagnosticsAndSettingsPanel(
                     VoiceSettingsPanel(prefs)
                 }
             }
+            SettingsCategory.TEST -> {
+                SettingsCard(title = "진단 TC", modifier = Modifier.fillMaxWidth()) {
+                    DiagnosticTestPanel(prefs)
+                }
+            }
             SettingsCategory.DEVICE -> {
                 SettingsCard(title = "기기 권한·복구", modifier = Modifier.fillMaxWidth()) {
                     val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
