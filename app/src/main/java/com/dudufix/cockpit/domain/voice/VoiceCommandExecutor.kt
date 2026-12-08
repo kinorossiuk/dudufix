@@ -124,7 +124,8 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
     private enum class LaunchOutcome { LAUNCHED, BLOCKED, FAILED }
 
     private fun startActivityForVoice(intent: Intent): LaunchOutcome {
-        val options = SplitScreenOrchestrator.freeformOptionsForActivePane(context, intent.`package`)
+        val targetPackage = intent.`package` ?: intent.component?.packageName
+        val options = SplitScreenOrchestrator.freeformOptionsForActivePane(context, targetPackage)
         if (options != null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
