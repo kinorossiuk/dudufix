@@ -802,7 +802,7 @@ object SplitScreenOrchestrator {
     }
 
     @Suppress("DEPRECATION")
-    private fun canLaunchSeparateTask(context: Context, intent: Intent): Boolean {
+    internal fun canLaunchSeparateTask(context: Context, intent: Intent): Boolean {
         val info = context.packageManager.resolveActivity(intent, 0)?.activityInfo ?: return false
         return (info.launchMode == ActivityInfo.LAUNCH_MULTIPLE || info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP) &&
             info.documentLaunchMode != ActivityInfo.DOCUMENT_LAUNCH_NEVER &&

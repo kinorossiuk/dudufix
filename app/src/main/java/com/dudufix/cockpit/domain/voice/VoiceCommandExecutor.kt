@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.service.DudufixSplitAccessibilityService
@@ -126,10 +127,19 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
     private fun startActivityForVoice(intent: Intent): LaunchOutcome {
         val targetPackage = intent.`package` ?: intent.component?.packageName
         val options = SplitScreenOrchestrator.freeformOptionsForActivePane(context, targetPackage)
+        Log.i("VoiceCommandExecutor", "Voice launch target=$targetPackage freeformOptions=${options != null} sessionActive=${SplitScreenOrchestrator.isFreeformPipSessionActive()}")
         if (options != null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
         val a11yService = DudufixSplitAccessibilityService.currentInstance()
+        if (options != null && targetPackage != null && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+            // Android 10 can reuse a hidden fullscreen task and ignore the pane bounds.
+            val visible = a11yService?.captureFreeformWindowSnapshot(setOf(targetPackage))
+                ?.visibleBoundsByPackage?.containsKey(targetPackage) == true
+            if (!visible && SplitScreenOrchestrator.canLaunchSeparateTask(context, intent)) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            }
+        }
         if (a11yService != null) {
             return try {
                 a11yService.startActivity(intent, options)
