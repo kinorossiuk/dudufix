@@ -86,13 +86,15 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                         return
                     }
                     if (isSecuritySensitivePackage(pkg)) {
+                        _lastSystemDialogPackage.value = pkg
                         DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
                         return
                     }
                     if (isSystemOverlayExemptPackage(pkg) || isActiveInputMethodPackage(pkg)) {
                         return
                     }
-                    DudufixHudOverlayService.updateSystemDialogObscureBlock(pkg)
+                    _lastSystemDialogPackage.value = null
+                    DudufixHudOverlayService.updateSystemDialogObscureBlock(pkg, this)
                     _lastFocusedPackage.value = pkg
                     if (pkg == packageName) {
                         if (cls == MainActivity::class.java.name) {
@@ -108,9 +110,11 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                 val focusedPkg = resolveFocusedApplicationPackage()
                 if (!focusedPkg.isNullOrBlank()) {
                     if (isSecuritySensitivePackage(focusedPkg)) {
+                        _lastSystemDialogPackage.value = focusedPkg
                         DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
                     } else if (!isSystemOverlayExemptPackage(focusedPkg) && !isActiveInputMethodPackage(focusedPkg)) {
-                        DudufixHudOverlayService.updateSystemDialogObscureBlock(focusedPkg)
+                        _lastSystemDialogPackage.value = null
+                        DudufixHudOverlayService.updateSystemDialogObscureBlock(focusedPkg, this)
                         _lastFocusedPackage.value = focusedPkg
                         if (focusedPkg != packageName) {
                             DudufixHudOverlayService.setCockpitVisible(false)
@@ -157,6 +161,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
             _isConnected.value = false
+            _lastSystemDialogPackage.value = null
         }
         return super.onUnbind(intent)
     }
@@ -166,6 +171,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
             _isConnected.value = false
+            _lastSystemDialogPackage.value = null
         }
         super.onDestroy()
     }
@@ -357,6 +363,42 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Returns every TYPE_APPLICATION window rectangle for [targetPackages].
+     * [captureFreeformWindowSnapshot] keeps only the largest rect per package,
+     * which loses the correct pane when a fullscreen task of the same app is
+     * also present.
+     */
+    internal fun captureAllWindowBounds(targetPackages: Set<String>): Map<String, List<FreeformWindowRect>> {
+        return runCatching {
+            val interactiveWindows = windows ?: return@runCatching emptyMap()
+            val boundsByPkg = HashMap<String, MutableList<FreeformWindowRect>>()
+            val rect = Rect()
+            for (window in interactiveWindows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
+                try {
+                    val pkg = root.packageName?.toString() ?: continue
+                    if (pkg !in targetPackages) continue
+                    window.getBoundsInScreen(rect)
+                    if (rect.isEmpty) continue
+                    boundsByPkg.getOrPut(pkg) { mutableListOf() }.add(
+                        FreeformWindowRect(
+                            left = rect.left,
+                            top = rect.top,
+                            right = rect.right,
+                            bottom = rect.bottom
+                        )
+                    )
+                } finally {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+            boundsByPkg
+        }.getOrElse { emptyMap() }
+    }
+
+    /**
      * Full freeform layout check: bounds, top-menu clearance and the seam
      * between the two panes. This is the only rule the launch, "PIP relayout"
      * and automatic recovery paths may use.
@@ -378,6 +420,9 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
 
         private val _lastFocusedPackage = MutableStateFlow<String?>(null)
         val lastFocusedPackage: StateFlow<String?> = _lastFocusedPackage.asStateFlow()
+
+        private val _lastSystemDialogPackage = MutableStateFlow<String?>(null)
+        val lastSystemDialogPackage: StateFlow<String?> = _lastSystemDialogPackage.asStateFlow()
 
         private val _windowLayoutTick = MutableStateFlow(0L)
         val windowLayoutTick: StateFlow<Long> = _windowLayoutTick.asStateFlow()
@@ -425,6 +470,23 @@ internal fun isSecuritySensitivePackage(pkg: String?): Boolean =
 // Unknown-source install permission opens Android Settings before the installer.
 internal fun shouldBlockOverlayForFocusedPackage(packageName: String, alreadyBlocked: Boolean): Boolean =
     isSecuritySensitivePackage(packageName) || (alreadyBlocked && packageName == "com.android.settings")
+
+/**
+ * A service restart must not expose the HUD/dimmer over a permission or
+ * unknown-sources screen that is still open, but it also must not keep the PIP
+ * menu hidden after the dialog has gone. Keep the transient block only while
+ * the last known focus is the security dialog or its Settings entry screen.
+ */
+internal fun shouldKeepOverlayBlockedOnServiceStart(
+    alreadyBlocked: Boolean,
+    lastFocusedPackage: String?,
+    lastSystemDialogPackage: String?
+): Boolean {
+    if (!alreadyBlocked) return false
+    return isSecuritySensitivePackage(lastFocusedPackage) ||
+        isSecuritySensitivePackage(lastSystemDialogPackage) ||
+        lastFocusedPackage == "com.android.settings"
+}
 
 internal fun shouldAcceptWindowStatePackage(
     eventPackage: String,

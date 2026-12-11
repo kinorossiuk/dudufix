@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         resumeVersion++
-        DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+        DudufixHudOverlayService.setSystemDialogObscureBlocked(false, this)
         ObdCoolantManager.reconnectIfNeeded(this, configState)
         val locationNewlyGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+        DudufixHudOverlayService.setSystemDialogObscureBlocked(false, this)
         DudufixHudOverlayService.setCockpitVisible(true)
         resumeVersion++
         configState = prefs.load()

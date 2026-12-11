@@ -529,11 +529,11 @@ object OtaUpdater {
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             return runCatching {
-                DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
+                DudufixHudOverlayService.blockOverlayForOtaInstall(context)
                 context.startActivity(permIntent)
                 OtaInstallOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION
             }.getOrElse {
-                DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+                DudufixHudOverlayService.setSystemDialogObscureBlocked(false, context)
                 OtaInstallOutcome.ERROR
             }
         }
@@ -543,11 +543,11 @@ object OtaUpdater {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            DudufixHudOverlayService.setSystemDialogObscureBlocked(true)
+            DudufixHudOverlayService.blockOverlayForOtaInstall(context)
             context.startActivity(installIntent)
             OtaInstallOutcome.LAUNCHED_INSTALLER
         }.getOrElse {
-            DudufixHudOverlayService.setSystemDialogObscureBlocked(false)
+            DudufixHudOverlayService.setSystemDialogObscureBlocked(false, context)
             OtaInstallOutcome.ERROR
         }
     }

@@ -503,20 +503,42 @@ object SplitScreenOrchestrator {
     }
 
     internal fun freeformOptionsForActivePane(context: Context, packageName: String?): Bundle? {
-        if (packageName.isNullOrBlank() || !isFreeformPipSessionActive()) return null
+        if (packageName.isNullOrBlank()) return null
+        val expected = activeFreeformExpectedBounds(context, packageName) ?: return null
+        val targetBounds = expected[packageName] ?: return null
+        return buildFreeformActivityOptionsBundle(targetBounds.toAndroidRect())
+    }
+
+    /**
+     * True only when the target package is visible in its expected freeform
+     * pane. A fullscreen window also has visible bounds, but it must still get a
+     * separate task on Android 10 so the pane bounds are honored.
+     */
+    internal fun isTargetPlacedInActiveFreeformPane(
+        context: Context,
+        packageName: String,
+        service: DudufixSplitAccessibilityService
+    ): Boolean {
+        val expected = activeFreeformExpectedBounds(context, packageName) ?: return false
+        val expectedPane = expected[packageName] ?: return false
+        val windows = service.captureAllWindowBounds(setOf(packageName))
+        return isAnyWindowInExpectedPane(windows, packageName, expectedPane)
+    }
+
+    private fun activeFreeformExpectedBounds(
+        context: Context,
+        packageName: String
+    ): Map<String, FreeformWindowRect>? {
+        if (!isFreeformPipSessionActive()) return null
         val appCtx = context.applicationContext
         val cfg = CockpitPreferences(appCtx).load()
         if (cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP) return null
-        val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage)
-        val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage)
+        val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage) ?: return null
+        val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage) ?: return null
+        if (packageName != leftPkg && packageName != rightPkg) return null
         val uiCtx = DudufixSplitAccessibilityService.currentInstance() ?: context
         val layout = computeActiveFreeformPipLayout(uiCtx, cfg.splitRatio.leftWeight)
-        val targetBounds = when (packageName) {
-            leftPkg -> layout.leftBounds
-            rightPkg -> layout.rightBounds
-            else -> null
-        } ?: return null
-        return buildFreeformActivityOptionsBundle(targetBounds.toAndroidRect())
+        return mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
     }
 
     private fun freeformLaunchIntent(context: Context, packageName: String): Intent? =
@@ -1122,6 +1144,28 @@ internal fun shouldArmFreeformPipSession(
     leftPackage: String,
     rightPackage: String
 ): Boolean = focusedPackage == null || focusedPackage == leftPackage || focusedPackage == rightPackage
+
+/**
+ * True when any visible window of [packageName] occupies its expected freeform
+ * pane. [FreeformWindowSnapshot] keeps only the largest window per package, so
+ * a fullscreen task of the same app must not hide the correct pane here.
+ */
+internal fun isAnyWindowInExpectedPane(
+    windowsByPackage: Map<String, List<FreeformWindowRect>>,
+    packageName: String,
+    expected: FreeformWindowRect,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+): Boolean = windowsByPackage[packageName].orEmpty().any { actual ->
+    !intrudesTopBar(actual, menuBottomPx = expected.top) &&
+        boundsRoughlyMatch(
+            actualLeft = actual.left,
+            actualTop = actual.top,
+            actualRight = actual.right,
+            actualBottom = actual.bottom,
+            expected = expected,
+            tolerancePx = tolerancePx
+        )
+}
 
 internal fun resolveSplitLaunchOrder(
     leftPkg: String,

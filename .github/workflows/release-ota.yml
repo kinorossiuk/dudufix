@@ -82,7 +82,7 @@ jobs:
       - name: Test and build OTA APKs
         shell: bash
         run: |
-          tasks=(--max-workers=2 testDebugUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic)
+          tasks=(--max-workers=2 testDebugUnitTest testPipDiagnosticUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic)
           if ! ./gradlew "${tasks[@]}"; then
             echo "::warning::Gradle failed. Retrying the test and build tasks once."
             ./gradlew "${tasks[@]}"

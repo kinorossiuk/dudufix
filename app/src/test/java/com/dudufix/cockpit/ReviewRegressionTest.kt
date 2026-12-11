@@ -53,7 +53,10 @@ import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
 import com.dudufix.cockpit.service.isSecuritySensitivePackage
 import com.dudufix.cockpit.service.shouldBlockOverlayForFocusedPackage
+import com.dudufix.cockpit.service.shouldKeepOverlayBlockedOnServiceStart
+import com.dudufix.cockpit.service.shouldStartWithOverlayBlocked
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
+import com.dudufix.cockpit.service.isAnyWindowInExpectedPane
 import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
@@ -932,6 +935,19 @@ class ReviewRegressionTest {
     }
 
     @Test
+    fun voiceLaunchAcceptsThePaneEvenWhenAFullscreenWindowIsAlsoVisible() {
+        val expectedPane = FreeformWindowRect(641, 46, 1280, 672)
+        val fullscreen = FreeformWindowRect(0, 24, 1280, 672)
+        val onlyFullscreen = mapOf("right" to listOf(fullscreen))
+        val bothWindows = mapOf("right" to listOf(fullscreen, expectedPane))
+
+        assertFalse(isAnyWindowInExpectedPane(onlyFullscreen, "right", expectedPane))
+        assertTrue(isAnyWindowInExpectedPane(bothWindows, "right", expectedPane))
+        assertTrue(isAnyWindowInExpectedPane(mapOf("right" to listOf(expectedPane)), "right", expectedPane))
+        assertFalse(isAnyWindowInExpectedPane(emptyMap(), "right", expectedPane))
+    }
+
+    @Test
     fun anAdvertisedFreeformDeviceStillNeedsItsResizeSettingChecked() {
         val device = FreeformDeviceSettings(advertised = true, enabled = false, forceResizable = false)
         assertEquals(listOf("force_resizable_activities"), device.changesNeeded())
@@ -1801,6 +1817,52 @@ class ReviewRegressionTest {
         assertFalse(shouldBlockOverlayForFocusedPackage("com.android.settings", alreadyBlocked = false))
         assertTrue(shouldBlockOverlayForFocusedPackage("com.android.packageinstaller", alreadyBlocked = false))
         assertFalse(shouldBlockOverlayForFocusedPackage("com.nhn.android.nmap", alreadyBlocked = true))
+    }
+
+    @Test
+    fun otaBlockSurvivesAServiceRestartWithoutFocusInformation() {
+        assertTrue(shouldStartWithOverlayBlocked(otaInstallBlocked = true, keepDialogBlock = false))
+        assertTrue(shouldStartWithOverlayBlocked(otaInstallBlocked = false, keepDialogBlock = true))
+        assertFalse(shouldStartWithOverlayBlocked(otaInstallBlocked = false, keepDialogBlock = false))
+    }
+
+    @Test
+    fun serviceRestartKeepsOnlyADialogThatIsStillFocused() {
+        assertFalse(
+            shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = false,
+                lastFocusedPackage = "com.android.settings",
+                lastSystemDialogPackage = null
+            )
+        )
+        assertTrue(
+            shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = true,
+                lastFocusedPackage = "com.dudufix.cockpit",
+                lastSystemDialogPackage = "com.android.permissioncontroller"
+            )
+        )
+        assertTrue(
+            shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = true,
+                lastFocusedPackage = "com.android.settings",
+                lastSystemDialogPackage = null
+            )
+        )
+        assertFalse(
+            shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = true,
+                lastFocusedPackage = "com.nhn.android.nmap",
+                lastSystemDialogPackage = null
+            )
+        )
+        assertFalse(
+            shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = true,
+                lastFocusedPackage = null,
+                lastSystemDialogPackage = null
+            )
+        )
     }
 
     @Test

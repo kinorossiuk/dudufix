@@ -54,7 +54,7 @@ internal fun PipDiagnosticsExportButton() {
         OutlinedButton(onClick = {
             report = PipDiagnostics.export(context)
             showDialog = report != null
-            status = if (showDialog) null else "아직 기록된 배치가 없습니다. 듀얼 PIP를 실행한 뒤 다시 열어 주세요."
+            status = if (showDialog) null else "아직 기록된 배치나 진단 TC가 없습니다. 듀얼 PIP를 실행한 뒤 다시 열어 주세요."
         }) {
             Text("PIP 진단 로그 내보내기")
         }
@@ -65,7 +65,7 @@ internal fun PipDiagnosticsExportButton() {
         AlertDialog(
             onDismissRequest = { showDialog = false },
             title = { Text("PIP 진단 로그 내보내기") },
-            text = { Text("최근 PIP 실행 요청과 창 배치 결과를 저장하거나 공유할 수 있습니다.") },
+            text = { Text("최근 PIP 실행 요청, 창 배치 결과와 진단 TC 기록을 저장하거나 공유할 수 있습니다.") },
             confirmButton = {
                 TextButton(onClick = {
                     showDialog = false

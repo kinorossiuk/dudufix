@@ -36,9 +36,25 @@ internal class PipDiagnostics private constructor(
         editor.apply()
     }
 
+    /**
+     * Appends this run's events to the diagnostic-test report. The test tab must
+     * not rotate the manual PIP launch reports: each TC click is one event, and
+     * replacing manual_0 each time would push the real layout logs out.
+     */
+    fun appendToTestReport(context: Context) {
+        if (events.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        var report = prefs.getString(TEST_REPORT, null)
+        for (event in events) {
+            report = appendDiagnosticReportLine(report, header, event, MAX_EVENTS)
+        }
+        prefs.edit().putString(TEST_REPORT, report).apply()
+    }
+
     companion object {
         private const val PREFERENCES = "pip_diagnostics"
         private const val AUTOMATIC_REPORT = "automatic"
+        private const val TEST_REPORT = "manual_test"
         private const val MANUAL_REPORT_COUNT = 3
         private const val MAX_EVENTS = 48
         private const val MAX_EVENT_LENGTH = 640
@@ -52,6 +68,7 @@ internal class PipDiagnostics private constructor(
                 for (index in 0 until MANUAL_REPORT_COUNT) {
                     prefs.getString("manual_$index", null)?.let(::add)
                 }
+                prefs.getString(TEST_REPORT, null)?.let(::add)
                 prefs.getString(AUTOMATIC_REPORT, null)?.let(::add)
             }
             return reports.takeIf { it.isNotEmpty() }?.joinToString(
@@ -60,4 +77,24 @@ internal class PipDiagnostics private constructor(
             )
         }
     }
+}
+
+/**
+ * Appends one event to a persisted diagnostic report while keeping its header
+ * and at most [maxEvents] event lines. Kept pure so the capacity/retention
+ * behavior can be unit tested without Android SharedPreferences.
+ */
+internal fun appendDiagnosticReportLine(
+    existing: String?,
+    header: String,
+    event: String,
+    maxEvents: Int = 48
+): String {
+    val lines = existing?.takeIf { it.isNotBlank() }?.lines()?.toMutableList()
+        ?: mutableListOf(header)
+    lines.add(event)
+    while (lines.size > maxEvents + 1) {
+        lines.removeAt(1)
+    }
+    return lines.joinToString("\n")
 }

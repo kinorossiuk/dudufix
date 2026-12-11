@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
@@ -74,6 +75,17 @@ data class OtaReinstallMarker(
     val installedVersionCode: Long,
     val serverUrl: String,
     val downloadedAtMillis: Long
+)
+
+/**
+ * The system night mode Dudufix must put back when headlight sync is disabled.
+ * Persisted because UiModeManager keeps the forced mode across a process
+ * restart while the in-memory record would be lost.
+ */
+data class SystemNightRestoreState(
+    val previousMode: Int,
+    val managedMode: Int,
+    val pendingMode: Int? = null
 )
 
 class CockpitPreferences(context: Context) {
@@ -305,6 +317,44 @@ class CockpitPreferences(context: Context) {
             .apply()
     }
 
+    @SuppressLint("ApplySharedPref")
+    fun setOtaInstallBlocked(blocked: Boolean): Boolean =
+        prefs.edit()
+            .putBoolean(KEY_OTA_INSTALL_BLOCK, blocked)
+            .commit()
+
+    fun isOtaInstallBlocked(): Boolean = prefs.getBoolean(KEY_OTA_INSTALL_BLOCK, false)
+
+    fun systemNightRestoreState(): SystemNightRestoreState? {
+        if (!prefs.contains(KEY_SYS_NIGHT_PREVIOUS) || !prefs.contains(KEY_SYS_NIGHT_MANAGED)) {
+            return null
+        }
+        val previous = prefs.getInt(KEY_SYS_NIGHT_PREVIOUS, -1)
+        val managed = prefs.getInt(KEY_SYS_NIGHT_MANAGED, -1)
+        if (previous < 0 || managed < 0) return null
+        val pending = prefs.getInt(KEY_SYS_NIGHT_PENDING, -1).takeIf { it >= 0 }
+        return SystemNightRestoreState(previousMode = previous, managedMode = managed, pendingMode = pending)
+    }
+
+    // The restore target is written before UiModeManager changes the system
+    // theme. commit() is intentional: apply() could leave the record on the
+    // in-memory queue and a process death would lose the user's original mode.
+    @SuppressLint("ApplySharedPref")
+    fun setSystemNightRestoreState(state: SystemNightRestoreState): Boolean =
+        prefs.edit()
+            .putInt(KEY_SYS_NIGHT_PREVIOUS, state.previousMode)
+            .putInt(KEY_SYS_NIGHT_MANAGED, state.managedMode)
+            .putInt(KEY_SYS_NIGHT_PENDING, state.pendingMode ?: -1)
+            .commit()
+
+    @SuppressLint("ApplySharedPref")
+    fun clearSystemNightRestoreState(): Boolean =
+        prefs.edit()
+            .remove(KEY_SYS_NIGHT_PREVIOUS)
+            .remove(KEY_SYS_NIGHT_MANAGED)
+            .remove(KEY_SYS_NIGHT_PENDING)
+            .commit()
+
     /**
      * Remembers that the last successful PIP launch was an Android system
      * split. It must survive a process restart so wake/boot does not toggle an
@@ -357,5 +407,9 @@ class CockpitPreferences(context: Context) {
         private const val KEY_OTA_REINSTALL_URL = "ota_reinstall_server_url"
         private const val KEY_OTA_REINSTALL_AT = "ota_reinstall_at"
         private const val KEY_LAST_LAUNCH_SYSTEM_SPLIT = "last_launch_system_split"
+        private const val KEY_SYS_NIGHT_PREVIOUS = "sys_night_previous_mode"
+        private const val KEY_SYS_NIGHT_MANAGED = "sys_night_managed_mode"
+        private const val KEY_SYS_NIGHT_PENDING = "sys_night_pending_mode"
+        private const val KEY_OTA_INSTALL_BLOCK = "ota_install_overlay_block"
     }
 }

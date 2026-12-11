@@ -75,6 +75,7 @@ class DudufixHudOverlayService : Service() {
     private var overlayWindowContext: Context? = null
 
     private var hudContainer: LinearLayout? = null
+    private var hudWindowParams: WindowManager.LayoutParams? = null
     private var hudBackground: GradientDrawable? = null
     private var attachedAsFreeformBar: Boolean? = null
     private var settingsBtnView: TextView? = null
@@ -146,6 +147,7 @@ class DudufixHudOverlayService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenInteractive = true
+                    updateHudTexts()
                     BootAndWakeReceiver.onScreenWake(applicationContext)
                 }
             }
@@ -165,6 +167,19 @@ class DudufixHudOverlayService : Service() {
         super.onCreate()
         activeInstance = this
         prefs = CockpitPreferences(this)
+        otaInstallBlocked.value = prefs.isOtaInstallBlocked()
+        // A permission/installer dialog block is transient UI state. Keep it
+        // while the OTA flow owns it, or while the last known focus is still on
+        // the security dialog or the Settings screen that OTA opens; otherwise
+        // a stale block would keep the PIP top bar hidden after the dialog is gone.
+        systemDialogObscureBlocked.value = shouldStartWithOverlayBlocked(
+            otaInstallBlocked = otaInstallBlocked.value,
+            keepDialogBlock = shouldKeepOverlayBlockedOnServiceStart(
+                alreadyBlocked = systemDialogObscureBlocked.value,
+                lastFocusedPackage = DudufixSplitAccessibilityService.lastFocusedPackage.value,
+                lastSystemDialogPackage = DudufixSplitAccessibilityService.lastSystemDialogPackage.value
+            )
+        )
         // Android gives a startForegroundService() call only a short window to
         // reach startForeground(). Announce the notification first, attach the
         // top bar as soon as the cheap state is ready, and leave the potentially
@@ -401,8 +416,8 @@ class DudufixHudOverlayService : Service() {
         clockJob?.cancel()
         clockJob = scope.launch {
             while (isActive) {
-                updateHudTexts()
-                delay(1000L)
+                if (screenInteractive) updateHudTexts()
+                delay(if (screenInteractive) CLOCK_TICK_MILLIS else SCREEN_OFF_CLOCK_TICK_MILLIS)
             }
         }
 
@@ -432,6 +447,12 @@ class DudufixHudOverlayService : Service() {
         weatherJob = scope.launch {
             var firstIteration = true
             while (isActive) {
+                // The one-shot refresh after a permission grant must still run
+                // with the screen off; the periodic refresh can wait.
+                if (!firstIteration && !screenInteractive) {
+                    delay(SCREEN_OFF_WEATHER_TICK_MILLIS)
+                    continue
+                }
                 try {
                     refreshWeatherInternal()
                 } finally {
@@ -605,6 +626,7 @@ class DudufixHudOverlayService : Service() {
                 android.util.Log.w("DudufixPip", "Could not attach the top bar", it)
                 return
             }
+            hudWindowParams = params
             attachOrUpdateSeamGuard()
             updateHudTexts()
             return
@@ -656,7 +678,6 @@ class DudufixHudOverlayService : Service() {
         }
 
         var downRawX = 0f
-        var downRawY = 0f
         var startX = 0
         var moved = false
 
@@ -664,15 +685,16 @@ class DudufixHudOverlayService : Service() {
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
-                    downRawY = event.rawY
                     startX = params.x
                     moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    // The pill only moves horizontally. Counting vertical finger
+                    // movement as a drag would turn a tap into a no-op on a
+                    // vibrating head unit without moving the HUD anywhere.
                     val dx = (downRawX - event.rawX).roundToInt()
-                    val dy = (event.rawY - downRawY).roundToInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                    if (abs(dx) > dp(6)) {
                         moved = true
                         val boundX = computeMaxHudOffsetX(
                             resources.displayMetrics.widthPixels,
@@ -712,6 +734,7 @@ class DudufixHudOverlayService : Service() {
             android.util.Log.w("DudufixPip", "Could not attach HUD pill", it)
             return
         }
+        hudWindowParams = params
         updateHudTexts()
     }
 
@@ -835,9 +858,10 @@ class DudufixHudOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        runCatching {
-            wm.addView(view, params)
+        val added = runCatching { wm.addView(view, params) }
+        if (added.isSuccess) {
             dimmerView = view
+            raiseHudAboveDimmer()
         }
     }
 
@@ -972,6 +996,7 @@ class DudufixHudOverlayService : Service() {
         val root = hudContainer ?: return
         runCatching { windowManager?.removeView(root) }
         hudContainer = null
+        hudWindowParams = null
         hudBackground = null
         attachedAsFreeformBar = null
         settingsBtnView = null
@@ -990,6 +1015,25 @@ class DudufixHudOverlayService : Service() {
         lastWeatherText = null
         lastCoolantText = null
         lastVoltageText = null
+    }
+
+    /**
+     * Overlay windows of the same type are stacked in insertion order. The night
+     * dimmer is a full-screen overlay; when it is created after the HUD it would
+     * sit on top and darken the top bar and telemetry. Re-attach the HUD so the
+     * driver's controls stay above the dimmer regardless of the event order.
+     */
+    private fun raiseHudAboveDimmer() {
+        val root = hudContainer ?: return
+        val params = hudWindowParams ?: return
+        val wm = windowManager ?: return
+        runCatching {
+            wm.removeView(root)
+            wm.addView(root, params)
+        }.onFailure {
+            android.util.Log.w("DudufixPip", "Could not raise the HUD above the night dimmer", it)
+            removeHudPill()
+        }
     }
 
     private fun removeOverlay() {
@@ -1068,6 +1112,9 @@ class DudufixHudOverlayService : Service() {
         private const val CHANNEL_ID = "dudufix_hud_channel"
         private const val NOTIFICATION_ID = 7862
         private const val WEATHER_REFRESH_MILLIS = 15 * 60 * 1000L
+        private const val CLOCK_TICK_MILLIS = 1000L
+        private const val SCREEN_OFF_CLOCK_TICK_MILLIS = 30 * 1000L
+        private const val SCREEN_OFF_WEATHER_TICK_MILLIS = 60 * 1000L
 
         const val ACTION_SHOW_HUD = "com.dudufix.cockpit.SHOW_HUD"
         const val ACTION_HIDE_HUD = "com.dudufix.cockpit.HIDE_HUD"
@@ -1076,6 +1123,10 @@ class DudufixHudOverlayService : Service() {
         private val cockpitVisible = MutableStateFlow(false)
         private val temporarilyHidden = MutableStateFlow(false)
         private val systemDialogObscureBlocked = MutableStateFlow(false)
+        // Set explicitly by the OTA flow. It must survive a HUD service restart
+        // even when accessibility focus is unavailable, because the unknown-apps
+        // and installer screens are full activities that the dimmer can cover.
+        private val otaInstallBlocked = MutableStateFlow(false)
         // Cleared in onDestroy(). The service owns the overlay views and the
         // orchestrator queries this instance for the top-bar visibility.
         @SuppressLint("StaticFieldLeak")
@@ -1095,15 +1146,31 @@ class DudufixHudOverlayService : Service() {
             temporarilyHidden.value = hidden
         }
 
-        fun setSystemDialogObscureBlocked(blocked: Boolean) {
+        fun setSystemDialogObscureBlocked(blocked: Boolean, context: Context? = null) {
             systemDialogObscureBlocked.value = blocked
+            if (!blocked) clearOtaInstallBlock(context)
         }
 
-        internal fun updateSystemDialogObscureBlock(focusedPackage: String) {
-            systemDialogObscureBlocked.value = shouldBlockOverlayForFocusedPackage(
+        fun blockOverlayForOtaInstall(context: Context) {
+            otaInstallBlocked.value = true
+            systemDialogObscureBlocked.value = true
+            CockpitPreferences(context).setOtaInstallBlocked(true)
+        }
+
+        private fun clearOtaInstallBlock(context: Context?) {
+            otaInstallBlocked.value = false
+            if (context != null) {
+                CockpitPreferences(context).setOtaInstallBlocked(false)
+            }
+        }
+
+        internal fun updateSystemDialogObscureBlock(focusedPackage: String, context: Context? = null) {
+            val blocked = shouldBlockOverlayForFocusedPackage(
                 focusedPackage,
                 alreadyBlocked = systemDialogObscureBlocked.value
             )
+            systemDialogObscureBlocked.value = blocked
+            if (!blocked) clearOtaInstallBlock(context)
         }
 
         fun notifySeamLayoutUpdated(focusedRight: Boolean = true) {
@@ -1183,3 +1250,13 @@ internal fun computeMaxHudOffsetX(screenWidthPx: Int, hudWidthPx: Int): Int =
 
 internal fun clampHudOffsetX(offsetX: Int, maxOffsetX: Int): Int =
     offsetX.coerceIn(0, maxOffsetX.coerceAtLeast(0))
+
+/**
+ * An explicit OTA block must survive a service restart even when accessibility
+ * focus is unavailable. The focus-based guard is only the fallback for dialog
+ * blocks that were not created by the OTA flow.
+ */
+internal fun shouldStartWithOverlayBlocked(
+    otaInstallBlocked: Boolean,
+    keepDialogBlock: Boolean
+): Boolean = otaInstallBlocked || keepDialogBlock

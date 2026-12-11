@@ -59,6 +59,11 @@ class BootAndWakeReceiver : BroadcastReceiver() {
 
         private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
             val cfg = CockpitPreferences(context).load()
+            if (isBoot) {
+                // A reboot or package replacement ends any OTA permission or
+                // installer screen that may have been open before the restart.
+                DudufixHudOverlayService.setSystemDialogObscureBlocked(false, context)
+            }
             AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
             if (cfg.themeMode == ThemeMode.AUTO_HEADLIGHT ||
                 cfg.syncSystemNightOnBrightness ||
