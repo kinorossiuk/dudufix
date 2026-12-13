@@ -79,6 +79,11 @@ print(":".join(parts))
 "${ADB[@]}" shell settings put secure enabled_accessibility_services "'$MERGED'"
 "${ADB[@]}" shell settings put secure accessibility_enabled 1
 
+if [ -n "${DUDUFIX_GITHUB_TOKEN:-}" ]; then
+  echo "[4.5/5] Registering GitHub log upload token via ADB broadcast..."
+  "${ADB[@]}" shell am broadcast -n "$PKG/.receiver.AdbConfigReceiver" -a "$PKG.ACTION_SET_GITHUB_TOKEN" --es token "$DUDUFIX_GITHUB_TOKEN"
+fi
+
 echo "[5/5] Verifying granted state..."
 "${ADB[@]}" shell dumpsys package "$PKG" | grep -E "WRITE_SECURE_SETTINGS|SYSTEM_ALERT_WINDOW" || true
 echo "Done. Dudufix can restore Accessibility while WRITE_SECURE_SETTINGS remains granted."

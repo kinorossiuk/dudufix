@@ -1,9 +1,12 @@
 package com.dudufix.cockpit.service
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import com.dudufix.cockpit.BuildConfig
+import com.dudufix.cockpit.data.CockpitPreferences
 import java.time.Instant
 
 /** Stores only the app's PIP observations, without reading Android's global logs. */
@@ -59,8 +62,41 @@ internal class PipDiagnostics private constructor(
         private const val MAX_EVENTS = 48
         private const val MAX_EVENT_LENGTH = 640
 
-        fun start(automatic: Boolean): PipDiagnostics? =
-            if (BuildConfig.PIP_DIAGNOSTICS) PipDiagnostics(automatic) else null
+        fun start(automatic: Boolean): PipDiagnostics? = PipDiagnostics(automatic)
+
+        fun collectDeviceSnapshot(context: Context): String {
+            val appContext = context.applicationContext
+            val cfg = CockpitPreferences(appContext).load()
+            val cr = appContext.contentResolver
+            val freeformAdvertised = appContext.packageManager.hasSystemFeature(
+                PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT
+            )
+            val freeformEnabled = runCatching {
+                Settings.Global.getInt(cr, "enable_freeform_support", 0) != 0
+            }.getOrDefault(false)
+            val forceResizable = runCatching {
+                Settings.Global.getInt(cr, "force_resizable_activities", 0) != 0
+            }.getOrDefault(false)
+            return formatDiagnosticDeviceSnapshot(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                pipDiagnosticsEdition = BuildConfig.PIP_DIAGNOSTICS,
+                deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                androidRelease = Build.VERSION.RELEASE,
+                sdkInt = Build.VERSION.SDK_INT,
+                pipMode = cfg.pipLaunchMode.name,
+                splitRatio = cfg.splitRatio.name,
+                leftPackage = cfg.leftPackage,
+                rightPackage = cfg.rightPackage,
+                writeSecureSettingsGranted = AccessibilitySelfHealer.hasWriteSecureSettings(appContext),
+                accessibilitySwitchEnabled = SplitScreenOrchestrator.isAccessibilityEnabledInSettings(appContext),
+                accessibilityConnected = DudufixSplitAccessibilityService.currentInstance() != null,
+                overlayGranted = Settings.canDrawOverlays(appContext),
+                freeformAdvertised = freeformAdvertised,
+                freeformEnabled = freeformEnabled,
+                forceResizable = forceResizable
+            )
+        }
 
         fun reportForIssue(context: Context, failureScreen: Boolean): String? {
             val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -117,4 +153,39 @@ internal fun appendDiagnosticReportLine(
         lines.removeAt(1)
     }
     return lines.joinToString("\n")
+}
+
+internal fun formatDiagnosticDeviceSnapshot(
+    versionName: String,
+    versionCode: Int,
+    pipDiagnosticsEdition: Boolean,
+    deviceLabel: String,
+    androidRelease: String,
+    sdkInt: Int,
+    pipMode: String,
+    splitRatio: String,
+    leftPackage: String,
+    rightPackage: String,
+    writeSecureSettingsGranted: Boolean,
+    accessibilitySwitchEnabled: Boolean,
+    accessibilityConnected: Boolean,
+    overlayGranted: Boolean,
+    freeformAdvertised: Boolean,
+    freeformEnabled: Boolean,
+    forceResizable: Boolean
+): String = buildString {
+    appendLine("- Version: $versionName (code $versionCode, diagnosticEdition=$pipDiagnosticsEdition)")
+    appendLine("- Device: $deviceLabel | Android $androidRelease (SDK $sdkInt)")
+    appendLine("- PIP: mode=$pipMode ratio=$splitRatio left=$leftPackage right=$rightPackage")
+    appendLine(
+        "- Permissions: writeSecureSettings=$writeSecureSettingsGranted " +
+            "accessibilitySwitch=$accessibilitySwitchEnabled " +
+            "accessibilityConnected=$accessibilityConnected " +
+            "overlay=$overlayGranted"
+    )
+    append(
+        "- Freeform: advertised=$freeformAdvertised " +
+            "enable_freeform_support=$freeformEnabled " +
+            "force_resizable_activities=$forceResizable"
+    )
 }

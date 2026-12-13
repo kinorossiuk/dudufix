@@ -34,7 +34,7 @@ GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있�
 
 공식 PIP 진단판 APK는 처음부터 직접 설치하거나 같은 서명의 기존 Dudufix 위에 덮어 설치할 수 있습니다. 앱 내 기본 OTA는 현재 설치된 판을 업데이트합니다. 두 판을 바꾸려면 **진단판 전환** 또는 **일반판 전환**을 누르세요. 구버전에서 앱 내 설치가 막히면 공식 진단 APK를 직접 설치하세요. [PIP 진단판 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-pip-diagnostics.apk)
 
-PIP 진단판에서 배치 오류가 나면 **GitHub에 보내기**를 눌러 최근 실패 로그가 채워진 이슈를 작성할 수 있습니다. GitHub에서 공개할 내용을 확인한 뒤 등록하세요. 전체 기록은 **PIP 진단 로그 내보내기**에서 저장할 수 있습니다.
+일반판과 PIP 진단판 모두에서 배치 오류가 나거나 **앱·권한 → 로그 바로 전송 (GitHub)** 에서 Fine-Grained PAT를 1회 등록해 두면 **앱에서 바로 전송** 버튼으로 브라우저 로그인 없이 GitHub 이슈를 즉시 생성할 수 있습니다. 전체 기록은 **로그 내보내기**에서 파일 저장·블루투스 공유·브라우저 작성으로 내보낼 수 있습니다.
 
 별도의 OTA 서버를 쓰는 경우 **OTA 서버 주소**에 `version.json` 또는 APK 주소를 입력합니다.
 
@@ -55,4 +55,4 @@ PIP 진단판에서 배치 오류가 나면 **GitHub에 보내기**를 눌러 �
 
 `scripts/publish-github-ota.sh`는 게시 전에 APK 내부 버전과 `app/build.gradle.kts` 선언이 일치하는지 확인하고, 업로드가 끝난 뒤에만 릴리스를 공개합니다. 업로드가 중단되면 드래프트가 남아 같은 명령으로 재시도할 수 있습니다.
 
-현재 코드는 단위 테스트 153개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 네이버지도가 닫혀 있을 때의 자유창 PIP 실행과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)
+현재 코드는 단위 테스트 156개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 네이버지도가 닫혀 있을 때의 자유창 PIP 실행과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)

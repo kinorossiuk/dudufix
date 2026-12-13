@@ -66,7 +66,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.ObdConnectionMode
@@ -315,7 +314,7 @@ private fun PipLaunchStatus(
                     Text(if (result is SplitLaunchResult.NeedsAccessibilityPermission) "권한 설정" else if (failed) "배치 설정" else "설정")
                 }
             }
-            if (BuildConfig.PIP_DIAGNOSTICS && failed) {
+            if (failed) {
                 PipDiagnosticsExportButton(failureMessage = failureMessage)
             }
         }
@@ -709,9 +708,7 @@ private fun DiagnosticsAndSettingsPanel(
                                 Text("권한 설정")
                             }
                         }
-                        if (BuildConfig.PIP_DIAGNOSTICS) {
-                            PipDiagnosticsExportButton()
-                        }
+                        PipDiagnosticsExportButton()
                     }
                 }
                 pipSettings(Modifier.fillMaxWidth())
@@ -1341,6 +1338,9 @@ private fun DiagnosticsAndSettingsPanel(
                         style = MaterialTheme.typography.bodyMedium,
                         color = tokens.textSecondary
                     )
+                }
+                SettingsCard(title = "로그 바로 전송 (GitHub)", modifier = Modifier.fillMaxWidth()) {
+                    GitHubReportTokenPanel(prefs)
                 }
                 OtaSettingsPanel(prefs)
             }

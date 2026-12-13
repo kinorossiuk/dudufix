@@ -143,6 +143,17 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".receiver.AdbConfigReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS">
+            <intent-filter>
+                <action android:name="com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN" />
+                <action android:name="com.dudufix.cockpit.ACTION_CLEAR_GITHUB_TOKEN" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

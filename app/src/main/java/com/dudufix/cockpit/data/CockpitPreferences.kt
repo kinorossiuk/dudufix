@@ -7,6 +7,10 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 enum class ObdConnectionMode(val labelKo: String) {
     AUTO_BLE_THEN_SPP("자동 (BLE 우선 + SPP 폴백)"),
@@ -383,6 +387,19 @@ class CockpitPreferences(context: Context) {
             .apply()
     }
 
+    fun loadGitHubReportToken(): String = prefs.getString(KEY_GITHUB_REPORT_TOKEN, "")?.trim().orEmpty()
+
+    fun hasGitHubReportToken(): Boolean = loadGitHubReportToken().isNotEmpty()
+
+    fun setGitHubReportToken(rawToken: String) {
+        val cleaned = rawToken.trim()
+        prefs.edit().apply {
+            if (cleaned.isEmpty()) remove(KEY_GITHUB_REPORT_TOKEN)
+            else putString(KEY_GITHUB_REPORT_TOKEN, cleaned)
+        }.apply()
+        _githubTokenVersion.update { it + 1 }
+    }
+
     companion object {
         private val homeLock = Any()
         private const val PREFS_NAME = "dudufix_cockpit_prefs"
@@ -423,5 +440,9 @@ class CockpitPreferences(context: Context) {
         private const val KEY_SYS_NIGHT_PENDING = "sys_night_pending_mode"
         private const val KEY_OTA_INSTALL_BLOCK = "ota_install_overlay_block"
         private const val KEY_SYSTEM_SPLIT_PRIMARY_DOCK_RIGHT_PREFIX = "system_split_primary_dock_right_r"
+        private const val KEY_GITHUB_REPORT_TOKEN = "github_report_token"
+
+        private val _githubTokenVersion = MutableStateFlow(0)
+        val githubTokenVersion: StateFlow<Int> = _githubTokenVersion.asStateFlow()
     }
 }
