@@ -1292,7 +1292,7 @@ private fun DiagnosticsAndSettingsPanel(
                             text = if (secureSettingsGranted) {
                                 "접근성 자동복구 권한이 등록되어 있습니다."
                             } else {
-                                "절전·재부팅 후 접근성을 복구하려면 헤드유닛에 ADB를 연결하고 등록 명령을 한 번 실행하세요."
+                                "접근성 자동복구 권한을 등록하려면 헤드유닛에 ADB를 연결하고 복사한 명령을 터미널에서 실행하세요."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (secureSettingsGranted) tokens.successText else tokens.warningText
@@ -1302,6 +1302,20 @@ private fun DiagnosticsAndSettingsPanel(
                         horizontalArrangement = Arrangement.spacedBy(tokens.space2),
                         verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
+                        OutlinedButton(
+                            onClick = {
+                                val copied = runCatching {
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                        ?: return@runCatching false
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("ADB 등록 명령", adbCommand))
+                                    true
+                                }.getOrDefault(false)
+                                adbShareStatus = if (copied) "ADB 명령을 복사했습니다." else "ADB 명령을 복사하지 못했습니다."
+                            },
+                            modifier = Modifier.heightIn(min = tokens.controlLg)
+                        ) {
+                            Text("ADB 명령 복사")
+                        }
                         OutlinedButton(
                             onClick = {
                                 shareScope.launch {
@@ -1314,16 +1328,6 @@ private fun DiagnosticsAndSettingsPanel(
                         ) {
                             SettingsActionIcon(CockpitVectors.Bluetooth)
                             Text("ADB 명령 보내기")
-                        }
-                        TextButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("ADB 등록 명령", adbCommand))
-                                adbShareStatus = if (clipboard == null) "클립보드를 열 수 없습니다." else "ADB 명령을 복사했습니다."
-                            },
-                            modifier = Modifier.heightIn(min = tokens.controlLg)
-                        ) {
-                            Text("명령 복사")
                         }
                     }
                     adbShareStatus?.let { Text(it, color = tokens.textSecondary) }

@@ -3,8 +3,14 @@ set -euo pipefail
 
 # One-time ADB setup for FYT 7862S (DUDU OS 260210 / Stock FYT)
 # Usage: ./scripts/grant-fyt-permissions.sh [device_ip:5555]
+# Read-only: ./scripts/grant-fyt-permissions.sh --check-accessibility [device_ip:5555]
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+CHECK_ACCESSIBILITY=false
+if [[ "${1:-}" == --check-accessibility ]]; then
+  CHECK_ACCESSIBILITY=true
+  shift
+fi
 TARGET="${1:-}"
 ADB=(adb)
 if [ -n "$TARGET" ]; then
@@ -23,6 +29,27 @@ SVC="com.dudufix.cockpit/com.dudufix.cockpit.service.DudufixSplitAccessibilitySe
 SVC_SHORT="com.dudufix.cockpit/.service.DudufixSplitAccessibilityService"
 APK="$ROOT_DIR/dist/dudufix-fyt7862s.apk"
 
+if $CHECK_ACCESSIBILITY; then
+  ANDROID_USER=$("${ADB[@]}" shell am get-current-user | tr -d '\r')
+  if [[ ! "$ANDROID_USER" =~ ^[0-9]+$ ]]; then
+    echo "Could not determine the active Android user." >&2
+    exit 1
+  fi
+  echo "Android user: $ANDROID_USER"
+  "${ADB[@]}" shell dumpsys package "$PKG" | awk '
+    /WRITE_SECURE_SETTINGS: granted=/ { print; found = 1 }
+    END { if (!found) print "WRITE_SECURE_SETTINGS: no grant entry found" }
+  '
+  ENABLED=$("${ADB[@]}" shell settings --user "$ANDROID_USER" get secure accessibility_enabled | tr -d '\r')
+  SERVICES=$("${ADB[@]}" shell settings --user "$ANDROID_USER" get secure enabled_accessibility_services | tr -d '\r')
+  echo "accessibility_enabled: $ENABLED"
+  case ":$SERVICES:" in
+    *":$SVC:"*|*":$SVC_SHORT:"*) echo "Dudufix accessibility service listed: yes" ;;
+    *) echo "Dudufix accessibility service listed: no" ;;
+  esac
+  exit 0
+fi
+
 if [ -f "$APK" ]; then
   echo "[1/5] Installing $APK ..."
   "${ADB[@]}" install -r "$APK"
@@ -30,7 +57,7 @@ else
   echo "[1/5] APK not found at $APK, skipping install"
 fi
 
-echo "[2/5] Granting WRITE_SECURE_SETTINGS (survives FYT sleep/reboot)..."
+echo "[2/5] Granting WRITE_SECURE_SETTINGS for Dudufix accessibility recovery..."
 "${ADB[@]}" shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS
 
 echo "[3/5] Allowing overlay, battery/doze whitelist, and Freeform PIP..."
@@ -54,5 +81,5 @@ print(":".join(parts))
 
 echo "[5/5] Verifying granted state..."
 "${ADB[@]}" shell dumpsys package "$PKG" | grep -E "WRITE_SECURE_SETTINGS|SYSTEM_ALERT_WINDOW" || true
-echo "Done. Dudufix will now self-heal Accessibility on every boot and ACC wake."
+echo "Done. Dudufix can restore Accessibility while WRITE_SECURE_SETTINGS remains granted."
 echo "Note: If Freeform PIP (enable_freeform_support=1 / force_resizable_activities=1) was newly enabled, reboot the head unit once for Android 10 ActivityTaskManagerService to apply it."

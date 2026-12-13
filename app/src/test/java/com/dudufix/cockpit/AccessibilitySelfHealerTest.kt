@@ -1,6 +1,8 @@
 package com.dudufix.cockpit
 
+import com.dudufix.cockpit.receiver.retryBootAccessibilityRecovery
 import com.dudufix.cockpit.service.AccessibilitySelfHealer
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -30,6 +32,30 @@ class AccessibilitySelfHealerTest {
         val withShort = "$short:com.example.other/.OtherService"
         assertEquals(withFull, AccessibilitySelfHealer.mergeComponentIntoColonList(withFull, full, short))
         assertEquals(withShort, AccessibilitySelfHealer.mergeComponentIntoColonList(withShort, full, short))
+    }
+
+    @Test
+    fun bootRecoveryRechecksAfterAnInitiallyEnabledServiceIsCleared() = runBlocking {
+        val other = "com.example.other/.OtherService"
+        var services = "$other:$full"
+        var elapsed = 0L
+        val repairs = mutableListOf<Long>()
+
+        retryBootAccessibilityRecovery(
+            repair = {
+                val restored = AccessibilitySelfHealer.mergeComponentIntoColonList(services, full, short)
+                if (restored != services) repairs.add(elapsed)
+                services = restored
+            },
+            wait = { interval ->
+                val next = elapsed + interval
+                if (elapsed < 2_500L && next >= 2_500L) services = other
+                elapsed = next
+            }
+        )
+
+        assertEquals(listOf(3_000L), repairs)
+        assertEquals("$other:$full", services)
     }
 
     @Test

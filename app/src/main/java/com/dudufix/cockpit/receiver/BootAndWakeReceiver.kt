@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
 import com.dudufix.cockpit.data.ThemeMode
@@ -15,6 +16,10 @@ import com.dudufix.cockpit.service.DudufixSplitAccessibilityService
 import com.dudufix.cockpit.service.HeadlightNightMonitor
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Restores the top-right telemetry HUD, reconnects DUDU OBD, and optionally launches
@@ -31,7 +36,28 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         val isBoot = action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED
 
+        if (action == Intent.ACTION_BOOT_COMPLETED) scheduleAccessibilityRecovery(ctx)
         if (isBoot) restoreCockpit(ctx, isBoot = true, restoreHud = true)
+    }
+
+    private fun scheduleAccessibilityRecovery(context: Context) {
+        if (!AccessibilitySelfHealer.hasWriteSecureSettings(context)) {
+            Log.i(TAG, "Boot accessibility recovery unavailable: WRITE_SECURE_SETTINGS not granted")
+            return
+        }
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                retryBootAccessibilityRecovery(repair = {
+                    AccessibilitySelfHealer.ensureAccessibilityEnabled(context)
+                })
+                Log.i(TAG, "Boot accessibility settingsEnabled=${SplitScreenOrchestrator.isAccessibilityEnabledInSettings(context)} " +
+                    "serviceConnected=${DudufixSplitAccessibilityService.currentInstance() != null} " +
+                    "writeSecureSettings=${AccessibilitySelfHealer.hasWriteSecureSettings(context)}")
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     class FytStaticWakeReceiver : BroadcastReceiver() {
@@ -48,6 +74,7 @@ class BootAndWakeReceiver : BroadcastReceiver() {
         const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         const val ACTION_FYT_WAKEUP = "com.syu.ms.action.WAKEUP"
         const val ACTION_FYT_ACCON = "com.fyt.boot.ACCON"
+        private const val TAG = "DudufixBoot"
 
         internal fun onScreenWake(context: Context) {
             restoreCockpit(context.applicationContext, isBoot = false, restoreHud = false)
@@ -104,5 +131,17 @@ class BootAndWakeReceiver : BroadcastReceiver() {
                 )
             }
         }
+    }
+}
+
+internal suspend fun retryBootAccessibilityRecovery(
+    repair: () -> Unit,
+    wait: suspend (Long) -> Unit = { delay(it) }
+) {
+    // A boot-time settings rewrite can follow the receiver's initial repair.
+    // Keep the retries inside the broadcast's execution window.
+    for (interval in listOf(1_000L, 2_000L, 4_000L)) {
+        wait(interval)
+        repair()
     }
 }

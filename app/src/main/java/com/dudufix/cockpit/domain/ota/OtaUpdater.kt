@@ -317,8 +317,10 @@ object OtaUpdater {
     }
 
     private fun readDudufixArchive(context: Context, file: File): PackageInfo? {
+        // Android 9/10 only collect archive certificates for GET_SIGNATURES,
+        // even when GET_SIGNING_CERTIFICATES is requested to populate signingInfo.
         @Suppress("DEPRECATION")
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
             ?: return null
         return archive.takeIf { it.packageName == context.packageName }

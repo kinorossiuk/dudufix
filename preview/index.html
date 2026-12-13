@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dudufix Cockpit 미리보기</title>
-  <link rel="stylesheet" href="./theme.css?v=1.0.24" />
+  <link rel="stylesheet" href="./theme.css?v=1.0.25" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -335,11 +335,11 @@
                   </div>
                   <p class="settings-hint" id="permission-status" role="status"></p>
                   <p class="settings-notice" data-tone="warning">
-                    절전·재부팅 후 접근성 복구를 사용하려면 ADB 등록 명령을 한 번 실행하세요.
+                    접근성 자동복구 권한을 등록하려면 헤드유닛에 ADB를 연결하고 복사한 명령을 터미널에서 실행하세요.
                   </p>
                   <div class="chip-row">
+                    <button type="button" class="btn btn-secondary" id="adb-copy-preview">ADB 명령 복사</button>
                     <button type="button" class="btn btn-secondary" id="adb-share-preview"><svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10-5 5V2l5 5L7 17" /></svg>ADB 명령 보내기</button>
-                    <button type="button" class="btn btn-secondary" id="adb-copy-preview">명령 복사</button>
                   </div>
                   <p class="settings-hint" id="pip-mode-status">DUDU 자유창 PIP (권장) · 오버레이 권한 허용됨</p>
                 </div>
@@ -348,7 +348,7 @@
                 <summary>앱 업데이트</summary>
                 <div class="settings-detail-body">
                   <form class="setting-block" id="ota-form" novalidate>
-                    <h3 class="setting-heading">설치 버전 1.0.24-fyt7862s (빌드 26)</h3>
+                    <h3 class="setting-heading">설치 버전 1.0.25-fyt7862s (빌드 27)</h3>
                     <div class="chip-row">
                       <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
                       <button type="button" class="btn btn-primary" id="ota-install-btn">업데이트 설치</button>
@@ -415,6 +415,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.24"></script>
+  <script src="./app.js?v=1.0.25"></script>
 </body>
 </html>
