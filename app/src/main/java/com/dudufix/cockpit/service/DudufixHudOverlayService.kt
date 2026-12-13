@@ -300,8 +300,13 @@ class DudufixHudOverlayService : Service() {
         val rightPkg = resolvedRightPkg
         val targetPackages = setOf(leftPkg, rightPkg)
 
+        val layout = computeActiveFreeformPipLayout(
+            context = uiContext(),
+            leftWeight = cfg.splitRatio.leftWeight
+        )
+        val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         val snapshot = withContext(Dispatchers.Default) {
-            service.captureFreeformWindowSnapshot(targetPackages)
+            service.captureFreeformWindowSnapshot(targetPackages, expectedMap)
         } ?: return
 
         // Focus outside the pair (home or another app) means the driver left
@@ -330,11 +335,6 @@ class DudufixHudOverlayService : Service() {
             attachOrUpdateSeamGuard()
         }
 
-        val layout = computeActiveFreeformPipLayout(
-            context = uiContext(),
-            leftWeight = cfg.splitRatio.leftWeight
-        )
-        val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         if (needsFreeformRelayout(snapshot, expectedMap)) {
             SplitScreenOrchestrator.launchDualSplit(
                 applicationContext,

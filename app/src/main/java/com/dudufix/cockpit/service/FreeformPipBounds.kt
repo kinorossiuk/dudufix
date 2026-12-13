@@ -16,6 +16,7 @@ import com.dudufix.cockpit.data.CockpitPreferences
 import kotlin.math.roundToInt
 
 private const val WINDOWING_MODE_FREEFORM = 5
+private const val WINDOWING_MODE_SPLIT_SCREEN_SECONDARY = 4
 internal const val FREEFORM_TOP_BAR_HEIGHT_DP = 46
 
 internal data class FreeformWindowRect(
@@ -191,6 +192,12 @@ internal fun buildFreeformActivityOptionsBundle(bounds: Rect): Bundle {
     return ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle().apply {
         // ActivityOptions reads this key on Android 10, including releases that block its hidden setter.
         putInt("android.activity.windowingMode", WINDOWING_MODE_FREEFORM)
+    }
+}
+
+internal fun buildSplitSecondaryActivityOptionsBundle(): Bundle {
+    return ActivityOptions.makeBasic().toBundle().apply {
+        putInt("android.activity.windowingMode", WINDOWING_MODE_SPLIT_SCREEN_SECONDARY)
     }
 }
 

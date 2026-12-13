@@ -372,6 +372,17 @@ class CockpitPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_LAST_LAUNCH_SYSTEM_SPLIT, value).apply()
     }
 
+    fun observedPrimaryDockOnRight(rotation: Int): Boolean? {
+        val key = "$KEY_SYSTEM_SPLIT_PRIMARY_DOCK_RIGHT_PREFIX$rotation"
+        return if (prefs.contains(key)) prefs.getBoolean(key, false) else null
+    }
+
+    fun setObservedPrimaryDockOnRight(rotation: Int, onRight: Boolean) {
+        prefs.edit()
+            .putBoolean("$KEY_SYSTEM_SPLIT_PRIMARY_DOCK_RIGHT_PREFIX$rotation", onRight)
+            .apply()
+    }
+
     companion object {
         private val homeLock = Any()
         private const val PREFS_NAME = "dudufix_cockpit_prefs"
@@ -411,5 +422,6 @@ class CockpitPreferences(context: Context) {
         private const val KEY_SYS_NIGHT_MANAGED = "sys_night_managed_mode"
         private const val KEY_SYS_NIGHT_PENDING = "sys_night_pending_mode"
         private const val KEY_OTA_INSTALL_BLOCK = "ota_install_overlay_block"
+        private const val KEY_SYSTEM_SPLIT_PRIMARY_DOCK_RIGHT_PREFIX = "system_split_primary_dock_right_r"
     }
 }

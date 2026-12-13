@@ -31,6 +31,7 @@ import com.dudufix.cockpit.service.FreeformLayoutGeometry
 import com.dudufix.cockpit.service.FreeformSupport
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
+import com.dudufix.cockpit.service.LayeredWindowRect
 import com.dudufix.cockpit.service.PendingWakeLaunch
 import com.dudufix.cockpit.service.SplitLaunchGate
 import com.dudufix.cockpit.service.areAllPackagesInSnapshot
@@ -51,6 +52,7 @@ import com.dudufix.cockpit.service.isAlreadySystemSplitLayout
 import com.dudufix.cockpit.service.isFreeformTopBarReady
 import com.dudufix.cockpit.service.isOutsideFreeformPipPair
 import com.dudufix.cockpit.service.isPrimaryDockOnRight
+import com.dudufix.cockpit.service.isSplitPaneOnRight
 import com.dudufix.cockpit.service.isSecuritySensitivePackage
 import com.dudufix.cockpit.service.shouldBlockOverlayForFocusedPackage
 import com.dudufix.cockpit.service.shouldKeepOverlayBlockedOnServiceStart
@@ -63,8 +65,12 @@ import com.dudufix.cockpit.service.needsFreeformRelayout
 import com.dudufix.cockpit.service.placeFreeformPair
 import com.dudufix.cockpit.service.placeFreeformPane
 import com.dudufix.cockpit.service.preferredFreeformEntry
+import com.dudufix.cockpit.service.resolvePrimaryDockOnRight
 import com.dudufix.cockpit.service.resolveSplitLaunchOrder
+import com.dudufix.cockpit.service.selectBestLayeredWindowRect
 import com.dudufix.cockpit.service.selectPrimaryWindowRect
+import com.dudufix.cockpit.service.selectSplitWindowRect
+import com.dudufix.cockpit.service.shouldAcceptFallbackReversedSystemSplit
 import com.dudufix.cockpit.service.shouldAcceptWindowStatePackage
 import com.dudufix.cockpit.service.shouldArmFreeformPipSession
 import com.dudufix.cockpit.service.shouldQueueWakeLaunch
@@ -482,13 +488,139 @@ class ReviewRegressionTest {
 
     @Test
     fun splitLaunchOrderPlacesLeftAndRightAppsCorrectlyByDockSide() {
-        assertTrue(isPrimaryDockOnRight(Surface.ROTATION_0, isLandscape = true))
+        assertFalse(isPrimaryDockOnRight(Surface.ROTATION_0, isLandscape = true))
         assertTrue(isPrimaryDockOnRight(Surface.ROTATION_270, isLandscape = true))
         assertFalse(isPrimaryDockOnRight(Surface.ROTATION_90, isLandscape = true))
         assertFalse(isPrimaryDockOnRight(Surface.ROTATION_0, isLandscape = false))
 
         assertEquals("nmap" to "ytm", resolveSplitLaunchOrder("ytm", "nmap", primaryDocksOnRight = true))
         assertEquals("ytm" to "nmap", resolveSplitLaunchOrder("ytm", "nmap", primaryDocksOnRight = false))
+    }
+
+    @Test
+    fun observedPrimaryDockSideOverridesHeuristicAndDetectsPhysicalSide() {
+        assertFalse(resolvePrimaryDockOnRight(null, Surface.ROTATION_0, isLandscape = true))
+        assertTrue(resolvePrimaryDockOnRight(true, Surface.ROTATION_0, isLandscape = true))
+        assertFalse(resolvePrimaryDockOnRight(false, Surface.ROTATION_270, isLandscape = true))
+        assertFalse(resolvePrimaryDockOnRight(true, Surface.ROTATION_0, isLandscape = false))
+
+        assertFalse(isSplitPaneOnRight(FreeformWindowRect(0, 0, 636, 662), 1280))
+        assertFalse(isSplitPaneOnRight(FreeformWindowRect(0, 0, 220, 662), 1280))
+        assertTrue(isSplitPaneOnRight(FreeformWindowRect(644, 0, 1280, 662), 1280))
+        assertTrue(isSplitPaneOnRight(FreeformWindowRect(1060, 0, 1280, 662), 1280))
+        assertFalse(isSplitPaneOnRight(FreeformWindowRect(72, 0, 672, 662), 1280))
+    }
+
+    @Test
+    fun fallbackReversedSystemSplitAcceptsSideBySidePanesWithoutFreeformChrome() {
+        val reversedLeft = FreeformWindowRect(644, 24, 1280, 672)
+        val reversedRight = FreeformWindowRect(0, 24, 636, 672)
+        val fullscreen = FreeformWindowRect(0, 24, 1280, 672)
+
+        assertTrue(
+            shouldAcceptFallbackReversedSystemSplit(
+                first = reversedLeft,
+                second = reversedRight,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = false
+            )
+        )
+        assertFalse(
+            shouldAcceptFallbackReversedSystemSplit(
+                first = reversedLeft,
+                second = reversedRight,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = true
+            )
+        )
+        assertFalse(
+            shouldAcceptFallbackReversedSystemSplit(
+                first = fullscreen,
+                second = reversedRight,
+                isLandscape = true,
+                splitExtent = 1280,
+                freeformChromeDetected = false
+            )
+        )
+    }
+
+    @Test
+    fun layeredWindowSelectionPrefersUnoccludedFreeformPaneOverBackgroundFullscreen() {
+        val expected = FreeformWindowRect(641, 48, 1280, 662)
+        val fullscreen = FreeformWindowRect(0, 0, 1280, 662)
+        val dialog = FreeformWindowRect(700, 200, 1100, 500)
+
+        assertEquals(
+            expected,
+            selectBestLayeredWindowRect(
+                candidates = listOf(
+                    LayeredWindowRect(layer = 5, rect = fullscreen),
+                    LayeredWindowRect(layer = 10, rect = expected)
+                ),
+                expected = expected
+            )
+        )
+        assertEquals(
+            fullscreen,
+            selectBestLayeredWindowRect(
+                candidates = listOf(
+                    LayeredWindowRect(layer = 10, rect = expected),
+                    LayeredWindowRect(layer = 15, rect = fullscreen)
+                ),
+                expected = expected
+            )
+        )
+        assertEquals(
+            expected,
+            selectBestLayeredWindowRect(
+                candidates = listOf(
+                    LayeredWindowRect(layer = 10, rect = expected),
+                    LayeredWindowRect(layer = 12, rect = dialog)
+                ),
+                expected = expected
+            )
+        )
+        assertEquals(
+            fullscreen,
+            selectBestLayeredWindowRect(
+                candidates = listOf(LayeredWindowRect(layer = 10, rect = fullscreen)),
+                expected = expected
+            )
+        )
+    }
+
+    @Test
+    fun splitWindowSelectionPrefersSplitPaneOverBackgroundFullscreen() {
+        val splitPane = FreeformWindowRect(0, 0, 636, 662)
+        val fullscreen = FreeformWindowRect(0, 0, 1280, 662)
+        val dialog = FreeformWindowRect(100, 150, 420, 450)
+
+        assertEquals(
+            splitPane,
+            selectSplitWindowRect(
+                candidates = listOf(fullscreen, splitPane),
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
+        assertEquals(
+            splitPane,
+            selectSplitWindowRect(
+                candidates = listOf(dialog, splitPane),
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
+        assertEquals(
+            fullscreen,
+            selectSplitWindowRect(
+                candidates = listOf(fullscreen),
+                isLandscape = true,
+                splitExtent = 1280
+            )
+        )
     }
 
     @Test

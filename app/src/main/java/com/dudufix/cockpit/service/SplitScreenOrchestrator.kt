@@ -79,6 +79,9 @@ object SplitScreenOrchestrator {
     private const val SPLIT_ENTER_TIMEOUT_MILLIS = 3000L
     private const val SPLIT_EXIT_SETTLE_MILLIS = 480L
     private const val SPLIT_SETTLE_DELAY_MILLIS = 260L
+    private const val SPLIT_ADJACENT_SETTLE_MILLIS = 300L
+    private const val SPLIT_SECOND_PANE_TIMEOUT_MILLIS = 7000L
+    private const val SPLIT_SECOND_RETRY_DELAY_MILLIS = 2200L
     private const val BIND_POLL_MILLIS = 400L
     private const val INITIAL_BIND_POLL_ATTEMPTS = 6
     private const val REBIND_POLL_ATTEMPTS = 14
@@ -592,7 +595,7 @@ object SplitScreenOrchestrator {
         val naverEntry = if (naverPackage in expected) naverMapMainIntent(service) else null
         val naverEntryResolved = naverEntry?.resolveActivity(service.packageManager) != null
         val initialWindows = withContext(Dispatchers.Default) {
-            service.captureFreeformWindowSnapshot(expected.keys)?.visibleBoundsByPackage.orEmpty()
+            service.captureFreeformWindowSnapshot(expected.keys, expected)?.visibleBoundsByPackage.orEmpty()
         }
         val leftMapEntry = naverEntry.takeIf { leftPkg == naverPackage && naverEntryResolved }
         val rightMapEntry = naverEntry.takeIf { rightPkg == naverPackage && naverEntryResolved }
@@ -604,7 +607,7 @@ object SplitScreenOrchestrator {
         pipDiagnostics?.record("Freeform expected=$expected cockpitInMultiWindow=$cockpitInMultiWindow")
         suspend fun requestInitialPane(packageName: String, intent: Intent): Boolean {
             val snapshot = withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys)
+                service.captureFreeformWindowSnapshot(expected.keys, expected)
             }
             if (snapshot != null && canAcceptFreeformPanePlacement(snapshot, packageName, expected)) {
                 pipDiagnostics?.record("Initial $packageName already placed: ${snapshot.visibleBoundsByPackage}")
@@ -638,7 +641,7 @@ object SplitScreenOrchestrator {
                 },
                 recoverRight = {
                     val snapshot = withContext(Dispatchers.Default) {
-                        service.captureFreeformWindowSnapshot(expected.keys)?.visibleBoundsByPackage
+                        service.captureFreeformWindowSnapshot(expected.keys, expected)?.visibleBoundsByPackage
                     }
                     pipDiagnostics?.record("Initial pair did not settle: $snapshot")
                     Log.d(TAG, "Initial freeform pair did not settle; checking each pane")
@@ -649,7 +652,7 @@ object SplitScreenOrchestrator {
             // Refresh once before taking focus away. An app can settle after
             // the last placement poll has returned.
             val finalSnapshot = if (pairPlaced) null else withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys)
+                service.captureFreeformWindowSnapshot(expected.keys, expected)
             }
             if (!pairPlaced && (finalSnapshot == null || !doesSnapshotMatchFreeformLayout(finalSnapshot, expected))) {
                 val visible = finalSnapshot
@@ -677,7 +680,7 @@ object SplitScreenOrchestrator {
             // focus, bring the right pane into focus so the Cockpit does not stay
             // focused behind the pair and hide the top bar on future events.
             val preMenuSnapshot = withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys)
+                service.captureFreeformWindowSnapshot(expected.keys, expected)
             }
             if (preMenuSnapshot?.focusedPackage == service.packageName) {
                 requestPaneStart(
@@ -706,7 +709,7 @@ object SplitScreenOrchestrator {
             }
             if (!layoutAndMenuVisible) {
                 val visible = withContext(Dispatchers.Default) {
-                    service.captureFreeformWindowSnapshot(expected.keys)
+                    service.captureFreeformWindowSnapshot(expected.keys, expected)
                 }
                 val menuVisible = DudufixHudOverlayService.isFreeformTopBarVisible()
                 pipDiagnostics?.record("Top bar check failed: visible=$menuVisible windows=${visible?.visibleBoundsByPackage}")
@@ -717,7 +720,7 @@ object SplitScreenOrchestrator {
             }
 
             val placedWindows = withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys)
+                service.captureFreeformWindowSnapshot(expected.keys, expected)
             }
             val focusedPackage = placedWindows?.focusedPackage
             pipDiagnostics?.record("Top bar verified: windows=${placedWindows?.visibleBoundsByPackage}")
@@ -773,7 +776,7 @@ object SplitScreenOrchestrator {
         val bounds = expectedLayout.getValue(packageName)
         var placementIntent = initialIntent
         suspend fun snapshot() = withContext(Dispatchers.Default) {
-            service.captureFreeformWindowSnapshot(expectedLayout.keys)
+            service.captureFreeformWindowSnapshot(expectedLayout.keys, expectedLayout)
         }
         suspend fun isPlaced() = snapshot()?.let {
             canAcceptFreeformPanePlacement(it, packageName, expectedLayout)
@@ -813,9 +816,13 @@ object SplitScreenOrchestrator {
                         delay(SPLIT_EXIT_SETTLE_MILLIS)
                         launchFreeform(placementIntent)
                     }
-                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q && canLaunchSeparateTask(service, placementIntent) -> {
+                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q -> {
                         // Android 10 can reuse a fullscreen task despite the requested bounds.
-                        launchFreeform(Intent(placementIntent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+                        (canLaunchSeparateTask(service, placementIntent) &&
+                            launchFreeform(Intent(placementIntent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))) ||
+                            (placementIntent !== launcher &&
+                                canLaunchSeparateTask(service, launcher) &&
+                                launchFreeform(Intent(launcher).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)))
                     }
                     else -> false
                 }
@@ -855,6 +862,24 @@ object SplitScreenOrchestrator {
             .onFailure { Log.w(TAG, "Could not return to Cockpit after launch failure", it) }
     }
 
+    private fun startSystemSplitSecondApp(
+        service: DudufixSplitAccessibilityService,
+        secondPkg: String,
+        secondIntent: Intent
+    ) {
+        val startedWithOptions = runCatching {
+            service.startActivity(secondIntent, buildSplitSecondaryActivityOptionsBundle())
+            true
+        }.getOrElse { error ->
+            pipDiagnostics?.record("System split secondary options rejected: ${error.javaClass.simpleName}")
+            service.startActivity(secondIntent)
+            false
+        }
+        pipDiagnostics?.record(
+            "System split second app requested: $secondPkg withSecondaryOptions=$startedWithOptions"
+        )
+    }
+
     private suspend fun launchSystemSplit(
         service: DudufixSplitAccessibilityService,
         cfg: CockpitConfig,
@@ -862,28 +887,20 @@ object SplitScreenOrchestrator {
         rightPkg: String
     ) {
         val appCtx = service.applicationContext
+        val prefs = CockpitPreferences(appCtx)
+        val leftBaseIntent = appCtx.packageManager.getLaunchIntentForPackage(leftPkg)
+        val rightBaseIntent = appCtx.packageManager.getLaunchIntentForPackage(rightPkg)
+        if (leftBaseIntent == null || rightBaseIntent == null) {
+            showLaunchFailure(service, "런처 인텐트를 생성할 수 없습니다.")
+            return
+        }
         val isLandscape = appCtx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         @Suppress("DEPRECATION")
         val rotation = (appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
             ?.defaultDisplay?.rotation ?: Surface.ROTATION_0
-        val (firstPkg, secondPkg) = resolveSplitLaunchOrder(
-            leftPkg = leftPkg,
-            rightPkg = rightPkg,
-            primaryDocksOnRight = isPrimaryDockOnRight(rotation, isLandscape)
-        )
-        pipDiagnostics?.record("System split first=$firstPkg second=$secondPkg landscape=$isLandscape rotation=$rotation")
+        val observedDockOnRight = if (isLandscape) prefs.observedPrimaryDockOnRight(rotation) else null
+        var primaryDocksOnRight = resolvePrimaryDockOnRight(observedDockOnRight, rotation, isLandscape)
 
-        val firstIntent = appCtx.packageManager.getLaunchIntentForPackage(firstPkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        val secondIntent = appCtx.packageManager.getLaunchIntentForPackage(secondPkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-
-        if (firstIntent == null || secondIntent == null) {
-            showLaunchFailure(service, "런처 인텐트를 생성할 수 없습니다.")
-            return
-        }
         if ((cfg.hudEnabled || cfg.nightDimmerPercent > 0) && Settings.canDrawOverlays(appCtx)) {
             runCatching { DudufixHudOverlayService.startOrUpdate(appCtx) }
         }
@@ -891,14 +908,15 @@ object SplitScreenOrchestrator {
         val splitExtent = if (isLandscape) screenWidth else screenHeight
         val packages = setOf(leftPkg, rightPkg)
         val (currentWindows, initialFreeformChrome) = withContext(Dispatchers.Default) {
-            service.captureFreeformWindowSnapshot(packages) to service.hasFreeformWindowChrome(packages)
+            service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent) to
+                service.hasFreeformWindowChrome(packages)
         }
         pipDiagnostics?.record("Initial system split windows=${currentWindows?.visibleBoundsByPackage}")
         val freeformLayout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
         // Survives a process restart: an already-open system split from before
         // must still be recognised after the HUD/accessibility service is
         // recreated, otherwise the toggle can close it.
-        val persistedSystemSplit = CockpitPreferences(appCtx).lastLaunchWasSystemSplit()
+        val persistedSystemSplit = prefs.lastLaunchWasSystemSplit()
         if (currentWindows != null &&
             isAlreadySystemSplitLayout(
                 snapshot = currentWindows,
@@ -919,7 +937,7 @@ object SplitScreenOrchestrator {
             DudufixHudOverlayService.setCockpitVisible(false)
             lastLaunchWasSystemSplit = true
             pipDiagnostics?.record("Existing system split layout accepted")
-            CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
+            prefs.setLastLaunchWasSystemSplit(true)
             _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
             return
         }
@@ -932,75 +950,145 @@ object SplitScreenOrchestrator {
             service.triggerSplitScreen()
             delay(SPLIT_EXIT_SETTLE_MILLIS)
         }
-        service.startActivity(firstIntent)
-        pipDiagnostics?.record("System split first app requested: $firstPkg")
-        if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
-                withContext(Dispatchers.Default) {
-                    service.resolveFocusedApplicationPackage() == firstPkg
-                }
-            }
-        ) {
-            showLaunchFailure(service, "첫 앱을 열지 못했습니다. 듀얼 분할을 다시 실행하세요.")
-            return
-        }
-        delay(SPLIT_SETTLE_DELAY_MILLIS)
 
-        if (!service.triggerSplitScreen()) {
-            showLaunchFailure(service,
-                "시스템 분할 화면 호출이 거부되었습니다. 기기의 멀티윈도우 설정을 확인하세요."
+        var dockSideCorrected = false
+        while (true) {
+            val (firstPkg, secondPkg) = resolveSplitLaunchOrder(
+                leftPkg = leftPkg,
+                rightPkg = rightPkg,
+                primaryDocksOnRight = primaryDocksOnRight
             )
-            return
-        }
-
-        var firstPaneBounds: FreeformWindowRect? = null
-        if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
-                withContext(Dispatchers.Default) {
-                    val bounds = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage?.get(firstPkg)
-                    val entered = bounds != null &&
-                        isSystemSplitPane(bounds, isLandscape, splitExtent) &&
-                        !service.hasFreeformWindowChrome(packages)
-                    if (entered) firstPaneBounds = bounds
-                    entered
-                }
+            val firstIntent = Intent(if (firstPkg == leftPkg) leftBaseIntent else rightBaseIntent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
-        ) {
-            showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
-            return
-        }
-        pipDiagnostics?.record("System split first pane verified: $firstPkg bounds=$firstPaneBounds")
-        service.startActivity(secondIntent)
-        pipDiagnostics?.record("System split second app requested: $secondPkg")
-        var finalSnapshot: FreeformWindowSnapshot? = null
-        var finalFreeformChrome = false
-        if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
+            val secondIntent = Intent(if (secondPkg == leftPkg) leftBaseIntent else rightBaseIntent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            pipDiagnostics?.record(
+                "System split first=$firstPkg second=$secondPkg landscape=$isLandscape " +
+                    "rotation=$rotation primaryOnRight=$primaryDocksOnRight observed=$observedDockOnRight"
+            )
+            service.startActivity(firstIntent)
+            pipDiagnostics?.record("System split first app requested: $firstPkg")
+            if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
+                    withContext(Dispatchers.Default) {
+                        service.resolveFocusedApplicationPackage() == firstPkg
+                    }
+                }
+            ) {
+                showLaunchFailure(service, "첫 앱을 열지 못했습니다. 듀얼 분할을 다시 실행하세요.")
+                return
+            }
+            delay(SPLIT_SETTLE_DELAY_MILLIS)
+
+            if (!service.triggerSplitScreen()) {
+                showLaunchFailure(
+                    service,
+                    "시스템 분할 화면 호출이 거부되었습니다. 기기의 멀티윈도우 설정을 확인하세요."
+                )
+                return
+            }
+
+            var firstPaneBounds: FreeformWindowRect? = null
+            if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
+                    withContext(Dispatchers.Default) {
+                        val bounds = service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent)
+                            ?.visibleBoundsByPackage
+                            ?.get(firstPkg)
+                        val entered = bounds != null &&
+                            isSystemSplitPane(bounds, isLandscape, splitExtent) &&
+                            !service.hasFreeformWindowChrome(packages)
+                        if (entered) firstPaneBounds = bounds
+                        entered
+                    }
+                }
+            ) {
+                showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
+                return
+            }
+            if (isLandscape && firstPaneBounds != null) {
+                val actualPrimaryOnRight = isSplitPaneOnRight(firstPaneBounds!!, screenWidth)
+                prefs.setObservedPrimaryDockOnRight(rotation, actualPrimaryOnRight)
+                pipDiagnostics?.record(
+                    "System split first pane verified: $firstPkg bounds=$firstPaneBounds " +
+                        "actualPrimaryOnRight=$actualPrimaryOnRight expectedPrimaryOnRight=$primaryDocksOnRight"
+                )
+                if (actualPrimaryOnRight != primaryDocksOnRight && !dockSideCorrected) {
+                    dockSideCorrected = true
+                    primaryDocksOnRight = actualPrimaryOnRight
+                    pipDiagnostics?.record(
+                        "System split dock side mismatch; retrying with primaryOnRight=$actualPrimaryOnRight"
+                    )
+                    service.triggerSplitScreen()
+                    delay(SPLIT_EXIT_SETTLE_MILLIS)
+                    continue
+                }
+            } else {
+                pipDiagnostics?.record("System split first pane verified: $firstPkg bounds=$firstPaneBounds")
+            }
+
+            delay(SPLIT_ADJACENT_SETTLE_MILLIS)
+            startSystemSplitSecondApp(service, secondPkg, secondIntent)
+            val secondLaunchAt = SystemClock.elapsedRealtime()
+            var retriedSecondLaunch = false
+            var finalSnapshot: FreeformWindowSnapshot? = null
+            var finalFreeformChrome = false
+            val strictMatched = awaitWindowLayout(SPLIT_SECOND_PANE_TIMEOUT_MILLIS) {
                 val (snapshot, freeformChrome) = withContext(Dispatchers.Default) {
-                    service.captureFreeformWindowSnapshot(packages) to service.hasFreeformWindowChrome(packages)
+                    service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent) to
+                        service.hasFreeformWindowChrome(packages)
                 }
                 finalSnapshot = snapshot
                 finalFreeformChrome = freeformChrome
                 val windows = snapshot?.visibleBoundsByPackage.orEmpty()
-                isSystemSplitTransitionComplete(
-                    first = windows[leftPkg],
-                    second = windows[rightPkg],
-                    isLandscape = isLandscape,
-                    splitExtent = splitExtent,
-                    freeformChromeDetected = freeformChrome
-                )
+                if (isSystemSplitTransitionComplete(
+                        first = windows[leftPkg],
+                        second = windows[rightPkg],
+                        isLandscape = isLandscape,
+                        splitExtent = splitExtent,
+                        freeformChromeDetected = freeformChrome
+                    )
+                ) {
+                    return@awaitWindowLayout true
+                }
+                if (!retriedSecondLaunch &&
+                    SystemClock.elapsedRealtime() - secondLaunchAt >= SPLIT_SECOND_RETRY_DELAY_MILLIS &&
+                    secondPkg !in windows
+                ) {
+                    retriedSecondLaunch = true
+                    pipDiagnostics?.record("System split second app retry: $secondPkg windows=$windows")
+                    startSystemSplitSecondApp(service, secondPkg, secondIntent)
+                }
+                false
             }
-        ) {
-            pipDiagnostics?.record(
-                "System split timeout: focused=${finalSnapshot?.focusedPackage} " +
-                    "windows=${finalSnapshot?.visibleBoundsByPackage} " +
-                    "splitExtent=$splitExtent freeformChrome=$finalFreeformChrome"
-            )
-            showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
+            if (!strictMatched) {
+                val finalWindows = finalSnapshot?.visibleBoundsByPackage.orEmpty()
+                if (shouldAcceptFallbackReversedSystemSplit(
+                        first = finalWindows[leftPkg],
+                        second = finalWindows[rightPkg],
+                        isLandscape = isLandscape,
+                        splitExtent = splitExtent,
+                        freeformChromeDetected = finalFreeformChrome
+                    )
+                ) {
+                    pipDiagnostics?.record("System split accepted with reversed pane order: windows=$finalWindows")
+                } else {
+                    pipDiagnostics?.record(
+                        "System split timeout: focused=${finalSnapshot?.focusedPackage} " +
+                            "windows=$finalWindows " +
+                            "splitExtent=$splitExtent freeformChrome=$finalFreeformChrome"
+                    )
+                    showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
+                    return
+                }
+            }
+            DudufixHudOverlayService.setCockpitVisible(false)
+            lastLaunchWasSystemSplit = true
+            pipDiagnostics?.record("System split verified: windows=${finalSnapshot?.visibleBoundsByPackage}")
+            prefs.setLastLaunchWasSystemSplit(true)
+            _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
             return
         }
-        DudufixHudOverlayService.setCockpitVisible(false)
-        lastLaunchWasSystemSplit = true
-        pipDiagnostics?.record("System split verified: windows=${finalSnapshot?.visibleBoundsByPackage}")
-        CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
-        _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
     }
 
     private suspend fun awaitAccessibilityService(
@@ -1130,8 +1218,32 @@ internal suspend fun placeFreeformPane(
 
 internal fun isPrimaryDockOnRight(rotation: Int, isLandscape: Boolean): Boolean {
     if (!isLandscape) return false
-    return rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_270
+    return rotation == Surface.ROTATION_270
 }
+
+internal fun resolvePrimaryDockOnRight(
+    observedOnRight: Boolean?,
+    rotation: Int,
+    isLandscape: Boolean
+): Boolean = if (!isLandscape) {
+    false
+} else {
+    observedOnRight ?: isPrimaryDockOnRight(rotation, isLandscape = true)
+}
+
+internal fun isSplitPaneOnRight(
+    bounds: FreeformWindowRect,
+    screenWidthPx: Int
+): Boolean = screenWidthPx > 0 && (bounds.left + bounds.right) > screenWidthPx
+
+internal fun shouldAcceptFallbackReversedSystemSplit(
+    first: FreeformWindowRect?,
+    second: FreeformWindowRect?,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    freeformChromeDetected: Boolean
+): Boolean = !freeformChromeDetected &&
+    areTwoSystemSplitPanes(first, second, isLandscape, splitExtent)
 
 /**
  * A screen-on/boot broadcast reaches both the HUD and the accessibility

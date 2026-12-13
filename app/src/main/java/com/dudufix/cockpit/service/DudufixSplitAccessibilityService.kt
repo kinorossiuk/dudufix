@@ -325,11 +325,15 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
      * Captures the focused application package and visible screen bounds for [targetPackages]
      * in a single accessibility window-list traversal.
      */
-    internal fun captureFreeformWindowSnapshot(targetPackages: Set<String>): FreeformWindowSnapshot? {
+    internal fun captureFreeformWindowSnapshot(
+        targetPackages: Set<String>,
+        expectedByPackage: Map<String, FreeformWindowRect>? = null,
+        tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+    ): FreeformWindowSnapshot? {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching null
             var focusedPkg: String? = null
-            val boundsByPkg = HashMap<String, FreeformWindowRect>(targetPackages.size)
+            val layeredByPkg = HashMap<String, MutableList<LayeredWindowRect>>(targetPackages.size)
             val rect = Rect()
             for (window in interactiveWindows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
@@ -342,18 +346,74 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                     if (pkg in targetPackages) {
                         window.getBoundsInScreen(rect)
                         if (rect.isEmpty) continue
-                        val candidate = FreeformWindowRect(
-                            left = rect.left,
-                            top = rect.top,
-                            right = rect.right,
-                            bottom = rect.bottom
+                        layeredByPkg.getOrPut(pkg) { mutableListOf() }.add(
+                            LayeredWindowRect(
+                                layer = window.layer,
+                                rect = FreeformWindowRect(
+                                    left = rect.left,
+                                    top = rect.top,
+                                    right = rect.right,
+                                    bottom = rect.bottom
+                                )
+                            )
                         )
-                        boundsByPkg[pkg] = selectPrimaryWindowRect(boundsByPkg[pkg], candidate)
                     }
                 } finally {
                     @Suppress("DEPRECATION")
                     root.recycle()
                 }
+            }
+            val boundsByPkg = HashMap<String, FreeformWindowRect>(layeredByPkg.size)
+            for ((pkg, candidates) in layeredByPkg) {
+                val selected = selectBestLayeredWindowRect(candidates, expectedByPackage?.get(pkg), tolerancePx)
+                if (selected != null) boundsByPkg[pkg] = selected
+            }
+            FreeformWindowSnapshot(
+                focusedPackage = focusedPkg,
+                visibleBoundsByPackage = boundsByPkg
+            )
+        }.getOrNull()
+    }
+
+    internal fun captureSystemSplitWindowSnapshot(
+        targetPackages: Set<String>,
+        isLandscape: Boolean,
+        splitExtent: Int
+    ): FreeformWindowSnapshot? {
+        return runCatching {
+            val interactiveWindows = windows ?: return@runCatching null
+            var focusedPkg: String? = null
+            val rectsByPkg = HashMap<String, MutableList<FreeformWindowRect>>(targetPackages.size)
+            val rect = Rect()
+            for (window in interactiveWindows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
+                try {
+                    val pkg = root.packageName?.toString() ?: continue
+                    if (focusedPkg == null && window.isFocused) {
+                        focusedPkg = pkg
+                    }
+                    if (pkg in targetPackages) {
+                        window.getBoundsInScreen(rect)
+                        if (rect.isEmpty) continue
+                        rectsByPkg.getOrPut(pkg) { mutableListOf() }.add(
+                            FreeformWindowRect(
+                                left = rect.left,
+                                top = rect.top,
+                                right = rect.right,
+                                bottom = rect.bottom
+                            )
+                        )
+                    }
+                } finally {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                }
+            }
+            val boundsByPkg = HashMap<String, FreeformWindowRect>(rectsByPkg.size)
+            for ((pkg, candidates) in rectsByPkg) {
+                val selected = selectSplitWindowRect(candidates, isLandscape, splitExtent)
+                if (selected != null) boundsByPkg[pkg] = selected
             }
             FreeformWindowSnapshot(
                 focusedPackage = focusedPkg,
@@ -407,7 +467,11 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         expectedByPackage: Map<String, FreeformWindowRect>,
         tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
     ): Boolean {
-        val snapshot = captureFreeformWindowSnapshot(expectedByPackage.keys) ?: return false
+        val snapshot = captureFreeformWindowSnapshot(
+            expectedByPackage.keys,
+            expectedByPackage,
+            tolerancePx
+        ) ?: return false
         return doesSnapshotMatchFreeformLayout(snapshot, expectedByPackage, tolerancePx)
     }
 
@@ -435,6 +499,62 @@ internal data class FreeformWindowSnapshot(
     val focusedPackage: String?,
     val visibleBoundsByPackage: Map<String, FreeformWindowRect>
 )
+
+internal data class LayeredWindowRect(
+    val layer: Int,
+    val rect: FreeformWindowRect
+)
+
+internal fun rectCovers(outer: FreeformWindowRect, inner: FreeformWindowRect): Boolean =
+    outer.left <= inner.left &&
+        outer.top <= inner.top &&
+        outer.right >= inner.right &&
+        outer.bottom >= inner.bottom
+
+internal fun selectBestLayeredWindowRect(
+    candidates: List<LayeredWindowRect>,
+    expected: FreeformWindowRect?,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+): FreeformWindowRect? {
+    if (candidates.isEmpty()) return null
+    if (expected != null) {
+        val matching = candidates.filter { candidate ->
+            !intrudesTopBar(candidate.rect, menuBottomPx = expected.top) &&
+                boundsRoughlyMatch(
+                    actualLeft = candidate.rect.left,
+                    actualTop = candidate.rect.top,
+                    actualRight = candidate.rect.right,
+                    actualBottom = candidate.rect.bottom,
+                    expected = expected,
+                    tolerancePx = tolerancePx,
+                    inwardTolerancePx = maxOf(tolerancePx, FREEFORM_TOUCHABLE_INSET_TOLERANCE_PX)
+                )
+        }
+        val unoccluded = matching.filter { match ->
+            candidates.none { other ->
+                other !== match && other.layer > match.layer && rectCovers(other.rect, match.rect)
+            }
+        }
+        if (unoccluded.isNotEmpty()) {
+            val topLayer = unoccluded.maxOf { it.layer }
+            return unoccluded
+                .filter { it.layer == topLayer }
+                .map { it.rect }
+                .reduce(::selectPrimaryWindowRect)
+        }
+    }
+    return candidates.map { it.rect }.reduce(::selectPrimaryWindowRect)
+}
+
+internal fun selectSplitWindowRect(
+    candidates: List<FreeformWindowRect>,
+    isLandscape: Boolean,
+    splitExtent: Int
+): FreeformWindowRect? {
+    if (candidates.isEmpty()) return null
+    val splitSized = candidates.filter { isSystemSplitPane(it, isLandscape, splitExtent) }
+    return (splitSized.ifEmpty { candidates }).reduce(::selectPrimaryWindowRect)
+}
 
 internal fun selectPrimaryWindowRect(
     existing: FreeformWindowRect?,

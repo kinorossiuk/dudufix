@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
@@ -26,6 +27,7 @@ import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.ui.CockpitScreen
 import com.dudufix.cockpit.ui.theme.DudufixTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var prefs: CockpitPreferences
@@ -107,6 +109,19 @@ class MainActivity : ComponentActivity() {
             }
         }
         expandSettingsOrPipStatusIfNeeded()
+        lifecycleScope.launch {
+            var previousResult: SplitLaunchResult = SplitScreenOrchestrator.launchResult.value
+            SplitScreenOrchestrator.launchResult.collect { current ->
+                if (previousResult is SplitLaunchResult.Launching &&
+                    current is SplitLaunchResult.Requested &&
+                    !showSettings &&
+                    !isInMultiWindowMode
+                ) {
+                    runCatching { moveTaskToBack(true) }
+                }
+                previousResult = current
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -115,6 +130,19 @@ class MainActivity : ComponentActivity() {
         configState = prefs.load()
         applyEntryIntent(intent)
         expandSettingsOrPipStatusIfNeeded()
+        lifecycleScope.launch {
+            var previousResult: SplitLaunchResult = SplitScreenOrchestrator.launchResult.value
+            SplitScreenOrchestrator.launchResult.collect { current ->
+                if (previousResult is SplitLaunchResult.Launching &&
+                    current is SplitLaunchResult.Requested &&
+                    !showSettings &&
+                    !isInMultiWindowMode
+                ) {
+                    runCatching { moveTaskToBack(true) }
+                }
+                previousResult = current
+            }
+        }
     }
 
     private fun applyEntryIntent(intent: Intent) {
