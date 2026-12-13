@@ -865,13 +865,19 @@ object SplitScreenOrchestrator {
     private fun startSystemSplitSecondApp(
         service: DudufixSplitAccessibilityService,
         secondPkg: String,
-        secondIntent: Intent
+        secondIntent: Intent,
+        useSecondaryWindowingMode: Boolean = true
     ) {
-        val startedWithOptions = runCatching {
-            service.startActivity(secondIntent, buildSplitSecondaryActivityOptionsBundle())
-            true
-        }.getOrElse { error ->
-            pipDiagnostics?.record("System split secondary options rejected: ${error.javaClass.simpleName}")
+        val startedWithOptions = if (useSecondaryWindowingMode) {
+            runCatching {
+                service.startActivity(secondIntent, buildSplitSecondaryActivityOptionsBundle())
+                true
+            }.getOrElse { error ->
+                pipDiagnostics?.record("System split secondary options rejected: ${error.javaClass.simpleName}")
+                service.startActivity(secondIntent)
+                false
+            }
+        } else {
             service.startActivity(secondIntent)
             false
         }
@@ -1028,7 +1034,7 @@ object SplitScreenOrchestrator {
             }
 
             delay(SPLIT_ADJACENT_SETTLE_MILLIS)
-            startSystemSplitSecondApp(service, secondPkg, secondIntent)
+            startSystemSplitSecondApp(service, secondPkg, secondIntent, useSecondaryWindowingMode = true)
             val secondLaunchAt = SystemClock.elapsedRealtime()
             var retriedSecondLaunch = false
             var finalSnapshot: FreeformWindowSnapshot? = null
@@ -1057,7 +1063,7 @@ object SplitScreenOrchestrator {
                 ) {
                     retriedSecondLaunch = true
                     pipDiagnostics?.record("System split second app retry: $secondPkg windows=$windows")
-                    startSystemSplitSecondApp(service, secondPkg, secondIntent)
+                    startSystemSplitSecondApp(service, secondPkg, secondIntent, useSecondaryWindowingMode = false)
                 }
                 false
             }

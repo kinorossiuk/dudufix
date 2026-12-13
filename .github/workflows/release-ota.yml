@@ -82,11 +82,36 @@ jobs:
       - name: Test and build OTA APKs
         shell: bash
         run: |
-          tasks=(--max-workers=2 testDebugUnitTest testPipDiagnosticUnitTest lintDebug lintPipDiagnostic assembleRelease assemblePipDiagnostic)
-          if ! ./gradlew "${tasks[@]}"; then
-            echo "::warning::Gradle failed. Retrying the test and build tasks once."
-            ./gradlew "${tasks[@]}"
-          fi
+          set -euo pipefail
+          GRADLE_JVM_ARGS="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          run_stage() {
+            local stage="$1"
+            shift
+            local log_file="${RUNNER_TEMP}/gradle-${stage}.log"
+            local cmd=(./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=${GRADLE_JVM_ARGS}" "$@")
+            echo "::group::Gradle ${stage}"
+            if "${cmd[@]}" 2>&1 | tee "$log_file"; then
+              echo "::endgroup::"
+              return 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Gradle stage ${stage} failed. Retrying once."
+            echo "::group::Gradle ${stage} (retry)"
+            if "${cmd[@]}" 2>&1 | tee "$log_file"; then
+              echo "::endgroup::"
+              return 0
+            fi
+            echo "::endgroup::"
+            local summary
+            summary=$(python3 -c 'import sys, pathlib; lines=[l.strip() for l in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]; keys=("FAILURE:", "* What went wrong:", "Execution failed for task", "Exception", "Error:", "OutOfMemoryError", "daemon disappeared", "FAILED"); hit=[l for l in lines if any(k in l for k in keys)]; out=" | ".join(hit[-8:] if hit else lines[-10:]); print(out[:700].replace("%","%25"))' "$log_file")
+            echo "::error title=Gradle ${stage} failed::${summary}"
+            return 1
+          }
+
+          run_stage unit-tests testDebugUnitTest testPipDiagnosticUnitTest
+          run_stage lint lintDebug lintPipDiagnostic
+          run_stage assemble-release assembleRelease
+          run_stage assemble-pip-diagnostic assemblePipDiagnostic
 
       - name: Verify APKs and prepare OTA manifests
         id: meta

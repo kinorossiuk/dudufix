@@ -130,19 +130,6 @@ class MainActivity : ComponentActivity() {
         configState = prefs.load()
         applyEntryIntent(intent)
         expandSettingsOrPipStatusIfNeeded()
-        lifecycleScope.launch {
-            var previousResult: SplitLaunchResult = SplitScreenOrchestrator.launchResult.value
-            SplitScreenOrchestrator.launchResult.collect { current ->
-                if (previousResult is SplitLaunchResult.Launching &&
-                    current is SplitLaunchResult.Requested &&
-                    !showSettings &&
-                    !isInMultiWindowMode
-                ) {
-                    runCatching { moveTaskToBack(true) }
-                }
-                previousResult = current
-            }
-        }
     }
 
     private fun applyEntryIntent(intent: Intent) {
