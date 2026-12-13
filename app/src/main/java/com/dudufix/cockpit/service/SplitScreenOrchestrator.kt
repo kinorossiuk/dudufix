@@ -952,42 +952,53 @@ object SplitScreenOrchestrator {
             return
         }
 
+        var firstPaneBounds: FreeformWindowRect? = null
         if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
                 withContext(Dispatchers.Default) {
                     val bounds = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage?.get(firstPkg)
-                    bounds != null &&
+                    val entered = bounds != null &&
                         isSystemSplitPane(bounds, isLandscape, splitExtent) &&
                         !service.hasFreeformWindowChrome(packages)
+                    if (entered) firstPaneBounds = bounds
+                    entered
                 }
             }
         ) {
             showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
             return
         }
+        pipDiagnostics?.record("System split first pane verified: $firstPkg bounds=$firstPaneBounds")
         service.startActivity(secondIntent)
         pipDiagnostics?.record("System split second app requested: $secondPkg")
+        var finalSnapshot: FreeformWindowSnapshot? = null
+        var finalFreeformChrome = false
         if (!awaitWindowLayout(LEFT_FOREGROUND_TIMEOUT_MILLIS) {
-                withContext(Dispatchers.Default) {
-                    val windows = service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage.orEmpty()
-                    isSystemSplitTransitionComplete(
-                        first = windows[leftPkg],
-                        second = windows[rightPkg],
-                        isLandscape = isLandscape,
-                        splitExtent = splitExtent,
-                        freeformChromeDetected = service.hasFreeformWindowChrome(packages)
-                    )
+                val (snapshot, freeformChrome) = withContext(Dispatchers.Default) {
+                    service.captureFreeformWindowSnapshot(packages) to service.hasFreeformWindowChrome(packages)
                 }
+                finalSnapshot = snapshot
+                finalFreeformChrome = freeformChrome
+                val windows = snapshot?.visibleBoundsByPackage.orEmpty()
+                isSystemSplitTransitionComplete(
+                    first = windows[leftPkg],
+                    second = windows[rightPkg],
+                    isLandscape = isLandscape,
+                    splitExtent = splitExtent,
+                    freeformChromeDetected = freeformChrome
+                )
             }
         ) {
+            pipDiagnostics?.record(
+                "System split timeout: focused=${finalSnapshot?.focusedPackage} " +
+                    "windows=${finalSnapshot?.visibleBoundsByPackage} " +
+                    "splitExtent=$splitExtent freeformChrome=$finalFreeformChrome"
+            )
             showLaunchFailure(service, "두 앱을 시스템 분할 화면에 나란히 배치하지 못했습니다.")
             return
         }
         DudufixHudOverlayService.setCockpitVisible(false)
         lastLaunchWasSystemSplit = true
-        val verifiedWindows = withContext(Dispatchers.Default) {
-            service.captureFreeformWindowSnapshot(packages)?.visibleBoundsByPackage
-        }
-        pipDiagnostics?.record("System split verified: windows=$verifiedWindows")
+        pipDiagnostics?.record("System split verified: windows=${finalSnapshot?.visibleBoundsByPackage}")
         CockpitPreferences(appCtx).setLastLaunchWasSystemSplit(true)
         _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
     }

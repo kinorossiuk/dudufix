@@ -1,11 +1,16 @@
 package com.dudufix.cockpit.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,9 +30,11 @@ import kotlinx.coroutines.withContext
 
 private const val PIP_LOG_FILENAME = "dudufix-pip.txt"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PipDiagnosticsExportButton() {
+internal fun PipDiagnosticsExportButton(failureMessage: String? = null) {
     val context = LocalContext.current
+    val tokens = LocalDsTokens.current
     val scope = rememberCoroutineScope()
     var report by remember { mutableStateOf<String?>(null) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
@@ -50,15 +57,26 @@ internal fun PipDiagnosticsExportButton() {
         }
     }
 
-    Column {
-        OutlinedButton(onClick = {
-            report = PipDiagnostics.export(context)
-            showDialog = report != null
-            status = if (showDialog) null else "아직 기록된 배치나 진단 TC가 없습니다. 듀얼 PIP를 실행한 뒤 다시 열어 주세요."
-        }) {
-            Text("PIP 진단 로그 내보내기")
+    Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(tokens.space2)) {
+            Button(onClick = {
+                val issueReport = PipDiagnostics.reportForIssue(context, failureScreen = failureMessage != null)
+                val issueUrl = buildPipGitHubIssueUrl(issueReport, failureMessage)
+                status = runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(issueUrl)))
+                }.exceptionOrNull()?.let { "GitHub 이슈 작성 화면을 열 수 없습니다." }
+            }) {
+                Text("GitHub에 보내기")
+            }
+            OutlinedButton(onClick = {
+                report = PipDiagnostics.export(context)
+                showDialog = report != null
+                status = if (showDialog) null else "아직 기록된 배치나 진단 TC가 없습니다. 듀얼 PIP를 실행한 뒤 다시 열어 주세요."
+            }) {
+                Text("PIP 진단 로그 내보내기")
+            }
         }
-        status?.let { Text(it, color = LocalDsTokens.current.textSecondary) }
+        status?.let { Text(it, color = tokens.textSecondary) }
     }
 
     if (showDialog) {

@@ -34,6 +34,8 @@ GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있�
 
 공식 PIP 진단판 APK는 처음부터 직접 설치하거나 같은 서명의 기존 Dudufix 위에 덮어 설치할 수 있습니다. 앱 내 기본 OTA는 현재 설치된 판을 업데이트합니다. 두 판을 바꾸려면 **진단판 전환** 또는 **일반판 전환**을 누르세요. 구버전에서 앱 내 설치가 막히면 공식 진단 APK를 직접 설치하세요. [PIP 진단판 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-pip-diagnostics.apk)
 
+PIP 진단판에서 배치 오류가 나면 **GitHub에 보내기**를 눌러 최근 실패 로그가 채워진 이슈를 작성할 수 있습니다. GitHub에서 공개할 내용을 확인한 뒤 등록하세요. 전체 기록은 **PIP 진단 로그 내보내기**에서 저장할 수 있습니다.
+
 별도의 OTA 서버를 쓰는 경우 **OTA 서버 주소**에 `version.json` 또는 APK 주소를 입력합니다.
 
 ## 기기 내 음성 제어

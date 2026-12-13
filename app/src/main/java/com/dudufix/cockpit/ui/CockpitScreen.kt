@@ -301,7 +301,12 @@ private fun PipLaunchStatus(
             Text("듀얼 PIP 배치 중…", color = tokens.textPrimary)
         } else {
             SplitLaunchFeedbackBanner(result = result, onOpenAccessibility = onOpenAccessibility)
-            val failed = result is SplitLaunchResult.Error || result is SplitLaunchResult.NeedsAccessibilityPermission
+            val failureMessage = when (result) {
+                is SplitLaunchResult.Error -> result.message
+                is SplitLaunchResult.NeedsAccessibilityPermission -> result.message
+                else -> null
+            }
+            val failed = failureMessage != null
             Row(horizontalArrangement = Arrangement.spacedBy(tokens.space2)) {
                 Button(onClick = onRetry) {
                     Text(if (failed) "다시 시도" else "듀얼 PIP 실행")
@@ -311,7 +316,7 @@ private fun PipLaunchStatus(
                 }
             }
             if (BuildConfig.PIP_DIAGNOSTICS && failed) {
-                PipDiagnosticsExportButton()
+                PipDiagnosticsExportButton(failureMessage = failureMessage)
             }
         }
     }

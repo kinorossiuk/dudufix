@@ -62,6 +62,14 @@ internal class PipDiagnostics private constructor(
         fun start(automatic: Boolean): PipDiagnostics? =
             if (BuildConfig.PIP_DIAGNOSTICS) PipDiagnostics(automatic) else null
 
+        fun reportForIssue(context: Context, failureScreen: Boolean): String? {
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            val launches = (0 until MANUAL_REPORT_COUNT).mapNotNull { prefs.getString("manual_$it", null) } +
+                listOfNotNull(prefs.getString(AUTOMATIC_REPORT, null))
+            return selectPipIssueReport(launches, failureScreen)
+                ?: if (failureScreen) null else prefs.getString(TEST_REPORT, null)
+        }
+
         fun export(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             val reports = buildList {
@@ -78,6 +86,18 @@ internal class PipDiagnostics private constructor(
         }
     }
 }
+
+internal fun selectPipIssueReport(reports: List<String>, failureScreen: Boolean): String? =
+    reports.asSequence()
+        .filter { report ->
+            !failureScreen || report.lineSequence().lastOrNull()?.let {
+                it.endsWith(" Result: Error") || it.endsWith(" Result: NeedsAccessibilityPermission")
+            } == true
+        }
+        .maxByOrNull { report ->
+            val timestamp = report.substringBefore('\n').substringBefore(" | ")
+            runCatching { Instant.parse(timestamp) }.getOrDefault(Instant.MIN)
+        }
 
 /**
  * Appends one event to a persisted diagnostic report while keeping its header
