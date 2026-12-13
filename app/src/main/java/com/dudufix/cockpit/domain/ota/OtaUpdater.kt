@@ -102,6 +102,13 @@ object OtaUpdater {
         return trimmed
     }
 
+    internal fun updateSourceUrl(configuredUrl: String?, diagnosticBuild: Boolean): String? =
+        if (diagnosticBuild && configuredUrl == CockpitConfig.DEFAULT_OTA_URL) {
+            DIAGNOSTIC_MANIFEST_URL
+        } else {
+            configuredUrl
+        }
+
     fun isDirectApkUrl(url: String): Boolean {
         val path = runCatching { URI(url.trim()).path }.getOrNull().orEmpty()
         return path.lowercase().endsWith(".apk")

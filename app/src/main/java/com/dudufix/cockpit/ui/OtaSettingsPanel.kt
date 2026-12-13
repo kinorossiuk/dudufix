@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,7 +54,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -177,10 +175,8 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     var reflectedServerUrl by remember { mutableStateOf<String?>(null) }
     // Restore a previously downloaded APK when this settings section is
     // collapsed and reopened; the APK path itself encodes its source server.
-    var cachedApkFile by remember { mutableStateOf<File?>(null) }
-    var cachedApkUrl by remember { mutableStateOf<String?>(null) }
-    var cachedApkVersionCode by remember { mutableLongStateOf(0L) }
-    var diagnosticCachedApk by remember { mutableStateOf<OtaUpdater.CachedOtaApk?>(null) }
+    var cachedApk by remember { mutableStateOf<OtaUpdater.CachedOtaApk?>(null) }
+    var cachedSwitchApk by remember { mutableStateOf<OtaUpdater.CachedOtaApk?>(null) }
     // Persisted so a reinstall survives the permission screen and an activity
     // recreation while the driver is away.
     var reinstallMarker by remember { mutableStateOf(prefs.otaReinstallMarker()) }
@@ -191,21 +187,23 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
 
     // Keep the "install downloaded APK" button in sync with the URL field: a
     // server whose APK is still cached shows the button again when selected.
-    val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)
-    LaunchedEffect(currentServerUrl, isDownloading) {
+    val currentServerUrl = OtaUpdater.updateSourceUrl(OtaUpdater.validateOtaUrl(otaUrlInput), BuildConfig.PIP_DIAGNOSTICS)
+    val alternateEditionUrl = if (BuildConfig.PIP_DIAGNOSTICS) {
+        CockpitConfig.DEFAULT_OTA_URL
+    } else {
+        OtaUpdater.DIAGNOSTIC_MANIFEST_URL
+    }
+    val switchServerUrl = alternateEditionUrl.takeUnless { it == currentServerUrl }
+    LaunchedEffect(currentServerUrl, switchServerUrl, isDownloading) {
         if (isDownloading) return@LaunchedEffect
         delay(150L)
-        val cached = withContext(Dispatchers.IO) {
-            currentServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+        val (current, alternate) = withContext(Dispatchers.IO) {
+            val current = currentServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+            val alternate = switchServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+            current to alternate
         }
-        cachedApkFile = cached?.file
-        cachedApkUrl = cached?.serverUrl
-        cachedApkVersionCode = cached?.versionCode ?: 0L
-        if (!BuildConfig.PIP_DIAGNOSTICS) {
-            diagnosticCachedApk = withContext(Dispatchers.IO) {
-                OtaUpdater.cachedApk(context, OtaUpdater.DIAGNOSTIC_MANIFEST_URL, currentCode)
-            }
-        }
+        cachedApk = current
+        cachedSwitchApk = alternate
     }
 
     val clearStaleServerResult: (String) -> Unit = { newUrl ->
@@ -239,8 +237,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
             urlError = false
             otaUrlInput = valid
             prefs.setOtaUrl(valid)
-            clearStaleServerResult(valid)
-            valid
+            OtaUpdater.updateSourceUrl(valid, BuildConfig.PIP_DIAGNOSTICS)?.also(clearStaleServerResult)
         }
     }
 
@@ -299,19 +296,18 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
         }
     }
 
-    val startDownloadAndInstall: (OtaReleaseInfo?, Boolean) -> Unit = { knownRelease, diagnostic ->
-        val url = if (diagnostic) OtaUpdater.DIAGNOSTIC_MANIFEST_URL else saveValidUrl()
+    val startDownloadAndInstall: (String?, Boolean) -> Unit = { url, updateCurrentSource ->
         if (url != null && activeJob == null) {
-            if (!diagnostic) reflectedServerUrl = url
+            if (updateCurrentSource) reflectedServerUrl = url
             isDownloading = true
             statusTone = OtaStatusTone.INFO
-            statusMessage = if (diagnostic) "PIP 진단 버전을 확인하는 중입니다..." else "업데이트 파일을 준비하는 중입니다..."
+            statusMessage = "업데이트 파일을 준비하는 중입니다..."
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 val progressJobRef = AtomicReference<Job?>(null)
                 try {
-                    val release = reusableOtaRelease(knownRelease, availableReleaseUrl, url)
+                    val release = reusableOtaRelease(availableRelease, availableReleaseUrl, url)
                         ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
-                    if (!diagnostic) {
+                    if (updateCurrentSource) {
                         availableRelease = release
                         availableReleaseUrl = url
                     }
@@ -338,6 +334,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                     )
                     prefs.setOtaReinstallMarker(marker)
                     reinstallMarker = marker
+                    if (updateCurrentSource) cachedApk = downloadedApk else cachedSwitchApk = downloadedApk
                     launchInstaller(downloadedApk.file)
                 } catch (cancelled: CancellationException) {
                     progressJobRef.getAndSet(null)?.cancel()
@@ -351,17 +348,6 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 } finally {
                     isDownloading = false
                     activeJob = null
-                    // The official diagnostic cache is separate from the saved OTA server.
-                    val cached = withContext(NonCancellable + Dispatchers.IO) {
-                        OtaUpdater.cachedApk(context, url, currentCode)
-                    }
-                    if (diagnostic) {
-                        diagnosticCachedApk = cached
-                    } else {
-                        cachedApkFile = cached?.file
-                        cachedApkUrl = cached?.serverUrl
-                        cachedApkVersionCode = cached?.versionCode ?: 0L
-                    }
                 }
             }
             activeJob = job
@@ -416,21 +402,17 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
             // Only reuse the checked release for the server that produced it.
             // After switching the URL the button must not show the previous
             // server's version name (the download itself already re-fetches).
-            val release = reusableOtaRelease(
-                availableRelease,
-                availableReleaseUrl,
-                OtaUpdater.validateOtaUrl(otaUrlInput)
-            )
+            val release = reusableOtaRelease(availableRelease, availableReleaseUrl, currentServerUrl)
             val installButtonLabel = when {
                 isDownloading -> "다운로드 중..."
-                BuildConfig.PIP_DIAGNOSTICS && currentServerUrl == CockpitConfig.DEFAULT_OTA_URL -> "일반 버전 설치"
+                release == null && currentServerUrl == OtaUpdater.DIAGNOSTIC_MANIFEST_URL -> "진단판 업데이트 설치"
                 release == null -> "업데이트 설치"
                 release.versionCode > currentCode -> "다운로드 및 설치 (${release.versionName})"
                 else -> "최신 버전 다시 설치"
             }
 
             Button(
-                onClick = { startDownloadAndInstall(release, false) },
+                onClick = { startDownloadAndInstall(saveValidUrl(), true) },
                 enabled = !isChecking && !isDownloading,
                 modifier = Modifier.heightIn(min = tokens.controlMd),
                 colors = ButtonDefaults.buttonColors(
@@ -451,28 +433,28 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 Text(installButtonLabel)
             }
 
-            if (!BuildConfig.PIP_DIAGNOSTICS) {
-                val diagnosticUrl = OtaUpdater.DIAGNOSTIC_MANIFEST_URL
-                val cachedDiagnostic = diagnosticCachedApk
-                val readyDiagnostic = installableCachedOtaApk(
-                    cachedApk = cachedDiagnostic?.file,
-                    cachedUrl = cachedDiagnostic?.serverUrl,
-                    currentUrl = diagnosticUrl,
-                    cachedVersionCode = cachedDiagnostic?.versionCode ?: 0L,
+            if (switchServerUrl != null) {
+                val cachedAlternate = cachedSwitchApk
+                val readyAlternate = installableCachedOtaApk(
+                    cachedApk = cachedAlternate?.file,
+                    cachedUrl = cachedAlternate?.serverUrl,
+                    currentUrl = switchServerUrl,
+                    cachedVersionCode = cachedAlternate?.versionCode ?: 0L,
                     currentVersionCode = currentCode,
                     allowSameVersion = isReinstallMarkerValid(
-                        reinstallMarker, currentCode, diagnosticUrl, System.currentTimeMillis()
+                        reinstallMarker, currentCode, switchServerUrl, System.currentTimeMillis()
                     )
                 )
+                val alternateEdition = if (BuildConfig.PIP_DIAGNOSTICS) "일반판" else "진단판"
                 OutlinedButton(
                     onClick = {
-                        if (readyDiagnostic != null) launchInstaller(readyDiagnostic)
-                        else startDownloadAndInstall(null, true)
+                        if (readyAlternate != null) launchInstaller(readyAlternate)
+                        else startDownloadAndInstall(switchServerUrl, false)
                     },
                     enabled = !isChecking && !isDownloading,
                     modifier = Modifier.heightIn(min = tokens.controlMd)
                 ) {
-                    Text(if (readyDiagnostic == null) "진단 버전 설치" else "내려받은 진단 APK 설치")
+                    Text(if (readyAlternate == null) "$alternateEdition 전환" else "내려받은 $alternateEdition 설치")
                 }
             }
 
@@ -486,21 +468,22 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 }
             }
 
+            val cachedCurrent = cachedApk
             val readyApk = installableCachedOtaApk(
-                cachedApk = cachedApkFile,
-                cachedUrl = cachedApkUrl,
-                currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
-                cachedVersionCode = cachedApkVersionCode,
+                cachedApk = cachedCurrent?.file,
+                cachedUrl = cachedCurrent?.serverUrl,
+                currentUrl = currentServerUrl,
+                cachedVersionCode = cachedCurrent?.versionCode ?: 0L,
                 currentVersionCode = currentCode,
                 checkedRelease = checkedOtaReleaseForInstall(
                     availableRelease,
                     availableReleaseUrl,
-                    OtaUpdater.validateOtaUrl(otaUrlInput)
+                    currentServerUrl
                 ),
                 allowSameVersion = isReinstallMarkerValid(
                     marker = reinstallMarker,
                     currentVersionCode = currentCode,
-                    currentUrl = OtaUpdater.validateOtaUrl(otaUrlInput),
+                    currentUrl = currentServerUrl,
                     nowMillis = System.currentTimeMillis()
                 )
             )
@@ -582,9 +565,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
                 OutlinedButton(
                     onClick = {
                         otaUrlInput = CockpitConfig.DEFAULT_OTA_URL
-                        urlError = false
-                        prefs.setOtaUrl(CockpitConfig.DEFAULT_OTA_URL)
-                        clearStaleServerResult(CockpitConfig.DEFAULT_OTA_URL)
+                        saveValidUrl()
                         statusTone = OtaStatusTone.INFO
                         statusMessage = "기본 OTA 주소로 복원했습니다."
                     },

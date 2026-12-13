@@ -181,6 +181,29 @@ class OtaUpdaterTest {
     }
 
     @Test
+    fun officialUpdatesKeepTheInstalledEdition() {
+        val official = CockpitConfig.DEFAULT_OTA_URL
+        assertEquals(official, OtaUpdater.updateSourceUrl(official, diagnosticBuild = false))
+        assertEquals(
+            OtaUpdater.DIAGNOSTIC_MANIFEST_URL,
+            OtaUpdater.updateSourceUrl(official, diagnosticBuild = true)
+        )
+    }
+
+    @Test
+    fun explicitOtaSourcesArePreservedForBothEditions() {
+        for (source in listOf(
+            OtaUpdater.DIAGNOSTIC_MANIFEST_URL,
+            "https://example.com/version.json",
+            "https://example.com/dudufix.apk",
+            null
+        )) {
+            assertEquals(source, OtaUpdater.updateSourceUrl(source, diagnosticBuild = false))
+            assertEquals(source, OtaUpdater.updateSourceUrl(source, diagnosticBuild = true))
+        }
+    }
+
+    @Test
     fun diagnosticOtaAllowsSwitchingAtTheSameVersionCode() {
         val diagnostic = OtaReleaseInfo(
             versionCode = 13L,
