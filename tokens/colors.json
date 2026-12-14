@@ -132,6 +132,11 @@
     "pane": {
       "media-bg": { "$type": "color", "$value": "{semantic.surface.card}" },
       "map-bg":   { "$type": "color", "$value": "{semantic.surface.raised}" }
+    },
+    "qr": {
+      "bg":     { "$type": "color", "$value": "{primitive.white}" },
+      "fg":     { "$type": "color", "$value": "{primitive.gray.950}" },
+      "border": { "$type": "color", "$value": "{semantic.border.strong}" }
     }
   },
   "dark": {

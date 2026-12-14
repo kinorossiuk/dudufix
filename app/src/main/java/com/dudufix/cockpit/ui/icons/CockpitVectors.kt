@@ -164,6 +164,40 @@ object CockpitVectors {
         }
     }
 
+    val QrCode: ImageVector by lazy {
+        lineIcon("QrCode") {
+            moveTo(3f, 3f)
+            horizontalLineTo(10f)
+            verticalLineTo(10f)
+            horizontalLineTo(3f)
+            close()
+            moveTo(14f, 3f)
+            horizontalLineTo(21f)
+            verticalLineTo(10f)
+            horizontalLineTo(14f)
+            close()
+            moveTo(3f, 14f)
+            horizontalLineTo(10f)
+            verticalLineTo(21f)
+            horizontalLineTo(3f)
+            close()
+            moveTo(14f, 14f)
+            horizontalLineTo(17f)
+            verticalLineTo(17f)
+            horizontalLineTo(14f)
+            close()
+            moveTo(18f, 18f)
+            horizontalLineTo(21f)
+            verticalLineTo(21f)
+            horizontalLineTo(18f)
+            close()
+            moveTo(18f, 14f)
+            horizontalLineTo(21f)
+            moveTo(14f, 18f)
+            verticalLineTo(21f)
+        }
+    }
+
     private fun lineIcon(
         name: String,
         draw: PathBuilder.() -> Unit

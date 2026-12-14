@@ -138,9 +138,11 @@ fun CockpitScreen(
         }
     }
 
-    val overlayGranted = remember(resumeVersion) { Settings.canDrawOverlays(context) }
-    val btGranted = remember(resumeVersion) { ObdCoolantManager.hasBluetoothPermissions(context) }
-    val locationGranted = remember(resumeVersion) { WeatherRepository.hasLocationPermission(context) }
+    var adbPermissionTick by remember { mutableStateOf(0) }
+    val permissionRefreshKey = resumeVersion + adbPermissionTick
+    val overlayGranted = remember(permissionRefreshKey) { Settings.canDrawOverlays(context) }
+    val btGranted = remember(permissionRefreshKey) { ObdCoolantManager.hasBluetoothPermissions(context) }
+    val locationGranted = remember(permissionRefreshKey) { WeatherRepository.hasLocationPermission(context) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = tokens.surfacePage) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -159,7 +161,7 @@ fun CockpitScreen(
                         isWide = isWide,
                         openTestSettings = openTestSettings,
                         splitResult = splitResult,
-                        resumeVersion = resumeVersion,
+                        resumeVersion = permissionRefreshKey,
                         obdState = obdState,
                         obdScanning = obdScanning,
                         discoveredDevices = discoveredDevices,
@@ -174,7 +176,16 @@ fun CockpitScreen(
                         onLaunchPip = onLaunchPip,
                         onConfigChanged = onConfigChanged,
                         onRequestPermissions = onRequestPermissions,
-                        onRequestDisconnectObd = { showDisconnectDialog = true }
+                        onRequestDisconnectObd = { showDisconnectDialog = true },
+                        onAdbPermissionsChanged = {
+                            adbPermissionTick++
+                            val needsOverlay = config.hudEnabled ||
+                                config.nightDimmerPercent > 0 ||
+                                config.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
+                            if (Settings.canDrawOverlays(context) && needsOverlay) {
+                                DudufixHudOverlayService.startOrUpdate(context)
+                            }
+                        }
                     )
                 }
             } else if (splitResult !is SplitLaunchResult.Requested || hasWindowFocus) {
@@ -416,7 +427,8 @@ private fun DiagnosticsAndSettingsPanel(
     onLaunchPip: () -> Unit,
     onConfigChanged: (CockpitConfig) -> Unit,
     onRequestPermissions: () -> Unit,
-    onRequestDisconnectObd: () -> Unit
+    onRequestDisconnectObd: () -> Unit,
+    onAdbPermissionsChanged: () -> Unit
 ) {
     val context = LocalContext.current
     val tokens = LocalDsTokens.current
@@ -1194,6 +1206,7 @@ private fun DiagnosticsAndSettingsPanel(
                     val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
                     val shareScope = rememberCoroutineScope()
                     var adbShareStatus by remember { mutableStateOf<String?>(null) }
+                    var showAdbQrDialog by rememberSaveable { mutableStateOf(false) }
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(tokens.space2),
@@ -1294,7 +1307,7 @@ private fun DiagnosticsAndSettingsPanel(
                             text = if (secureSettingsGranted) {
                                 "접근성 자동복구 권한이 등록되어 있습니다."
                             } else {
-                                "접근성 자동복구 권한을 등록하려면 헤드유닛에 ADB를 연결하고 복사한 명령을 터미널에서 실행하세요."
+                                "접근성 자동복구 권한을 등록하려면 QR 코드를 스캔하거나 명령을 복사해 무선 ADB·PC 터미널에서 실행하세요."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (secureSettingsGranted) tokens.successText else tokens.warningText
@@ -1305,6 +1318,14 @@ private fun DiagnosticsAndSettingsPanel(
                         verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
                         OutlinedButton(
+                            onClick = { showAdbQrDialog = true },
+                            modifier = Modifier.heightIn(min = tokens.controlLg),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+                        ) {
+                            SettingsActionIcon(CockpitVectors.QrCode)
+                            Text("ADB 명령 QR 보기", color = tokens.textPrimary)
+                        }
+                        OutlinedButton(
                             onClick = {
                                 val copied = runCatching {
                                     val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -1314,9 +1335,10 @@ private fun DiagnosticsAndSettingsPanel(
                                 }.getOrDefault(false)
                                 adbShareStatus = if (copied) "ADB 명령을 복사했습니다." else "ADB 명령을 복사하지 못했습니다."
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlLg)
+                            modifier = Modifier.heightIn(min = tokens.controlLg),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                         ) {
-                            Text("ADB 명령 복사")
+                            Text("ADB 명령 복사", color = tokens.textPrimary)
                         }
                         OutlinedButton(
                             onClick = {
@@ -1326,11 +1348,20 @@ private fun DiagnosticsAndSettingsPanel(
                                     )
                                 }
                             },
-                            modifier = Modifier.heightIn(min = tokens.controlLg)
+                            modifier = Modifier.heightIn(min = tokens.controlLg),
+                            border = BorderStroke(tokens.borderThin, tokens.borderStrong)
                         ) {
                             SettingsActionIcon(CockpitVectors.Bluetooth)
-                            Text("ADB 명령 보내기")
+                            Text("ADB 명령 보내기", color = tokens.textPrimary)
                         }
+                    }
+                    if (showAdbQrDialog) {
+                        AdbCommandQrDialog(
+                            initialPreset = AdbQrPreset.ACCESSIBILITY_SELF_HEAL,
+                            onDismiss = { showAdbQrDialog = false },
+                            onCommandCopied = { adbShareStatus = it },
+                            onPermissionsChanged = onAdbPermissionsChanged
+                        )
                     }
                     adbShareStatus?.let { Text(it, color = tokens.textSecondary) }
                     Text(

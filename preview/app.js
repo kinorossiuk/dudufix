@@ -309,6 +309,402 @@
     }
   });
 
+  const QR_ALIGN = {
+    1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
+    7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
+    11: [6, 30, 54], 12: [6, 32, 58], 13: [6, 34, 62], 14: [6, 26, 46, 66],
+    15: [6, 26, 48, 70]
+  };
+  const QR_EC_L = {
+    1: [7, 1], 2: [10, 1], 3: [15, 1], 4: [20, 1], 5: [26, 1],
+    6: [18, 2], 7: [20, 2], 8: [24, 2], 9: [30, 2], 10: [18, 4],
+    11: [20, 4], 12: [24, 4], 13: [26, 4], 14: [30, 4], 15: [22, 6]
+  };
+  const QR_TOTAL_CW = {
+    1: 26, 2: 44, 3: 70, 4: 100, 5: 134, 6: 172, 7: 196, 8: 242,
+    9: 292, 10: 346, 11: 404, 12: 466, 13: 532, 14: 581, 15: 655
+  };
+  const GF_EXP = new Uint8Array(512);
+  const GF_LOG = new Uint8Array(256);
+  {
+    let val = 1;
+    for (let i = 0; i < 255; i++) {
+      GF_EXP[i] = val;
+      GF_LOG[val] = i;
+      val <<= 1;
+      if (val & 0x100) val ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+  }
+  function gfMul(a, b) {
+    return a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]];
+  }
+  function rsGeneratorPoly(ecLen) {
+    let poly = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      const root = GF_EXP[i];
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], root);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+  function rsComputeEc(block, ecLen) {
+    const poly = rsGeneratorPoly(ecLen);
+    const rem = new Uint8Array(ecLen);
+    for (const byteVal of block) {
+      const factor = byteVal ^ rem[0];
+      for (let j = 0; j < ecLen - 1; j++) {
+        rem[j] = rem[j + 1] ^ gfMul(poly[j + 1], factor);
+      }
+      rem[ecLen - 1] = gfMul(poly[ecLen], factor);
+    }
+    return Array.from(rem);
+  }
+  function qrMaskPredicate(mask, y, x) {
+    switch (mask) {
+      case 0: return (y + x) % 2 === 0;
+      case 1: return y % 2 === 0;
+      case 2: return x % 3 === 0;
+      case 3: return (y + x) % 3 === 0;
+      case 4: return (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0;
+      case 5: return ((y * x) % 2) + ((y * x) % 3) === 0;
+      case 6: return (((y * x) % 2) + ((y * x) % 3)) % 2 === 0;
+      default: return (((y + x) % 2) + ((y * x) % 3)) % 2 === 0;
+    }
+  }
+  function writeQrFormatBits(grid, mask) {
+    const n = grid.length;
+    const data5 = (0b01 << 3) | mask;
+    let rem = data5 << 10;
+    for (let b = 14; b >= 10; b--) {
+      if (rem & (1 << b)) rem ^= 0x537 << (b - 10);
+    }
+    const formatBits = ((data5 << 10) | rem) ^ 0x5412;
+    const bit = pos => ((formatBits >>> pos) & 1) === 1;
+    const topLeftCoords = [
+      [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+      [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]
+    ];
+    for (let i = 0; i < 15; i++) {
+      const [x, y] = topLeftCoords[i];
+      grid[y][x] = bit(i);
+    }
+    for (let i = 0; i < 8; i++) grid[8][n - 1 - i] = bit(i);
+    for (let i = 8; i < 15; i++) grid[n - 15 + i][8] = bit(i);
+  }
+  function qrPenaltyScore(grid) {
+    const n = grid.length;
+    let penalty = 0;
+    let darkCount = 0;
+    function scoreLine(getCell) {
+      let runColor = getCell(0);
+      let runLen = 1;
+      for (let i = 1; i < n; i++) {
+        const c = getCell(i);
+        if (c === runColor) {
+          runLen++;
+        } else {
+          if (runLen >= 5) penalty += 3 + (runLen - 5);
+          runColor = c;
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) penalty += 3 + (runLen - 5);
+      for (let i = 0; i <= n - 11; i++) {
+        let p1 = true;
+        let p2 = true;
+        const pat1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+        const pat2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+        for (let k = 0; k < 11; k++) {
+          const v = getCell(i + k) ? 1 : 0;
+          if (v !== pat1[k]) p1 = false;
+          if (v !== pat2[k]) p2 = false;
+        }
+        if (p1) penalty += 40;
+        if (p2) penalty += 40;
+      }
+    }
+    for (let y = 0; y < n; y++) {
+      scoreLine(x => grid[y][x]);
+      for (let x = 0; x < n; x++) {
+        if (grid[y][x]) darkCount++;
+        if (y + 1 < n && x + 1 < n) {
+          const c = grid[y][x];
+          if (grid[y][x + 1] === c && grid[y + 1][x] === c && grid[y + 1][x + 1] === c) {
+            penalty += 3;
+          }
+        }
+      }
+    }
+    for (let x = 0; x < n; x++) scoreLine(y => grid[y][x]);
+    const percent = (darkCount * 100) / (n * n);
+    penalty += Math.floor(Math.abs(percent - 50) / 5) * 10;
+    return penalty;
+  }
+  function encodeQrCodeMatrix(text) {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    const needsUtf8Eci = bytes.some(b => b >= 0x80);
+    let version = 0;
+    let dataCw = 0;
+    let ecPerBlock = 0;
+    let numBlocks = 0;
+    for (let v = 1; v <= 15; v++) {
+      const [ec, blocks] = QR_EC_L[v];
+      const dcw = QR_TOTAL_CW[v] - ec * blocks;
+      const countBits = v <= 9 ? 8 : 16;
+      const neededBits = (needsUtf8Eci ? 12 : 0) + 4 + countBits + bytes.length * 8;
+      if (neededBits <= dcw * 8) {
+        version = v;
+        dataCw = dcw;
+        ecPerBlock = ec;
+        numBlocks = blocks;
+        break;
+      }
+    }
+    if (version === 0) throw new Error("QR payload exceeds version 15 capacity");
+    const bits = [];
+    function pushBits(value, len) {
+      for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+    }
+    if (needsUtf8Eci) {
+      pushBits(0b0111, 4);
+      pushBits(26, 8);
+    }
+    pushBits(0b0100, 4);
+    pushBits(bytes.length, version <= 9 ? 8 : 16);
+    for (const b of bytes) pushBits(b, 8);
+    const maxBits = dataCw * 8;
+    const term = Math.min(4, maxBits - bits.length);
+    for (let i = 0; i < term; i++) bits.push(0);
+    while (bits.length % 8 !== 0) bits.push(0);
+    const dataBytes = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let byteVal = 0;
+      for (let j = 0; j < 8; j++) byteVal = (byteVal << 1) | bits[i + j];
+      dataBytes.push(byteVal);
+    }
+    let padIdx = 0;
+    while (dataBytes.length < dataCw) {
+      dataBytes.push(padIdx++ % 2 === 0 ? 0xec : 0x11);
+    }
+    const g2Count = dataCw % numBlocks;
+    const g1Count = numBlocks - g2Count;
+    const shortLen = Math.floor(dataCw / numBlocks);
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    for (let b = 0; b < numBlocks; b++) {
+      const len = b < g1Count ? shortLen : shortLen + 1;
+      const blk = dataBytes.slice(offset, offset + len);
+      offset += len;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsComputeEc(blk, ecPerBlock));
+    }
+    const codewords = [];
+    const maxDataLen = shortLen + (g2Count > 0 ? 1 : 0);
+    for (let i = 0; i < maxDataLen; i++) {
+      for (const blk of dataBlocks) if (i < blk.length) codewords.push(blk[i]);
+    }
+    for (let i = 0; i < ecPerBlock; i++) {
+      for (const ec of ecBlocks) codewords.push(ec[i]);
+    }
+    const n = 17 + 4 * version;
+    const modules = Array.from({ length: n }, () => new Array(n).fill(false));
+    const isFunc = Array.from({ length: n }, () => new Array(n).fill(false));
+    function setFunc(x, y, dark) {
+      isFunc[y][x] = true;
+      modules[y][x] = dark;
+    }
+    for (const [ox, oy] of [[0, 0], [n - 7, 0], [0, n - 7]]) {
+      for (let dy = -1; dy <= 7; dy++) {
+        for (let dx = -1; dx <= 7; dx++) {
+          const x = ox + dx;
+          const y = oy + dy;
+          if (x < 0 || x >= n || y < 0 || y >= n) continue;
+          const inBox = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+          const dark = inBox && (
+            dx === 0 || dx === 6 || dy === 0 || dy === 6 ||
+            (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4)
+          );
+          setFunc(x, y, dark);
+        }
+      }
+    }
+    for (let i = 8; i < n - 8; i++) {
+      setFunc(i, 6, i % 2 === 0);
+      setFunc(6, i, i % 2 === 0);
+    }
+    const centers = QR_ALIGN[version];
+    for (const cy of centers) {
+      for (const cx of centers) {
+        if ((cx === 6 && cy === 6) || (cx === 6 && cy === n - 7) || (cx === n - 7 && cy === 6)) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            setFunc(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+          }
+        }
+      }
+    }
+    for (let i = 0; i <= 8; i++) {
+      if (i !== 6) {
+        setFunc(i, 8, false);
+        setFunc(8, i, false);
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      setFunc(n - 1 - i, 8, false);
+      setFunc(8, n - 1 - i, false);
+    }
+    setFunc(8, n - 8, true);
+    if (version >= 7) {
+      let rem = version << 12;
+      for (let b = 17; b >= 12; b--) {
+        if (rem & (1 << b)) rem ^= 0x1f25 << (b - 12);
+      }
+      const verBits = (version << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const dark = ((verBits >>> i) & 1) === 1;
+        const a = Math.floor(i / 3);
+        const b = i % 3;
+        setFunc(a, n - 11 + b, dark);
+        setFunc(n - 11 + b, a, dark);
+      }
+    }
+    let bitIdx = 0;
+    const totalBits = codewords.length * 8;
+    let upward = true;
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < n; step++) {
+        const y = upward ? n - 1 - step : step;
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          if (!isFunc[y][x]) {
+            const dark = bitIdx < totalBits
+              ? (((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) === 1)
+              : false;
+            modules[y][x] = dark;
+            bitIdx++;
+          }
+        }
+      }
+      upward = !upward;
+    }
+    let bestGrid = null;
+    let bestPenalty = Infinity;
+    for (let mask = 0; mask < 8; mask++) {
+      const candidate = modules.map((row, y) =>
+        row.map((val, x) => (!isFunc[y][x] && qrMaskPredicate(mask, y, x) ? !val : val))
+      );
+      writeQrFormatBits(candidate, mask);
+      const score = qrPenaltyScore(candidate);
+      if (score < bestPenalty) {
+        bestPenalty = score;
+        bestGrid = candidate;
+      }
+    }
+    return bestGrid;
+  }
+
+  const ADB_QR_PRESETS = {
+    accessibility: {
+      label: "접근성 자동복구",
+      desc: "절전·재부팅 후 접근성이 꺼질 때 Dudufix가 자동으로 복구하도록 WRITE_SECURE_SETTINGS 권한을 부여합니다.",
+      adb: "adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS",
+      shell: "pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS"
+    },
+    full: {
+      label: "FYT 초기 설정 일괄",
+      desc: "접근성 자동복구, 다른 앱 위에 표시, 배터리 예외, 자유창 PIP 활성화를 한 번에 적용합니다. 자유창을 처음 켠 경우 실행 후 헤드유닛을 재부팅하세요.",
+      adb: "adb shell \"pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS && appops set com.dudufix.cockpit SYSTEM_ALERT_WINDOW allow && dumpsys deviceidle whitelist +com.dudufix.cockpit && settings put global enable_freeform_support 1 && settings put global force_resizable_activities 1\"",
+      shell: "pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS && appops set com.dudufix.cockpit SYSTEM_ALERT_WINDOW allow && dumpsys deviceidle whitelist +com.dudufix.cockpit && settings put global enable_freeform_support 1 && settings put global force_resizable_activities 1"
+    },
+    github: {
+      label: "GitHub 토큰 등록",
+      desc: "스캔한 명령의 <여기에_GitHub_토큰_입력> 자리에 스마트폰의 Fine-Grained PAT를 붙여넣고 실행하면 헤드유닛에 바로 저장됩니다.",
+      adb: "adb shell am broadcast -n com.dudufix.cockpit/.receiver.AdbConfigReceiver -a com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN --es token \"<여기에_GitHub_토큰_입력>\"",
+      shell: "am broadcast -n com.dudufix.cockpit/.receiver.AdbConfigReceiver -a com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN --es token \"<여기에_GitHub_토큰_입력>\""
+    }
+  };
+
+  const adbQrDialog = document.getElementById("adb-qr-dialog");
+  const adbQrTriggerBtn = document.getElementById("adb-qr-preview");
+  const adbQrSvg = document.getElementById("adb-qr-svg");
+  const adbQrDesc = document.getElementById("adb-qr-preset-desc");
+  const adbQrCommandText = document.getElementById("adb-qr-command-text");
+  const adbQrStatus = document.getElementById("adb-qr-status");
+  const adbQrCopyBtn = document.getElementById("adb-qr-copy-btn");
+  const adbQrCloseBtn = document.getElementById("adb-qr-close-btn");
+  const qrPresetButtons = Array.from(document.querySelectorAll("[data-qr-preset]"));
+  const qrFormatButtons = Array.from(document.querySelectorAll("[data-qr-format]"));
+  let currentQrPreset = "accessibility";
+  let currentQrFormat = "adb";
+
+  function renderAdbQrDialog() {
+    const preset = ADB_QR_PRESETS[currentQrPreset] || ADB_QR_PRESETS.accessibility;
+    const cmd = currentQrFormat === "shell" ? preset.shell : preset.adb;
+    qrPresetButtons.forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.qrPreset === currentQrPreset));
+    });
+    qrFormatButtons.forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.qrFormat === currentQrFormat));
+    });
+    adbQrDesc.textContent = preset.desc;
+    adbQrCommandText.textContent = cmd;
+    adbQrSvg.setAttribute("aria-label", `${preset.label} ADB 명령 QR 코드`);
+    const grid = encodeQrCodeMatrix(cmd);
+    const quiet = 4;
+    const total = grid.length + quiet * 2;
+    let pathData = "";
+    for (let y = 0; y < grid.length; y++) {
+      for (let x = 0; x < grid.length; x++) {
+        if (grid[y][x]) pathData += `M${x + quiet} ${y + quiet}h1v1h-1z`;
+      }
+    }
+    adbQrSvg.setAttribute("viewBox", `0 0 ${total} ${total}`);
+    adbQrSvg.innerHTML = `<rect width="${total}" height="${total}" fill="var(--qr-bg)" /><path fill="var(--qr-fg)" d="${pathData}" />`;
+  }
+
+  qrPresetButtons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      currentQrPreset = btn.dataset.qrPreset;
+      adbQrStatus.textContent = "";
+      renderAdbQrDialog();
+    });
+  });
+  qrFormatButtons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      currentQrFormat = btn.dataset.qrFormat;
+      adbQrStatus.textContent = "";
+      renderAdbQrDialog();
+    });
+  });
+  adbQrTriggerBtn?.addEventListener("click", () => {
+    adbQrStatus.textContent = "";
+    renderAdbQrDialog();
+    adbQrDialog?.showModal();
+  });
+  adbQrCloseBtn?.addEventListener("click", () => {
+    adbQrDialog?.close();
+  });
+  adbQrDialog?.addEventListener("close", () => {
+    adbQrTriggerBtn?.focus();
+  });
+  adbQrCopyBtn?.addEventListener("click", async () => {
+    const cmd = adbQrCommandText.textContent;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      adbQrStatus.textContent = "현재 표시된 ADB 명령을 복사했습니다.";
+      permissionStatus.textContent = "ADB 명령을 복사했습니다.";
+    } catch {
+      adbQrStatus.textContent = cmd;
+    }
+  });
+
   const wakeWordForm = document.getElementById("wake-word-form");
   const wakeWordInput = document.getElementById("wake-word-input");
   const wakeWordResponse = document.getElementById("wake-word-response");

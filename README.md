@@ -15,7 +15,7 @@ GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있�
 1. APK를 내려받아 헤드유닛에 설치합니다. ADB를 쓰는 경우 다운로드한 APK가 있는 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행합니다.
 2. 앱 목록에서 **Dudufix 설정**을 엽니다. **PIP·실행 → PIP 배치 → HUD 권한 허용**에서 다른 앱 위에 표시를 허용합니다. **앱·권한 → 기기 권한·복구**에서 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켜고 OBD에 필요한 블루투스·위치 권한을 확인합니다.
 3. 자유창을 처음 켰거나 재부팅 안내가 나오면 헤드유닛을 완전히 재부팅합니다. 기본 설정에서는 **Dudufix Cockpit** 앱 아이콘으로 듀얼 PIP를 엽니다. 주행 화면에서 **설정**을 열거나 **PIP 재정렬**을 누를 수 있습니다.
-4. 절전 후 접근성이 꺼지는 FYT 기기는 PC나 무선 ADB에서 초기 설정 스크립트를 한 번 실행하면 앱이 접근성을 자동 복구할 수 있습니다. 스크립트는 오버레이·자유창 설정도 적용합니다. [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)
+4. 절전 후 접근성이 꺼지는 FYT 기기는 PC나 무선 ADB에서 초기 설정 스크립트를 한 번 실행하면 앱이 접근성을 자동 복구할 수 있습니다. 스크립트는 오버레이·자유창 설정도 적용합니다. **앱·권한 → 기기 권한·복구** 및 **로그 바로 전송 (GitHub)** 에서 ADB 설정 명령을 **QR 코드**로 띄워 스마트폰 무선 ADB나 PC로 스캔해 실행할 수도 있습니다. [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)
 
 ## 주행 기능 및 설정
 
@@ -55,4 +55,4 @@ GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있�
 
 `scripts/publish-github-ota.sh`는 게시 전에 APK 내부 버전과 `app/build.gradle.kts` 선언이 일치하는지 확인하고, 업로드가 끝난 뒤에만 릴리스를 공개합니다. 업로드가 중단되면 드래프트가 남아 같은 명령으로 재시도할 수 있습니다.
 
-현재 코드는 단위 테스트 156개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 네이버지도가 닫혀 있을 때의 자유창 PIP 실행과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)
+현재 코드는 단위 테스트 161개, Lint, Debug·Release 빌드를 통과했습니다. 배포 시 릴리스 워크플로가 서명 일치와 SHA-256을 확인합니다. 7862S에서 네이버지도가 닫혀 있을 때의 자유창 PIP 실행과 절전 복귀 동작은 실기기 확인이 남아 있습니다. [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)

@@ -86,6 +86,7 @@ internal fun PipDiagnosticsExportButton(failureMessage: String? = null) {
     var isUploading by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
+    var showTokenQrDialog by rememberSaveable { mutableStateOf(false) }
     var sendAfterTokenSave by rememberSaveable { mutableStateOf(false) }
 
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -229,13 +230,29 @@ internal fun PipDiagnosticsExportButton(failureMessage: String? = null) {
                     msg,
                     if (isError) UploadBannerTone.ERROR else UploadBannerTone.INFO
                 )
+            },
+            onOpenAdbQr = {
+                showTokenDialog = false
+                sendAfterTokenSave = false
+                showTokenQrDialog = true
             }
+        )
+    }
+
+    if (showTokenQrDialog) {
+        AdbCommandQrDialog(
+            initialPreset = AdbQrPreset.GITHUB_REPORT_TOKEN,
+            onDismiss = { showTokenQrDialog = false },
+            onCommandCopied = { banner = UploadBannerState(it, UploadBannerTone.INFO) }
         )
     }
 
     if (showExportDialog) {
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
+            containerColor = tokens.surfaceCard,
+            titleContentColor = tokens.textPrimary,
+            textContentColor = tokens.textSecondary,
             title = { Text("PIP 진단 로그 내보내기") },
             text = { Text("최근 PIP 실행 요청, 창 배치 결과와 기기 권한 상태를 저장하거나 공유할 수 있습니다.") },
             confirmButton = {
@@ -308,6 +325,7 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
     var tokenInput by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
     var isUploading by rememberSaveable { mutableStateOf(false) }
+    var showAdbQrDialog by rememberSaveable { mutableStateOf(false) }
     var banner by remember { mutableStateOf<UploadBannerState?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(tokens.space3)) {
@@ -335,7 +353,7 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
             )
             Text(
                 text = if (hasSavedToken) {
-                    "GitHub 토큰 등록됨 (${maskGitHubToken(savedToken)}) — PIP 실패 화면과 설정에서 원터치로 이슈를 전송할 수 있습니다."
+                    "GitHub 토큰 등록됨 (${maskGitHubToken(savedToken)}) · PIP 실패 화면과 설정에서 원터치로 이슈를 전송할 수 있습니다."
                 } else {
                     "GitHub Fine-Grained PAT를 한 번 등록하면 브라우저 로그인 없이 앱에서 바로 로그를 전송합니다."
                 },
@@ -430,6 +448,15 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
             ) {
                 Text("ADB 등록 명령 복사", color = tokens.textPrimary)
             }
+            OutlinedButton(
+                onClick = { showAdbQrDialog = true },
+                enabled = !isUploading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+            ) {
+                SettingsActionIcon(CockpitVectors.QrCode)
+                Text("ADB 등록 QR 보기", color = tokens.textPrimary)
+            }
             if (hasSavedToken) {
                 OutlinedButton(
                     onClick = {
@@ -488,6 +515,13 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
             }
         }
         banner?.let { UploadStatusCard(it) }
+        if (showAdbQrDialog) {
+            AdbCommandQrDialog(
+                initialPreset = AdbQrPreset.GITHUB_REPORT_TOKEN,
+                onDismiss = { showAdbQrDialog = false },
+                onCommandCopied = { banner = UploadBannerState(it, UploadBannerTone.INFO) }
+            )
+        }
     }
 }
 
@@ -500,7 +534,8 @@ private fun GitHubTokenDialog(
     onDismiss: () -> Unit,
     onSaveToken: (String) -> Unit,
     onDeleteToken: () -> Unit,
-    onStatusMessage: (String, Boolean) -> Unit
+    onStatusMessage: (String, Boolean) -> Unit,
+    onOpenAdbQr: () -> Unit
 ) {
     val context = LocalContext.current
     val tokens = LocalDsTokens.current
@@ -509,6 +544,9 @@ private fun GitHubTokenDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = tokens.surfaceCard,
+        titleContentColor = tokens.textPrimary,
+        textContentColor = tokens.textSecondary,
         title = { Text("GitHub 바로 전송 토큰 설정") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(tokens.space2)) {
@@ -561,6 +599,13 @@ private fun GitHubTokenDialog(
                         )
                     }) {
                         Text("ADB 명령 복사")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAdbQr,
+                        modifier = Modifier.heightIn(min = tokens.controlMd)
+                    ) {
+                        SettingsActionIcon(CockpitVectors.QrCode)
+                        Text("ADB 명령 QR")
                     }
                 }
             }

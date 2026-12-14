@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dudufix Cockpit 미리보기</title>
-  <link rel="stylesheet" href="./theme.css?v=1.0.30" />
+  <link rel="stylesheet" href="./theme.css?v=1.0.31" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -335,9 +335,10 @@
                   </div>
                   <p class="settings-hint" id="permission-status" role="status"></p>
                   <p class="settings-notice" data-tone="warning">
-                    접근성 자동복구 권한을 등록하려면 헤드유닛에 ADB를 연결하고 복사한 명령을 터미널에서 실행하세요.
+                    접근성 자동복구 권한을 등록하려면 QR 코드를 스캔하거나 명령을 복사해 무선 ADB·PC 터미널에서 실행하세요.
                   </p>
                   <div class="chip-row">
+                    <button type="button" class="btn btn-secondary" id="adb-qr-preview"><svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3" /></svg>ADB 명령 QR 보기</button>
                     <button type="button" class="btn btn-secondary" id="adb-copy-preview">ADB 명령 복사</button>
                     <button type="button" class="btn btn-secondary" id="adb-share-preview"><svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10-5 5V2l5 5L7 17" /></svg>ADB 명령 보내기</button>
                   </div>
@@ -348,7 +349,7 @@
                 <summary>앱 업데이트</summary>
                 <div class="settings-detail-body">
                   <form class="setting-block" id="ota-form" novalidate>
-                    <h3 class="setting-heading">설치 버전 1.0.30-fyt7862s (빌드 32)</h3>
+                    <h3 class="setting-heading">설치 버전 1.0.31-fyt7862s (빌드 33)</h3>
                     <div class="chip-row">
                       <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
                       <button type="button" class="btn btn-primary" id="ota-install-btn">업데이트 설치</button>
@@ -404,6 +405,31 @@
     </form>
   </dialog>
 
+  <dialog class="modal-card qr-modal-card" id="adb-qr-dialog" aria-labelledby="adb-qr-dialog-title">
+    <h2 class="modal-title" id="adb-qr-dialog-title">ADB 설정 명령 QR 코드</h2>
+    <div class="qr-control-group">
+      <div class="chip-row" role="group" aria-label="ADB 명령 종류">
+        <button type="button" class="btn btn-secondary" data-qr-preset="accessibility" aria-pressed="true">접근성 자동복구</button>
+        <button type="button" class="btn btn-secondary" data-qr-preset="full" aria-pressed="false">FYT 초기 설정 일괄</button>
+        <button type="button" class="btn btn-secondary" data-qr-preset="github" aria-pressed="false">GitHub 토큰 등록</button>
+      </div>
+      <div class="chip-row" role="group" aria-label="실행 환경 형식">
+        <button type="button" class="btn btn-secondary" data-qr-format="adb" aria-pressed="true">PC·터미널 (adb shell)</button>
+        <button type="button" class="btn btn-secondary" data-qr-format="shell" aria-pressed="false">스마트폰 ADB 셸 (명령만)</button>
+      </div>
+    </div>
+    <p class="modal-body" id="adb-qr-preset-desc"></p>
+    <div class="qr-code-frame">
+      <svg id="adb-qr-svg" class="qr-code-svg" role="img" aria-label="선택한 ADB 설정 명령 QR 코드" viewBox="0 0 37 37" shape-rendering="crispEdges" focusable="false"></svg>
+    </div>
+    <pre class="qr-command-code" id="adb-qr-command-text"></pre>
+    <p class="settings-hint" id="adb-qr-status" role="status"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-secondary" id="adb-qr-close-btn">닫기</button>
+      <button type="button" class="btn btn-primary" id="adb-qr-copy-btn">명령 복사</button>
+    </div>
+  </dialog>
+
   <div class="modal-backdrop" id="disconnect-modal" role="dialog" aria-modal="true" aria-labelledby="disconnect-modal-title" hidden>
     <div class="modal-card">
       <h2 class="modal-title" id="disconnect-modal-title">OBD 연결을 해제하시겠습니까?</h2>
@@ -415,6 +441,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.30"></script>
+  <script src="./app.js?v=1.0.31"></script>
 </body>
 </html>

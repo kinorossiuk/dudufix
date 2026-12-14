@@ -13,7 +13,9 @@
     "xl": { "$type": "dimension", "$value": "32px" }
   },
   "layout": {
-    "settings-nav-width": { "$type": "dimension", "$value": "176px" }
+    "settings-nav-width": { "$type": "dimension", "$value": "176px" },
+    "qr-box-size": { "$type": "dimension", "$value": "200px" },
+    "qr-modal-max-width": { "$type": "dimension", "$value": "540px" }
   },
   "screen": {
     "media-max-block": { "$type": "dimension", "$value": "60vh" },
