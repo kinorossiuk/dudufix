@@ -59,6 +59,7 @@ import com.dudufix.cockpit.service.shouldKeepOverlayBlockedOnServiceStart
 import com.dudufix.cockpit.service.shouldStartWithOverlayBlocked
 import com.dudufix.cockpit.service.isSystemOverlayExemptPackage
 import com.dudufix.cockpit.service.isAnyWindowInExpectedPane
+import com.dudufix.cockpit.service.isSystemSplitPane
 import com.dudufix.cockpit.service.isSystemSplitTransitionComplete
 import com.dudufix.cockpit.service.mergePendingWakeLaunch
 import com.dudufix.cockpit.service.needsFreeformRelayout
@@ -523,6 +524,7 @@ class ReviewRegressionTest {
                 second = reversedRight,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = false
             )
         )
@@ -532,6 +534,7 @@ class ReviewRegressionTest {
                 second = reversedRight,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = true
             )
         )
@@ -541,6 +544,7 @@ class ReviewRegressionTest {
                 second = reversedRight,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = false
             )
         )
@@ -602,7 +606,8 @@ class ReviewRegressionTest {
             selectSplitWindowRect(
                 candidates = listOf(fullscreen, splitPane),
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                crossExtent = 662
             )
         )
         assertEquals(
@@ -610,7 +615,8 @@ class ReviewRegressionTest {
             selectSplitWindowRect(
                 candidates = listOf(dialog, splitPane),
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                crossExtent = 662
             )
         )
         assertEquals(
@@ -618,7 +624,83 @@ class ReviewRegressionTest {
             selectSplitWindowRect(
                 candidates = listOf(fullscreen),
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                crossExtent = 662
+            )
+        )
+    }
+
+    @Test
+    fun systemSplitRejectsCenteredSmallWindow() {
+        val fullscreen = FreeformWindowRect(0, 0, 1280, 662)
+        val small = FreeformWindowRect(458, 151, 758, 449)
+        val selected = selectSplitWindowRect(listOf(fullscreen, small), true, 1280, 662)
+        assertEquals(fullscreen, selected)
+        assertEquals(small, selectSplitWindowRect(listOf(small), true, 1280, 662))
+        assertFalse(isSystemSplitPane(small, true, 1280, 662))
+        assertFalse(isSystemSplitPane(selected!!, true, 1280, 662))
+        assertFalse(isSystemSplitTransitionComplete(selected, null, true, 1280, 662, false))
+    }
+
+    @Test
+    fun systemSplitRejectsDisjointPanes() {
+        val first = FreeformWindowRect(100, 100, 580, 320)
+        val second = FreeformWindowRect(620, 362, 1180, 582)
+        assertFalse(areSystemSplitPanes(first, second, true, 1280, 662))
+        assertFalse(areTwoSystemSplitPanes(second, first, true, 1280, 662))
+        assertFalse(shouldAcceptFallbackReversedSystemSplit(second, first, true, 1280, 662, false))
+        val snapshot = FreeformWindowSnapshot("map", mapOf("music" to first, "map" to second))
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 500, 636, 662),
+            "map" to FreeformWindowRect(644, 500, 1280, 662)
+        )
+        assertFalse(isAlreadySystemSplitLayout(snapshot, expected, true, 1280, 662, lastLaunchWasSystemSplit = true))
+    }
+
+    @Test
+    fun systemSplitValidatesEdgesCrossAxisAndOverlapInBothOrientations() {
+        val narrow = FreeformWindowRect(0, 0, 220, 662)
+        val other = FreeformWindowRect(228, 0, 1280, 662)
+        val popup = FreeformWindowRect(0, 100, 220, 400)
+        val fullscreen = FreeformWindowRect(0, 0, 1280, 662)
+        assertTrue(isSystemSplitPane(narrow, true, 1280, 662))
+        assertTrue(areSystemSplitPanes(narrow, other, true, 1280, 662))
+        assertEquals(narrow, selectSplitWindowRect(listOf(fullscreen, popup, narrow), true, 1280, 662))
+        assertFalse(isSystemSplitPane(popup, true, 1280, 662))
+        assertFalse(isSystemSplitPane(FreeformWindowRect(300, 0, 900, 662), true, 1280, 662))
+        assertFalse(isSystemSplitPane(narrow, true, 0, 662))
+
+        val left = FreeformWindowRect(20, 0, 636, 530)
+        val right = FreeformWindowRect(644, 132, 1255, 662)
+        assertTrue(isSystemSplitPane(left, true, 1280, 662))
+        assertTrue(isSystemSplitPane(right, true, 1280, 662))
+        assertFalse(areSystemSplitPanes(left, right, true, 1280, 662))
+        assertFalse(areTwoSystemSplitPanes(right, left, true, 1280, 662))
+        assertFalse(isSystemSplitTransitionComplete(left, right, true, 1280, 662, false))
+        assertFalse(shouldAcceptFallbackReversedSystemSplit(right, left, true, 1280, 662, false))
+        val snapshot = FreeformWindowSnapshot("map", mapOf("music" to left, "map" to right))
+        val expected = mapOf(
+            "music" to FreeformWindowRect(0, 200, 636, 662),
+            "map" to FreeformWindowRect(644, 200, 1280, 662)
+        )
+        assertFalse(isAlreadySystemSplitLayout(snapshot, expected, true, 1280, 662, lastLaunchWasSystemSplit = true))
+
+        val top = FreeformWindowRect(24, 24, 696, 636)
+        val bottom = FreeformWindowRect(24, 644, 696, 1240)
+        assertTrue(areSystemSplitPanes(top, bottom, false, 1280, 720))
+        assertTrue(areTwoSystemSplitPanes(bottom, top, false, 1280, 720))
+        assertFalse(isSystemSplitPane(FreeformWindowRect(200, 300, 500, 700), false, 1280, 720))
+        val shiftedTop = FreeformWindowRect(0, 24, 576, 636)
+        val shiftedBottom = FreeformWindowRect(144, 644, 720, 1240)
+        assertTrue(isSystemSplitPane(shiftedTop, false, 1280, 720))
+        assertTrue(isSystemSplitPane(shiftedBottom, false, 1280, 720))
+        assertFalse(areTwoSystemSplitPanes(shiftedTop, shiftedBottom, false, 1280, 720))
+
+        assertTrue(
+            areSystemSplitPanes(
+                FreeformWindowRect(0, 48, 954, 1008),
+                FreeformWindowRect(966, 48, 1920, 1008),
+                true, 1920, 1080
             )
         )
     }
@@ -1427,9 +1509,9 @@ class ReviewRegressionTest {
             visibleBoundsByPackage = freeformLayout
         )
         // Pane extents alone look split-like (the original misclassification)...
-        assertTrue(areTwoSystemSplitPanes(freeformLayout["music"], freeformLayout["map"], true, 1280))
+        assertTrue(areTwoSystemSplitPanes(freeformLayout["music"], freeformLayout["map"], true, 1280, 720))
         // ...but the 46 dp top-menu gap keeps freeform PIP out of the split check.
-        assertFalse(isAlreadySystemSplitLayout(freeformSnapshot, freeformLayout, isLandscape = true, splitExtent = 1280))
+        assertFalse(isAlreadySystemSplitLayout(freeformSnapshot, freeformLayout, isLandscape = true, splitExtent = 1280, crossExtent = 720))
 
         // Only one pane pushed up (24) while the other keeps the freeform top
         // (70): a broken freeform pair, still not a system split.
@@ -1442,7 +1524,8 @@ class ReviewRegressionTest {
                 FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = mixedTops),
                 freeformLayout,
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                crossExtent = 720
             )
         )
 
@@ -1458,7 +1541,8 @@ class ReviewRegressionTest {
                 FreeformWindowSnapshot(focusedPackage = "map", visibleBoundsByPackage = bothPushedUp),
                 freeformLayout,
                 isLandscape = true,
-                splitExtent = 1280
+                splitExtent = 1280,
+                crossExtent = 720
             )
         )
         assertFalse(
@@ -1467,6 +1551,7 @@ class ReviewRegressionTest {
                 freeformLayout,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 lastLaunchWasSystemSplit = true,
                 freeformChromeDetected = true
             )
@@ -1482,6 +1567,7 @@ class ReviewRegressionTest {
                 freeformLayout,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 lastLaunchWasSystemSplit = true
             )
         )
@@ -1492,17 +1578,17 @@ class ReviewRegressionTest {
         val left = FreeformWindowRect(0, 24, 636, 672)
         val right = FreeformWindowRect(644, 24, 1280, 672)
         val fullscreen = FreeformWindowRect(0, 24, 1280, 672)
-        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
-        assertFalse(areSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280))
-        assertFalse(areSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280))
-        assertFalse(areSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280))
+        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertFalse(areSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertFalse(areSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertFalse(areSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280, crossExtent = 720))
 
         // Before re-entering split the physical order is irrelevant: an
         // already-open split must be accepted instead of toggled closed.
-        assertTrue(areTwoSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
-        assertTrue(areTwoSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280))
-        assertFalse(areTwoSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280))
-        assertFalse(areTwoSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280))
+        assertTrue(areTwoSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertTrue(areTwoSystemSplitPanes(right, left, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertFalse(areTwoSystemSplitPanes(left, fullscreen, isLandscape = true, splitExtent = 1280, crossExtent = 720))
+        assertFalse(areTwoSystemSplitPanes(left, null, isLandscape = true, splitExtent = 1280, crossExtent = 720))
     }
 
     @Test
@@ -1647,13 +1733,14 @@ class ReviewRegressionTest {
         val left = FreeformWindowRect(0, 24, 639, 720)
         val right = FreeformWindowRect(641, 24, 1280, 720)
         // Bounds alone look like a system split...
-        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280))
+        assertTrue(areSystemSplitPanes(left, right, isLandscape = true, splitExtent = 1280, crossExtent = 720))
         assertTrue(
             isSystemSplitTransitionComplete(
                 left,
                 right,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = false
             )
         )
@@ -1664,6 +1751,7 @@ class ReviewRegressionTest {
                 right,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = true
             )
         )
@@ -1673,6 +1761,7 @@ class ReviewRegressionTest {
                 right,
                 isLandscape = true,
                 splitExtent = 1280,
+                crossExtent = 720,
                 freeformChromeDetected = false
             )
         )
@@ -1798,10 +1887,10 @@ class ReviewRegressionTest {
     fun portraitSystemSplitIsDetectedInEitherPaneOrder() {
         val top = FreeformWindowRect(0, 24, 720, 636)
         val bottom = FreeformWindowRect(0, 644, 720, 1280)
-        assertTrue(areTwoSystemSplitPanes(top, bottom, isLandscape = false, splitExtent = 1280))
-        assertTrue(areTwoSystemSplitPanes(bottom, top, isLandscape = false, splitExtent = 1280))
+        assertTrue(areTwoSystemSplitPanes(top, bottom, isLandscape = false, splitExtent = 1280, crossExtent = 720))
+        assertTrue(areTwoSystemSplitPanes(bottom, top, isLandscape = false, splitExtent = 1280, crossExtent = 720))
         // The same stacked geometry is not a landscape split.
-        assertFalse(areTwoSystemSplitPanes(top, bottom, isLandscape = true, splitExtent = 1280))
+        assertFalse(areTwoSystemSplitPanes(top, bottom, isLandscape = true, splitExtent = 1280, crossExtent = 720))
     }
 
     @Test
@@ -1825,6 +1914,7 @@ class ReviewRegressionTest {
                 expectedFreeform = expected,
                 isLandscape = false,
                 splitExtent = 1280,
+                crossExtent = 720,
                 lastLaunchWasSystemSplit = true
             )
         )
@@ -1836,6 +1926,7 @@ class ReviewRegressionTest {
                 expectedFreeform = expected,
                 isLandscape = false,
                 splitExtent = 1280,
+                crossExtent = 720,
                 lastLaunchWasSystemSplit = true
             )
         )

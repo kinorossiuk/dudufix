@@ -93,12 +93,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onCloseSettings = { layoutChanged ->
                         if (layoutChanged || prefs.load().autoLaunchOnAppOpen) {
-                            launchPip()
+                            launchPip(if (layoutChanged) CockpitPipRequest.EXPLICIT else CockpitPipRequest.SETTINGS_RETURN)
                         } else {
                             finish()
                         }
                     },
-                    onLaunchPip = ::launchPip,
+                    onLaunchPip = { launchPip() },
                     onConfigChanged = { updated ->
                         configState = updated
                         ObdCoolantManager.updateConfig(updated)
@@ -149,9 +149,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchPip() {
+    private fun launchPip(request: CockpitPipRequest = CockpitPipRequest.EXPLICIT) {
         showSettings = false
-        SplitScreenOrchestrator.launchDualSplit(this, forceResize = true)
+        if (request.preferExistingFreeform &&
+            configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP &&
+            !isInMultiWindowMode &&
+            SplitScreenOrchestrator.canMoveCockpitForExistingFreeform(this, configState)
+        ) {
+            if (moveTaskToBack(true)) DudufixHudOverlayService.setCockpitVisible(false)
+        }
+        SplitScreenOrchestrator.launchDualSplit(
+            this,
+            forceResize = true,
+            preferExistingFreeform = request.preferExistingFreeform
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -183,7 +194,7 @@ class MainActivity : ComponentActivity() {
         }
         if (pendingAutoLaunchOnOpen) {
             pendingAutoLaunchOnOpen = false
-            launchPip()
+            launchPip(CockpitPipRequest.AUTO_ENTRY)
         }
     }
 
@@ -235,6 +246,10 @@ class MainActivity : ComponentActivity() {
 }
 
 internal enum class CockpitEntry { PIP, SETTINGS, PIP_STATUS }
+
+internal enum class CockpitPipRequest(val preferExistingFreeform: Boolean) {
+    AUTO_ENTRY(true), SETTINGS_RETURN(true), EXPLICIT(false)
+}
 
 internal fun resolveCockpitEntry(action: String?, openedSettingsAlias: Boolean, autoLaunchPip: Boolean): CockpitEntry =
     when {

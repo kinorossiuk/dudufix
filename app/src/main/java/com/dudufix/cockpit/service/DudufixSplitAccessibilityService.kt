@@ -269,31 +269,47 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
      * caption, so this distinguishes the app's own freeform PIP pair from a
      * real split even when their screen bounds look identical.
      */
-    internal fun hasFreeformWindowChrome(targetPackages: Set<String>): Boolean {
-        if (targetPackages.isEmpty()) return false
+    internal fun hasFreeformWindowChrome(targetPackages: Set<String>): Boolean =
+        freeformWindowChromePackages(targetPackages).isNotEmpty()
+
+    internal fun freeformWindowChromePackages(
+        targetPackages: Set<String>,
+        expectedByPackage: Map<String, FreeformWindowRect>? = null
+    ): Set<String> {
+        if (targetPackages.isEmpty()) return emptySet()
         return runCatching {
-            val interactiveWindows = windows ?: return@runCatching false
+            val interactiveWindows = windows ?: return@runCatching emptySet()
+            val result = mutableSetOf<String>()
             for (window in interactiveWindows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val root = window.root ?: continue
                 try {
                     val pkg = root.packageName?.toString() ?: continue
                     if (pkg !in targetPackages) continue
+                    if (expectedByPackage != null) {
+                        val expected = expectedByPackage[pkg] ?: continue
+                        val bounds = readFreeformWindowBounds(window, root, expected)
+                        val snapshot = FreeformWindowSnapshot(
+                            null,
+                            mapOf(pkg to bounds.selected)
+                        )
+                        if (!matchesFreeformPaneGeometry(snapshot, pkg, expected)) continue
+                    }
                     val closeNodes = root.findAccessibilityNodeInfosByViewId("android:id/close_window")
                     if (!closeNodes.isNullOrEmpty()) {
                         for (node in closeNodes) {
                             @Suppress("DEPRECATION")
                             node.recycle()
                         }
-                        return@runCatching true
+                        result.add(pkg)
                     }
                 } finally {
                     @Suppress("DEPRECATION")
                     root.recycle()
                 }
             }
-            false
-        }.getOrDefault(false)
+            result
+        }.getOrDefault(emptySet())
     }
 
     private suspend fun dispatchTap(x: Float, y: Float): Boolean {
@@ -328,34 +344,45 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     internal fun captureFreeformWindowSnapshot(
         targetPackages: Set<String>,
         expectedByPackage: Map<String, FreeformWindowRect>? = null,
-        tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX
+        tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX,
+        includeDiagnostics: Boolean = false
     ): FreeformWindowSnapshot? {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching null
             var focusedPkg: String? = null
             val layeredByPkg = HashMap<String, MutableList<LayeredWindowRect>>(targetPackages.size)
-            val rect = Rect()
+            val allWindows = mutableListOf<LayeredWindowRect>()
+            val observations = mutableMapOf<String, MutableList<FreeformWindowBounds>>()
             for (window in interactiveWindows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                val root = window.root ?: continue
+                val root = window.root
+                if (root == null) {
+                    val rect = Rect()
+                    window.getBoundsInScreen(rect)
+                    if (!rect.isEmpty) {
+                        allWindows.add(LayeredWindowRect(window.layer, FreeformWindowRect(rect.left, rect.top, rect.right, rect.bottom)))
+                    }
+                    continue
+                }
                 try {
                     val pkg = root.packageName?.toString() ?: continue
                     if (focusedPkg == null && window.isFocused) {
                         focusedPkg = pkg
                     }
+                    val bounds = readFreeformWindowBounds(window, root, expectedByPackage?.get(pkg))
+                    if (bounds.raw.right <= bounds.raw.left || bounds.raw.bottom <= bounds.raw.top) continue
+                    if (includeDiagnostics && pkg in targetPackages) {
+                        observations.getOrPut(pkg) { mutableListOf() }.add(bounds.copy(layer = window.layer))
+                    }
+                    val candidate = LayeredWindowRect(
+                        layer = window.layer,
+                        rect = bounds.selected,
+                        packageName = pkg
+                    )
+                    allWindows.add(candidate)
                     if (pkg in targetPackages) {
-                        window.getBoundsInScreen(rect)
-                        if (rect.isEmpty) continue
                         layeredByPkg.getOrPut(pkg) { mutableListOf() }.add(
-                            LayeredWindowRect(
-                                layer = window.layer,
-                                rect = FreeformWindowRect(
-                                    left = rect.left,
-                                    top = rect.top,
-                                    right = rect.right,
-                                    bottom = rect.bottom
-                                )
-                            )
+                            candidate
                         )
                     }
                 } finally {
@@ -368,9 +395,16 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                 val selected = selectBestLayeredWindowRect(candidates, expectedByPackage?.get(pkg), tolerancePx)
                 if (selected != null) boundsByPkg[pkg] = selected
             }
+            val obscured = layeredByPkg.mapNotNull { (pkg, candidates) ->
+                val selected = boundsByPkg[pkg] ?: return@mapNotNull null
+                val layer = candidates.filter { it.rect == selected }.maxOf { it.layer }
+                pkg.takeIf { isFreeformPaneObscured(selected, layer, allWindows, pkg) }
+            }.toSet()
             FreeformWindowSnapshot(
                 focusedPackage = focusedPkg,
-                visibleBoundsByPackage = boundsByPkg
+                visibleBoundsByPackage = boundsByPkg,
+                obscuredPackages = obscured,
+                windowBounds = observations
             )
         }.getOrNull()
     }
@@ -378,7 +412,8 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     internal fun captureSystemSplitWindowSnapshot(
         targetPackages: Set<String>,
         isLandscape: Boolean,
-        splitExtent: Int
+        splitExtent: Int,
+        crossExtent: Int
     ): FreeformWindowSnapshot? {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching null
@@ -412,7 +447,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             }
             val boundsByPkg = HashMap<String, FreeformWindowRect>(rectsByPkg.size)
             for ((pkg, candidates) in rectsByPkg) {
-                val selected = selectSplitWindowRect(candidates, isLandscape, splitExtent)
+                val selected = selectSplitWindowRect(candidates, isLandscape, splitExtent, crossExtent)
                 if (selected != null) boundsByPkg[pkg] = selected
             }
             FreeformWindowSnapshot(
@@ -428,27 +463,22 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
      * which loses the correct pane when a fullscreen task of the same app is
      * also present.
      */
-    internal fun captureAllWindowBounds(targetPackages: Set<String>): Map<String, List<FreeformWindowRect>> {
+    internal fun captureAllWindowBounds(
+        targetPackages: Set<String>,
+        expectedByPackage: Map<String, FreeformWindowRect>? = null
+    ): Map<String, List<FreeformWindowRect>> {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching emptyMap()
             val boundsByPkg = HashMap<String, MutableList<FreeformWindowRect>>()
-            val rect = Rect()
             for (window in interactiveWindows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val root = window.root ?: continue
                 try {
                     val pkg = root.packageName?.toString() ?: continue
                     if (pkg !in targetPackages) continue
-                    window.getBoundsInScreen(rect)
-                    if (rect.isEmpty) continue
-                    boundsByPkg.getOrPut(pkg) { mutableListOf() }.add(
-                        FreeformWindowRect(
-                            left = rect.left,
-                            top = rect.top,
-                            right = rect.right,
-                            bottom = rect.bottom
-                        )
-                    )
+                    val bounds = readFreeformWindowBounds(window, root, expectedByPackage?.get(pkg)).selected
+                    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue
+                    boundsByPkg.getOrPut(pkg) { mutableListOf() }.add(bounds)
                 } finally {
                     @Suppress("DEPRECATION")
                     root.recycle()
@@ -456,6 +486,24 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
             }
             boundsByPkg
         }.getOrElse { emptyMap() }
+    }
+
+    private fun readFreeformWindowBounds(
+        window: AccessibilityWindowInfo,
+        root: AccessibilityNodeInfo,
+        expected: FreeformWindowRect?
+    ): FreeformWindowBounds {
+        val rawRect = Rect()
+        window.getBoundsInScreen(rawRect)
+        val raw = FreeformWindowRect(rawRect.left, rawRect.top, rawRect.right, rawRect.bottom)
+        val rootBounds = if (expected != null) {
+            runCatching {
+                val rect = Rect()
+                root.getBoundsInScreen(rect)
+                FreeformWindowRect(rect.left, rect.top, rect.right, rect.bottom)
+            }.onFailure { Log.w("DudufixA11y", "Could not read freeform root bounds", it) }.getOrNull()
+        } else null
+        return FreeformWindowBounds(raw, rootBounds, selectFreeformWindowBounds(raw, rootBounds, expected))
     }
 
     /**
@@ -497,13 +545,71 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
 
 internal data class FreeformWindowSnapshot(
     val focusedPackage: String?,
-    val visibleBoundsByPackage: Map<String, FreeformWindowRect>
+    val visibleBoundsByPackage: Map<String, FreeformWindowRect>,
+    val obscuredPackages: Set<String> = emptySet(),
+    val windowBounds: Map<String, List<FreeformWindowBounds>> = emptyMap()
 )
+
+internal data class FreeformWindowBounds(
+    val raw: FreeformWindowRect,
+    val root: FreeformWindowRect?,
+    val selected: FreeformWindowRect,
+    val layer: Int = 0
+)
+
+internal fun selectFreeformWindowBounds(
+    raw: FreeformWindowRect,
+    root: FreeformWindowRect?,
+    expected: FreeformWindowRect?
+): FreeformWindowRect {
+    if (root == null || expected == null) return raw
+    val width = raw.right.toLong() - raw.left
+    val height = raw.bottom.toLong() - raw.top
+    if (width <= 0 || height <= 0 ||
+        root.right.toLong() - root.left != width || root.bottom.toLong() - root.top != height
+    ) return raw
+    val dx = root.left.toLong() - raw.left
+    val dy = root.top.toLong() - raw.top
+    if (dx <= 0 || dx != dy) return raw
+    // Surface offsets can translate the accessibility frame without changing its size.
+    // Only prefer the root when it independently matches the requested pane.
+    fun matches(rect: FreeformWindowRect) =
+        !intrudesTopBar(rect, expected.top) &&
+            boundsRoughlyMatch(
+                rect.left, rect.top, rect.right, rect.bottom, expected,
+                FREEFORM_LAYOUT_TOLERANCE_PX, FREEFORM_TOUCHABLE_INSET_TOLERANCE_PX
+            )
+    return if (!matches(raw) && matches(root)) root else raw
+}
 
 internal data class LayeredWindowRect(
     val layer: Int,
-    val rect: FreeformWindowRect
+    val rect: FreeformWindowRect,
+    val packageName: String? = null
 )
+
+internal fun isFreeformPaneObscured(
+    pane: FreeformWindowRect,
+    layer: Int,
+    windows: List<LayeredWindowRect>,
+    packageName: String? = null
+): Boolean = windows.any {
+    it.layer > layer &&
+        !isContainedSmallOwnPopup(pane, packageName, it) &&
+        minOf(pane.right, it.rect.right) - maxOf(pane.left, it.rect.left) > FREEFORM_LAYOUT_TOLERANCE_PX &&
+        minOf(pane.bottom, it.rect.bottom) - maxOf(pane.top, it.rect.top) > FREEFORM_LAYOUT_TOLERANCE_PX
+}
+
+internal fun isContainedSmallOwnPopup(
+    pane: FreeformWindowRect,
+    packageName: String?,
+    window: LayeredWindowRect
+): Boolean {
+    if (packageName == null || packageName != window.packageName || !rectCovers(pane, window.rect)) return false
+    val area = (pane.right - pane.left).toLong() * (pane.bottom - pane.top)
+    val popupArea = (window.rect.right - window.rect.left).toLong() * (window.rect.bottom - window.rect.top)
+    return popupArea > 0 && popupArea * 2 < area
+}
 
 internal fun rectCovers(outer: FreeformWindowRect, inner: FreeformWindowRect): Boolean =
     outer.left <= inner.left &&
@@ -549,10 +655,11 @@ internal fun selectBestLayeredWindowRect(
 internal fun selectSplitWindowRect(
     candidates: List<FreeformWindowRect>,
     isLandscape: Boolean,
-    splitExtent: Int
+    splitExtent: Int,
+    crossExtent: Int
 ): FreeformWindowRect? {
     if (candidates.isEmpty()) return null
-    val splitSized = candidates.filter { isSystemSplitPane(it, isLandscape, splitExtent) }
+    val splitSized = candidates.filter { isSystemSplitPane(it, isLandscape, splitExtent, crossExtent) }
     return (splitSized.ifEmpty { candidates }).reduce(::selectPrimaryWindowRect)
 }
 
@@ -662,6 +769,7 @@ internal fun doesSnapshotMatchExpectedBounds(
 ): Boolean {
     if (expectedByPackage.isEmpty()) return true
     return expectedByPackage.all { (pkg, expected) ->
+        if (pkg in snapshot.obscuredPackages) return@all false
         val actual = snapshot.visibleBoundsByPackage[pkg] ?: return@all false
         !intrudesTopBar(actual, menuBottomPx = expected.top) &&
             boundsRoughlyMatch(

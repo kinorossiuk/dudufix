@@ -160,15 +160,20 @@ internal data class FreeformDeviceSettings(
 
 internal data class FreeformPreparation(val support: FreeformSupport, val settings: FreeformDeviceSettings)
 
-internal fun prepareFreeformSupport(context: Context): FreeformPreparation {
+internal fun readFreeformDeviceSettings(context: Context): FreeformDeviceSettings {
     val cr = context.contentResolver
-    val prefs = CockpitPreferences(context)
-    val bootCount = Settings.Global.getInt(cr, Settings.Global.BOOT_COUNT, -1)
-    val settings = FreeformDeviceSettings(
+    return FreeformDeviceSettings(
         advertised = context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT),
         enabled = Settings.Global.getInt(cr, "enable_freeform_support", 0) != 0,
         forceResizable = Settings.Global.getInt(cr, "force_resizable_activities", 0) != 0
     )
+}
+
+internal fun prepareFreeformSupport(context: Context): FreeformPreparation {
+    val cr = context.contentResolver
+    val prefs = CockpitPreferences(context)
+    val bootCount = Settings.Global.getInt(cr, Settings.Global.BOOT_COUNT, -1)
+    val settings = readFreeformDeviceSettings(context)
     val restartPending = bootCount >= 0 && prefs.freeformSettingsChangedOnBoot(bootCount)
     if (!restartPending && AccessibilitySelfHealer.hasWriteSecureSettings(context)) {
         val changed = settings.changesNeeded().map { key ->

@@ -302,7 +302,7 @@ class DudufixHudOverlayService : Service() {
 
         val layout = computeActiveFreeformPipLayout(
             context = uiContext(),
-            leftWeight = cfg.splitRatio.leftWeight
+            leftWeight = SplitScreenOrchestrator.activeFreeformWeight(uiContext(), cfg)
         )
         val expectedMap = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
         val snapshot = withContext(Dispatchers.Default) {
@@ -877,7 +877,7 @@ class DudufixHudOverlayService : Service() {
 
         val layout = computeActiveFreeformPipLayout(
             context = uiContext(),
-            leftWeight = cfg.splitRatio.leftWeight
+            leftWeight = SplitScreenOrchestrator.activeFreeformWeight(uiContext(), cfg)
         )
         val guardRect = computeSeamGuardRect(
             leftBounds = layout.leftBounds,

@@ -15,10 +15,12 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
+import android.widget.Toast
 import com.dudufix.cockpit.MainActivity
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.PipLaunchMode
+import com.dudufix.cockpit.data.SplitRatioPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -86,7 +88,6 @@ object SplitScreenOrchestrator {
     private const val INITIAL_BIND_POLL_ATTEMPTS = 6
     private const val REBIND_POLL_ATTEMPTS = 14
     private const val BOOT_SYSTEMUI_SETTLE_MILLIS = 1200L
-    private const val FREEFORM_FIRST_WINDOW_SETTLE_MILLIS = 800L
     private const val FREEFORM_PANE_TIMEOUT_MILLIS = 5000L
     private const val FREEFORM_COLD_START_TIMEOUT_MILLIS = 10_000L
     private const val FREEFORM_TOP_BAR_TIMEOUT_MILLIS = 5000L
@@ -109,6 +110,24 @@ object SplitScreenOrchestrator {
      */
     private val _freeformPipSessionActive = MutableStateFlow(false)
     val freeformPipSessionActiveFlow: StateFlow<Boolean> = _freeformPipSessionActive.asStateFlow()
+    @Volatile
+    private var retainedLayout: RetainedFreeformLayout? = null
+
+    internal fun activeFreeformWeight(context: Context, cfg: CockpitConfig): Float {
+        val retained = retainedLayout ?: return cfg.splitRatio.leftWeight
+        val left = resolveInstalledLeftPackage(context, cfg.leftPackage)
+        val right = resolveInstalledRightPackage(context, cfg.rightPackage)
+        if (cfg.pipLaunchMode != PipLaunchMode.FREEFORM_PIP ||
+            !retained.matches(
+                left, right, cfg.splitRatio,
+                computeActiveFreeformPipLayout(context, cfg.splitRatio.leftWeight)
+            )
+        ) {
+            retainedLayout = null
+            return cfg.splitRatio.leftWeight
+        }
+        return retained.ratio.leftWeight
+    }
 
     private var launchJob: Job? = null
     private var pipDiagnostics: PipDiagnostics? = null
@@ -140,8 +159,25 @@ object SplitScreenOrchestrator {
 
     fun isFreeformPipSessionActive(): Boolean = _freeformPipSessionActive.value
 
+    internal fun canMoveCockpitForExistingFreeform(context: Context, cfg: CockpitConfig): Boolean {
+        val settings = readFreeformDeviceSettings(context)
+        val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val restartPending = bootCount >= 0 && CockpitPreferences(context).freeformSettingsChangedOnBoot(bootCount)
+        val supportReadyWithoutChanges = settings.support(restartPending) == FreeformSupport.READY &&
+            (!AccessibilitySelfHealer.hasWriteSecureSettings(context) || settings.changesNeeded().isEmpty())
+        return canMoveCockpitForFreeform(
+            serviceConnected = DudufixSplitAccessibilityService.currentInstance() != null,
+            leftPackage = resolveInstalledLeftPackage(context, cfg.leftPackage),
+            rightPackage = resolveInstalledRightPackage(context, cfg.rightPackage),
+            overlayAllowed = Settings.canDrawOverlays(context),
+            supportReadyWithoutChanges = supportReadyWithoutChanges,
+            launchInProgress = launchGate.isLaunching()
+        )
+    }
+
     fun clearFreeformPipSession() {
         _freeformPipSessionActive.value = false
+        retainedLayout = null
     }
 
     /**
@@ -161,9 +197,13 @@ object SplitScreenOrchestrator {
      */
     fun leaveFreeformPipSession(homeFocus: Boolean) {
         _freeformPipSessionActive.value = false
-        val job = launchJob ?: return
-        if (!currentLaunchCancellable || !job.isActive) return
+        val job = launchJob
+        if (job == null || !currentLaunchCancellable || !job.isActive) {
+            retainedLayout = null
+            return
+        }
         if (!homeFocus) {
+            retainedLayout = null
             pendingRecoveryCancelJob?.cancel()
             pendingRecoveryCancelJob = null
             recoveryLeavePending = true
@@ -176,6 +216,7 @@ object SplitScreenOrchestrator {
         pendingRecoveryCancelJob = scope.launch {
             delay(RECOVERY_LEAVE_GRACE_MILLIS)
             if (job.isActive) {
+                retainedLayout = null
                 automaticLaunchCanceled = true
                 job.cancel()
             }
@@ -298,7 +339,8 @@ object SplitScreenOrchestrator {
         automatic: Boolean = false,
         forceResize: Boolean = false,
         cancellableRecovery: Boolean = false,
-        queueIfBusy: Boolean = false
+        queueIfBusy: Boolean = false,
+        preferExistingFreeform: Boolean = automatic
     ) {
         val appContext = context.applicationContext
         if (launchGate.isLaunching()) {
@@ -312,7 +354,8 @@ object SplitScreenOrchestrator {
                     waitForBootBinding = waitForBootBinding,
                     automatic = false,
                     forceResize = forceResize,
-                    cancellableRecovery = false
+                    cancellableRecovery = false,
+                    preferExistingFreeform = preferExistingFreeform
                 )
                 pendingWakeContext = appContext
                 launchJob?.cancel()
@@ -335,7 +378,8 @@ object SplitScreenOrchestrator {
                         waitForBootBinding = waitForBootBinding,
                         automatic = automatic,
                         forceResize = forceResize,
-                        cancellableRecovery = cancellableRecovery
+                        cancellableRecovery = cancellableRecovery,
+                        preferExistingFreeform = preferExistingFreeform
                     )
                 )
                 pendingWakeContext = appContext
@@ -357,9 +401,9 @@ object SplitScreenOrchestrator {
                 pipDiagnostics = PipDiagnostics.start(automatic)
                 pipDiagnostics?.record(
                     "Launch automatic=$automatic boot=$waitForBootBinding " +
-                        "wake=$queueIfBusy recovery=$cancellableRecovery forceResize=$forceResize"
+                        "wake=$queueIfBusy recovery=$cancellableRecovery forceResize=$forceResize preferExisting=$preferExistingFreeform"
                 )
-                requestDualSplit(appContext, waitForBootBinding, forceResize)
+                requestDualSplit(appContext, waitForBootBinding, forceResize, preferExistingFreeform)
             } catch (cancelled: CancellationException) {
                 wasCancelled = true
                 throw cancelled
@@ -402,7 +446,8 @@ object SplitScreenOrchestrator {
                         automatic = queued.automatic,
                         forceResize = queued.forceResize,
                         cancellableRecovery = queued.cancellableRecovery,
-                        queueIfBusy = queued.automatic && queued.cancellableRecovery.not()
+                        queueIfBusy = queued.automatic && queued.cancellableRecovery.not(),
+                        preferExistingFreeform = queued.preferExistingFreeform
                     )
                 }
             }
@@ -413,12 +458,13 @@ object SplitScreenOrchestrator {
     private suspend fun requestDualSplit(
         context: Context,
         waitForBootBinding: Boolean,
-        forceResize: Boolean
+        forceResize: Boolean,
+        preferExistingFreeform: Boolean
     ) {
         val appCtx = context.applicationContext
         // Any new launch starts from scratch; recovery is re-armed only after
         // the freeform pair actually reaches the finished state below.
-        clearFreeformPipSession()
+        _freeformPipSessionActive.value = false
         val cfg = CockpitPreferences(appCtx).load()
         val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage)
         val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage)
@@ -462,7 +508,7 @@ object SplitScreenOrchestrator {
 
         if (cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
             val preparation = prepareFreeformSupport(appCtx)
-            pipDiagnostics?.record("Freeform support: ${preparation.support} settingsBeforeLaunch=${preparation.settings}")
+            pipDiagnostics?.record("Freeform configuration (not proof of placement): ${preparation.support} settingsBeforeLaunch=${preparation.settings}")
             val error = when (preparation.support) {
                 FreeformSupport.READY -> null
                 FreeformSupport.RESTART_REQUIRED ->
@@ -477,8 +523,9 @@ object SplitScreenOrchestrator {
         }
 
         if (cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
-            launchFreeformDualPip(service, cfg, leftPkg, rightPkg, forceResize)
+            launchFreeformDualPip(service, cfg, leftPkg, rightPkg, forceResize, preferExistingFreeform)
         } else {
+            retainedLayout = null
             launchSystemSplit(service, cfg, leftPkg, rightPkg)
         }
     }
@@ -490,7 +537,7 @@ object SplitScreenOrchestrator {
             val cfg = CockpitPreferences(appCtx).load()
             val leftPkg = resolveInstalledLeftPackage(appCtx, cfg.leftPackage) ?: return@withContext null
             val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage) ?: return@withContext null
-            val layout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
+            val layout = computeActiveFreeformPipLayout(service, activeFreeformWeight(service, cfg))
             val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
             val targetBounds = expected[packageName] ?: return@withContext null
             if (!service.doVisibleWindowsMatchFreeformLayout(expected)) return@withContext null
@@ -524,8 +571,8 @@ object SplitScreenOrchestrator {
     ): Boolean {
         val expected = activeFreeformExpectedBounds(context, packageName) ?: return false
         val expectedPane = expected[packageName] ?: return false
-        val windows = service.captureAllWindowBounds(setOf(packageName))
-        return isAnyWindowInExpectedPane(windows, packageName, expectedPane)
+        val snapshot = service.captureFreeformWindowSnapshot(expected.keys, expected) ?: return false
+        return doesSnapshotMatchExpectedBounds(snapshot, mapOf(packageName to expectedPane))
     }
 
     private fun activeFreeformExpectedBounds(
@@ -540,7 +587,7 @@ object SplitScreenOrchestrator {
         val rightPkg = resolveInstalledRightPackage(appCtx, cfg.rightPackage) ?: return null
         if (packageName != leftPkg && packageName != rightPkg) return null
         val uiCtx = DudufixSplitAccessibilityService.currentInstance() ?: context
-        val layout = computeActiveFreeformPipLayout(uiCtx, cfg.splitRatio.leftWeight)
+        val layout = computeActiveFreeformPipLayout(uiCtx, activeFreeformWeight(uiCtx, cfg))
         return mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
     }
 
@@ -566,7 +613,8 @@ object SplitScreenOrchestrator {
         cfg: CockpitConfig,
         leftPkg: String,
         rightPkg: String,
-        forceResize: Boolean
+        forceResize: Boolean,
+        preferExisting: Boolean
     ) {
         val leftIntent = freeformLaunchIntent(service, leftPkg)
         val rightIntent = freeformLaunchIntent(service, rightPkg)
@@ -589,8 +637,50 @@ object SplitScreenOrchestrator {
                 Log.w(TAG, "Could not start the freeform top bar", it)
             }
 
-        val layout = computeActiveFreeformPipLayout(service, cfg.splitRatio.leftWeight)
-        val expected = mapOf(leftPkg to layout.leftBounds, rightPkg to layout.rightBounds)
+        val layouts = SplitRatioPreset.entries.associateWith {
+            computeActiveFreeformPipLayout(service, it.leftWeight)
+        }
+        val expectedByRatio = layouts.mapValues { (_, geometry) ->
+            mapOf(leftPkg to geometry.leftBounds, rightPkg to geometry.rightBounds)
+        }
+        if (preferExisting) {
+            val ownFocusCleared = awaitWindowLayout(1500L) {
+                withContext(Dispatchers.Default) {
+                    val focused = service.captureFreeformWindowSnapshot(setOf(leftPkg, rightPkg))?.focusedPackage
+                    focused != null && focused != service.packageName
+                }
+            }
+            pipDiagnostics?.record("Existing pair check: cockpit focus cleared=$ownFocusCleared")
+        }
+        val retainedWeight = activeFreeformWeight(service, cfg)
+        val trustedRatio = retainedLayout?.ratio
+        val existingSnapshots = withContext(Dispatchers.Default) {
+            expectedByRatio.mapValues { (_, panes) ->
+                service.captureFreeformWindowSnapshot(panes.keys, panes)
+                    ?: FreeformWindowSnapshot(null, emptyMap())
+            }
+        }
+        val chromeByRatio = withContext(Dispatchers.Default) {
+            expectedByRatio.mapValues { (_, panes) -> service.freeformWindowChromePackages(panes.keys, panes) }
+        }
+        val existingRatio = findExistingFreeformRatio(existingSnapshots, expectedByRatio, chromeByRatio, trustedRatio)
+        val obscuredOrUnverifiedRatio = findPotentialFreeformRatio(existingSnapshots, expectedByRatio)
+        if (existingRatio == null && obscuredOrUnverifiedRatio != null) {
+            pipDiagnostics?.record("Existing pair protected but not verifiable: ratio=$obscuredOrUnverifiedRatio chrome=$chromeByRatio windows=$existingSnapshots")
+            recordFreeformBoundsDiagnostics(service, expectedByRatio.getValue(obscuredOrUnverifiedRatio))
+            clearFreeformPipSession()
+            reportPreservedFreeformFailure(service, "기존 두 창의 가림 또는 자유창 여부를 확인하지 못해 배치를 변경하지 않았습니다. 다른 화면을 닫고 다시 확인하세요.")
+            return
+        }
+        val retainedRatio = SplitRatioPreset.entries.firstOrNull { it.leftWeight == retainedWeight }
+        val effectiveRatio = chooseFreeformRatio(preferExisting, cfg.splitRatio, existingRatio, retainedRatio)
+        val layout = layouts.getValue(effectiveRatio)
+        val expected = expectedByRatio.getValue(effectiveRatio)
+        val manualRatioChange = shouldAvoidManualResizeConflict(
+            Build.VERSION.SDK_INT, preferExisting, forceResize, existingRatio, effectiveRatio
+        )
+        val priorPanes = existingRatio?.let { existingSnapshots[it]?.visibleBoundsByPackage }.orEmpty()
+        pipDiagnostics?.record("Existing ratio=$existingRatio chrome=$chromeByRatio trusted=$trustedRatio effective=$effectiveRatio preferExisting=$preferExisting")
         val naverPackage = CockpitConfig.DEFAULT_RIGHT_PACKAGE
         val naverEntry = if (naverPackage in expected) naverMapMainIntent(service) else null
         val naverEntryResolved = naverEntry?.resolveActivity(service.packageManager) != null
@@ -605,50 +695,84 @@ object SplitScreenOrchestrator {
             "Pane entry: left=${leftInitial.action} right=${rightInitial.action} naverEntryResolved=$naverEntryResolved"
         )
         pipDiagnostics?.record("Freeform expected=$expected cockpitInMultiWindow=$cockpitInMultiWindow")
-        suspend fun requestInitialPane(packageName: String, intent: Intent): Boolean {
-            val snapshot = withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys, expected)
-            }
-            if (snapshot != null && canAcceptFreeformPanePlacement(snapshot, packageName, expected)) {
-                pipDiagnostics?.record("Initial $packageName already placed: ${snapshot.visibleBoundsByPackage}")
-                return false
-            }
-            pipDiagnostics?.record("Initial $packageName windows=${snapshot?.visibleBoundsByPackage}")
-            return requestPaneStart(service, packageName, intent, expected.getValue(packageName))
+        fun retainRatio(ratio: SplitRatioPreset) {
+            retainedLayout = RetainedFreeformLayout(leftPkg, rightPkg, cfg.splitRatio, layouts.getValue(cfg.splitRatio), ratio)
         }
         DudufixHudOverlayService.setTopBarTemporarilyHidden(true)
         try {
-            if (cockpitInMultiWindow && service.triggerSplitScreen()) {
+            if (existingRatio == null && cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
-            val pairPlaced = placeFreeformPair(
-                requestLeft = {
-                    if (requestInitialPane(leftPkg, leftInitial)) {
-                        // Give the first window a brief head start. A slow app
-                        // must not delay the request for the second pane.
-                        val visible = awaitWindowLayout(FREEFORM_FIRST_WINDOW_SETTLE_MILLIS) {
-                            withContext(Dispatchers.Default) {
-                                service.captureFreeformWindowSnapshot(setOf(leftPkg))
-                                    ?.visibleBoundsByPackage?.containsKey(leftPkg) == true
-                            }
+            suspend fun placePair(panes: Map<String, FreeformWindowRect>): Boolean {
+                var leftNeededSeparateTask = false
+                val separateBoundsRequested = mutableListOf<FreeformWindowRect>()
+                val rightWasFullscreen = initialWindows[rightPkg]?.let { spansFreeformLayout(it, layout) } == true
+                return placeFreeformSequentially(
+                    placeLeft = {
+                        placeObservedFreeformPane(service, leftPkg, leftInitial, leftIntent, leftMapEntry, panes,
+                            priorWindows = priorPanes.values.takeIf { manualRatioChange },
+                            isLeftPane = true,
+                            onSeparateTaskRequested = { separateBoundsRequested.add(it) },
+                            onSeparateTaskPlaced = { leftNeededSeparateTask = true })
+                    },
+                    placeRight = {
+                        val current = withContext(Dispatchers.Default) {
+                            service.captureFreeformWindowSnapshot(panes.keys, panes)
                         }
-                        pipDiagnostics?.record("Left window visible before right request=$visible")
+                        val firstPlaced = current != null &&
+                            doesSnapshotMatchExpectedBounds(current, mapOf(leftPkg to panes.getValue(leftPkg)))
+                        placeObservedFreeformPane(
+                            service, rightPkg, rightInitial, rightIntent, rightMapEntry, panes,
+                            firstPanePlaced = firstPlaced,
+                            secondWasFullscreen = rightWasFullscreen,
+                            firstNeededSeparateTask = leftNeededSeparateTask,
+                            priorWindows = (priorPanes.values + separateBoundsRequested).takeIf { manualRatioChange },
+                            isLeftPane = false
+                        )
+                    },
+                    verifyPair = { awaitWindowBounds(service, panes) }
+                )
+            }
+            fun verifiedPair(panes: Map<String, FreeformWindowRect>, ratio: SplitRatioPreset): Boolean {
+                val snapshot = service.captureFreeformWindowSnapshot(panes.keys, panes) ?: return false
+                val chrome = service.freeformWindowChromePackages(panes.keys, panes)
+                return isVerifiedFreeformPair(snapshot, panes, chrome, trustedRatio == ratio || existingRatio == ratio)
+            }
+            suspend fun restorePrevious(): Boolean {
+                val restored = restorePreviousFreeformRatio(
+                    manualResize = !preferExisting && forceResize,
+                    previous = existingRatio,
+                    requested = effectiveRatio,
+                    place = { ratio ->
+                        val oldExpected = expectedByRatio.getValue(ratio)
+                        val current = withContext(Dispatchers.Default) {
+                            service.captureFreeformWindowSnapshot(oldExpected.keys, oldExpected)
+                        }
+                        val intact = isPreviousFreeformPairIntact(current, oldExpected)
+                        pipDiagnostics?.record("Previous pair intact=$intact windows=${current?.visibleBoundsByPackage} obscured=${current?.obscuredPackages}")
+                        intact
+                    },
+                    verify = { ratio ->
+                        DudufixHudOverlayService.setCockpitVisible(false)
+                        DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
+                        awaitWindowLayout(FREEFORM_TOP_BAR_TIMEOUT_MILLIS) {
+                            withContext(Dispatchers.Default) {
+                                verifiedPair(expectedByRatio.getValue(ratio), ratio)
+                            } && DudufixHudOverlayService.isFreeformTopBarVisible()
+                        }
                     }
-                },
-                requestRight = { requestInitialPane(rightPkg, rightInitial) },
-                recoverLeft = {
-                    recoverFreeformPane(service, leftPkg, leftIntent, leftInitial, leftMapEntry, expected, forceResize)
-                },
-                recoverRight = {
-                    val snapshot = withContext(Dispatchers.Default) {
-                        service.captureFreeformWindowSnapshot(expected.keys, expected)?.visibleBoundsByPackage
-                    }
-                    pipDiagnostics?.record("Initial pair did not settle: $snapshot")
-                    Log.d(TAG, "Initial freeform pair did not settle; checking each pane")
-                    recoverFreeformPane(service, rightPkg, rightIntent, rightInitial, rightMapEntry, expected, forceResize)
-                },
-                awaitPair = { awaitWindowBounds(service, expected) }
-            )
+                )
+                pipDiagnostics?.record("Previous ratio restore=$restored ratio=$existingRatio")
+                if (restored) {
+                    retainRatio(requireNotNull(existingRatio))
+                    _freeformPipSessionActive.value = true
+                    DudufixHudOverlayService.notifySeamLayoutUpdated(focusedRight = true)
+                    reportPreservedFreeformFailure(service, "요청한 비율 배치에 실패하여 이전 자유창 배치를 복구했습니다.")
+                    pipDiagnostics?.record("Requested ratio failed; previous pair and menu restored")
+                }
+                return restored
+            }
+            val pairPlaced = if (existingRatio == effectiveRatio) true else placePair(expected)
             // Refresh once before taking focus away. An app can settle after
             // the last placement poll has returned.
             val finalSnapshot = if (pairPlaced) null else withContext(Dispatchers.Default) {
@@ -664,31 +788,21 @@ object SplitScreenOrchestrator {
                 val failedApps = expected.keys.filter { packageName ->
                     visible == null || !canAcceptFreeformPanePlacement(visible, packageName, expected)
                 }.joinToString(" · ") { getAppLabel(service, it) }
+                if (restorePrevious()) return
                 val message = when {
                     visible?.visibleBoundsByPackage?.values?.any { spansFreeformLayout(it, layout) } == true ->
-                        "헤드유닛이 앱을 전체화면으로 열어 자유창에 배치하지 못했습니다. 개발자 옵션의 자유창·활동 크기 조정 강제 허용을 확인하거나 PIP 실행 방식을 Android 시스템 분할로 바꿔 보세요."
+                        "헤드유닛이 앱을 전체화면으로 열어 자유창에 배치하지 못했습니다. 자유창·활동 크기 조정 설정을 확인하고, ADB 설정 직후라면 완전히 재부팅한 뒤 다시 시도하세요."
                     missingApps.isNotBlank() -> "앱 화면을 확인하지 못했습니다 ($missingApps)."
                     failedApps.isNotBlank() -> "자유창 배치 실패 ($failedApps)."
                     else -> "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다."
                 }
+                val last = withContext(Dispatchers.Default) {
+                    service.captureFreeformWindowSnapshot(expected.keys, expected)
+                }
+                pipDiagnostics?.record("Before failure: windows=${last?.visibleBoundsByPackage} obscured=${last?.obscuredPackages} settings=${readFreeformDeviceSettings(service)}")
+                recordFreeformBoundsDiagnostics(service, expected)
                 showLaunchFailure(service, message)
                 return
-            }
-
-            // When both freeform panes were already at their expected bounds,
-            // neither pane was started above; if MainActivity still holds window
-            // focus, bring the right pane into focus so the Cockpit does not stay
-            // focused behind the pair and hide the top bar on future events.
-            val preMenuSnapshot = withContext(Dispatchers.Default) {
-                service.captureFreeformWindowSnapshot(expected.keys, expected)
-            }
-            if (preMenuSnapshot?.focusedPackage == service.packageName) {
-                requestPaneStart(
-                    service,
-                    rightPkg,
-                    Intent(rightIntent).addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
-                    expected.getValue(rightPkg)
-                )
             }
 
             // The apps are launched while the bar is hidden so it cannot
@@ -704,7 +818,7 @@ object SplitScreenOrchestrator {
             DudufixHudOverlayService.setTopBarTemporarilyHidden(false)
             val layoutAndMenuVisible = awaitWindowLayout(FREEFORM_TOP_BAR_TIMEOUT_MILLIS) {
                 withContext(Dispatchers.Default) {
-                    service.doVisibleWindowsMatchFreeformLayout(expected)
+                    verifiedPair(expected, effectiveRatio)
                 } && DudufixHudOverlayService.isFreeformTopBarVisible()
             }
             if (!layoutAndMenuVisible) {
@@ -715,7 +829,19 @@ object SplitScreenOrchestrator {
                 pipDiagnostics?.record("Top bar check failed: visible=$menuVisible windows=${visible?.visibleBoundsByPackage}")
                 pipDiagnostics?.record(DudufixHudOverlayService.freeformTopBarDiagnostics())
                 Log.w(TAG, "Freeform menu check failed: expected=$expected, visible=$visible, menuVisible=$menuVisible")
-                showLaunchFailure(service, "두 앱과 상단 설정·PIP 다시 배치 메뉴를 동시에 확인하지 못했습니다. 다른 앱 위에 표시 권한과 FYT 자유창 설정을 확인한 뒤 다시 실행하세요.")
+                if (restorePrevious()) return
+                val last = withContext(Dispatchers.Default) {
+                    service.captureFreeformWindowSnapshot(expected.keys, expected)
+                }
+                pipDiagnostics?.record("Before menu failure: windows=${last?.visibleBoundsByPackage} obscured=${last?.obscuredPackages} settings=${readFreeformDeviceSettings(service)}")
+                recordFreeformBoundsDiagnostics(service, expected)
+                val message = "두 앱과 상단 설정·PIP 다시 배치 메뉴를 동시에 확인하지 못했습니다. 다른 앱 위에 표시 권한과 FYT 자유창 설정을 확인한 뒤 다시 실행하세요."
+                if (last != null && doesSnapshotMatchFreeformLayout(last, expected)) {
+                    clearFreeformPipSession()
+                    reportPreservedFreeformFailure(service, message)
+                } else {
+                    showLaunchFailure(service, message)
+                }
                 return
             }
 
@@ -724,6 +850,7 @@ object SplitScreenOrchestrator {
             }
             val focusedPackage = placedWindows?.focusedPackage
             pipDiagnostics?.record("Top bar verified: windows=${placedWindows?.visibleBoundsByPackage}")
+            retainRatio(effectiveRatio)
             _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
             lastLaunchWasSystemSplit = false
             CockpitPreferences(service.applicationContext).setLastLaunchWasSystemSplit(false)
@@ -764,68 +891,112 @@ object SplitScreenOrchestrator {
         false
     }
 
-    private suspend fun recoverFreeformPane(
+    private suspend fun placeObservedFreeformPane(
         service: DudufixSplitAccessibilityService,
         packageName: String,
-        launcher: Intent,
         initialIntent: Intent,
+        launcher: Intent,
         mapEntry: Intent?,
         expectedLayout: Map<String, FreeformWindowRect>,
-        forceResize: Boolean
-    ) {
+        firstPanePlaced: Boolean = false,
+        secondWasFullscreen: Boolean = false,
+        firstNeededSeparateTask: Boolean = false,
+        priorWindows: Collection<FreeformWindowRect>? = null,
+        isLeftPane: Boolean = false,
+        onSeparateTaskRequested: (FreeformWindowRect) -> Unit = {},
+        onSeparateTaskPlaced: () -> Unit = {}
+    ): Boolean {
         val bounds = expectedLayout.getValue(packageName)
-        var placementIntent = initialIntent
         suspend fun snapshot() = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(expectedLayout.keys, expectedLayout)
         }
-        suspend fun isPlaced() = snapshot()?.let {
-            canAcceptFreeformPanePlacement(it, packageName, expectedLayout)
-        } == true
-        suspend fun isVisible() = snapshot()?.visibleBoundsByPackage?.containsKey(packageName) == true
-        suspend fun launchFreeform(launchIntent: Intent): Boolean {
-            val placed = requestPaneStart(service, packageName, launchIntent, bounds) &&
-                awaitWindowLayout(FREEFORM_PANE_TIMEOUT_MILLIS) { isPlaced() }
-            pipDiagnostics?.record("Freeform retry: $packageName placed=$placed windows=${snapshot()?.visibleBoundsByPackage}")
-            return placed
+        fun classify(current: FreeformWindowSnapshot?): FreeformPaneObservation {
+            val actual = current?.visibleBoundsByPackage?.get(packageName)
+            return when {
+                current != null && matchesFreeformPaneGeometry(current, packageName, bounds) ->
+                    FreeformPaneObservation.PLACED
+                actual == null -> FreeformPaneObservation.MISSING
+                actual.left <= expectedLayout.values.minOf { it.left } + FREEFORM_LAYOUT_TOLERANCE_PX &&
+                    actual.right >= expectedLayout.values.maxOf { it.right } - FREEFORM_LAYOUT_TOLERANCE_PX ->
+                    FreeformPaneObservation.FULLSCREEN
+                else -> FreeformPaneObservation.MISPLACED
+            }
         }
-        suspend fun openVisibleWindow(launchIntent: Intent): Boolean {
-            val visible = requestPaneStart(service, packageName, launchIntent, bounds = null) &&
-                awaitWindowLayout(FREEFORM_COLD_START_TIMEOUT_MILLIS) { isVisible() }
-            if (visible) placementIntent = launchIntent
-            pipDiagnostics?.record("Fullscreen recovery: $packageName visible=$visible windows=${snapshot()?.visibleBoundsByPackage}")
-            return visible
+        suspend fun observe(): FreeformPaneObservation {
+            val current = snapshot()
+            val observation = classify(current)
+            pipDiagnostics?.record("Observe $packageName: $observation expected=$bounds windows=${current?.visibleBoundsByPackage} obscured=${current?.obscuredPackages}")
+            return observation
         }
-
-        placeFreeformPane(
-            isPlaced = { isPlaced() },
-            isVisible = { isVisible() },
-            launchFreeform = { launchFreeform(placementIntent) },
-            launchMainScreen = {
-                mapEntry != null && openVisibleWindow(mapEntry)
+        suspend fun waitForPlacement(): Boolean = awaitWindowLayout(
+            if (packageName == CockpitConfig.DEFAULT_RIGHT_PACKAGE) FREEFORM_COLD_START_TIMEOUT_MILLIS
+            else FREEFORM_PANE_TIMEOUT_MILLIS
+        ) {
+            val current = snapshot()
+            current != null && matchesFreeformPaneGeometry(current, packageName, bounds)
+        }
+        val separateCandidate = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+            listOfNotNull(initialIntent, if (initialIntent === launcher) mapEntry else launcher)
+                .distinctBy { it.resolveActivity(service.packageManager) }
+                .firstOrNull { canLaunchSeparateTask(service, it) }
+        } else null
+        val startSeparate = shouldStartSecondPaneSeparately(
+            api29OrOlder = Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q,
+            firstPanePlaced = firstPanePlaced,
+            secondAlreadyPlaced = false,
+            secondWasFullscreen = secondWasFullscreen,
+            firstNeededSeparateTask = firstNeededSeparateTask,
+            separateTaskAllowed = separateCandidate != null
+        )
+        pipDiagnostics?.record("Initial $packageName separateTask=$startSeparate firstPlaced=$firstPanePlaced priorFullscreen=$secondWasFullscreen firstSeparate=$firstNeededSeparateTask available=${separateCandidate != null}")
+        suspend fun requestSeparate(): Boolean {
+            val candidate = separateCandidate ?: return false
+            val requestedBounds = if (priorWindows != null) {
+                conflictFreeManualResizeBounds(bounds, priorWindows, isLeftPane)
+            } else bounds
+            if (requestedBounds == null) {
+                pipDiagnostics?.record("Separate task skipped: no conflict-free bounds within tolerance for $packageName")
+                return false
+            }
+            pipDiagnostics?.record("Separate task bounds: $packageName expected=$bounds requested=$requestedBounds previous=$priorWindows")
+            val started = requestPaneStart(
+                service, packageName,
+                Intent(candidate).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), requestedBounds
+            )
+            if (started) onSeparateTaskRequested(requestedBounds)
+            return started
+        }
+        return placeObservedFreeform(
+            observe = { observe() },
+            initialSeparate = startSeparate,
+            requestInitial = {
+                if (startSeparate) requestSeparate()
+                else requestPaneStart(service, packageName, initialIntent, bounds)
             },
-            launchNormally = {
-                Log.w(TAG, "No visible window for $packageName after freeform launch; opening launcher activity")
-                openVisibleWindow(launcher)
+            waitForPlacement = {
+                val placed = waitForPlacement()
+                if (placed && startSeparate) onSeparateTaskPlaced()
+                placed
             },
-            retryMisplaced = {
-                val actual = snapshot()?.visibleBoundsByPackage?.get(packageName)
-                pipDiagnostics?.record("Misplaced pane: $packageName expected=$bounds actual=$actual")
-                Log.w(TAG, "Unexpected window for $packageName: expected=$bounds, actual=$actual")
-                when {
-                    forceResize && service.closeFreeformWindowsForPackages(setOf(packageName)) > 0 -> {
-                        delay(SPLIT_EXIT_SETTLE_MILLIS)
-                        launchFreeform(placementIntent)
-                    }
-                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q -> {
-                        // Android 10 can reuse a fullscreen task despite the requested bounds.
-                        (canLaunchSeparateTask(service, placementIntent) &&
-                            launchFreeform(Intent(placementIntent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))) ||
-                            (placementIntent !== launcher &&
-                                canLaunchSeparateTask(service, launcher) &&
-                                launchFreeform(Intent(launcher).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)))
-                    }
-                    else -> false
-                }
+            settleFullscreen = {
+                val result = settleFreeformObservation(
+                    await = { matches -> awaitWindowLayout(1500L, matches) },
+                    observe = { classify(snapshot()) }
+                )
+                pipDiagnostics?.record("Fullscreen stability: $packageName result=$result")
+                result
+            },
+            tryMissingEntry = {
+                val alternate = if (initialIntent === launcher) mapEntry else launcher
+                pipDiagnostics?.record("Recovery reason=missing alternate=${alternate?.action}")
+                !startSeparate && alternate != null &&
+                    requestPaneStart(service, packageName, alternate, bounds) && waitForPlacement()
+            },
+            trySeparateTask = {
+                pipDiagnostics?.record("Recovery reason=misplaced/fullscreen separateTaskAllowed=${separateCandidate != null} alreadyRequested=$startSeparate entry=${separateCandidate?.action}")
+                val placed = !startSeparate && requestSeparate() && waitForPlacement()
+                if (placed) onSeparateTaskPlaced()
+                placed
             }
         )
     }
@@ -847,6 +1018,25 @@ object SplitScreenOrchestrator {
         }
     }
 
+    private suspend fun recordFreeformBoundsDiagnostics(
+        service: DudufixSplitAccessibilityService,
+        expected: Map<String, FreeformWindowRect>
+    ) {
+        val snapshot = withContext(Dispatchers.Default) {
+            service.captureFreeformWindowSnapshot(expected.keys, expected, includeDiagnostics = true)
+        }
+        if (snapshot == null) {
+            pipDiagnostics?.record("Window bounds diagnostics unavailable")
+            return
+        }
+        expected.keys.forEach { pkg ->
+            pipDiagnostics?.record("Bounds $pkg chosen=${snapshot.visibleBoundsByPackage[pkg]} obscured=${pkg in snapshot.obscuredPackages}")
+            snapshot.windowBounds[pkg].orEmpty().sortedByDescending { it.layer }.take(8).forEach {
+                pipDiagnostics?.record("Bounds $pkg layer=${it.layer} raw=${it.raw} root=${it.root} selected=${it.selected}")
+            }
+        }
+    }
+
     private fun showLaunchFailure(service: DudufixSplitAccessibilityService, message: String) {
         // A canceled or leaving drift recovery must not reopen the Cockpit
         // error screen over whatever the driver switched to (for example home).
@@ -860,6 +1050,12 @@ object SplitScreenOrchestrator {
         }
         runCatching { service.startActivity(cockpitIntent) }
             .onFailure { Log.w(TAG, "Could not return to Cockpit after launch failure", it) }
+    }
+
+    private fun reportPreservedFreeformFailure(service: DudufixSplitAccessibilityService, message: String) {
+        pipDiagnostics?.record("Failure without opening Cockpit: $message")
+        _launchResult.value = SplitLaunchResult.Error(message)
+        Toast.makeText(service, message, Toast.LENGTH_LONG).show()
     }
 
     private fun startSystemSplitSecondApp(
@@ -912,9 +1108,10 @@ object SplitScreenOrchestrator {
         }
         val (screenWidth, screenHeight) = measureFreeformScreenSize(service)
         val splitExtent = if (isLandscape) screenWidth else screenHeight
+        val crossExtent = if (isLandscape) screenHeight else screenWidth
         val packages = setOf(leftPkg, rightPkg)
         val (currentWindows, initialFreeformChrome) = withContext(Dispatchers.Default) {
-            service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent) to
+            service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent, crossExtent) to
                 service.hasFreeformWindowChrome(packages)
         }
         pipDiagnostics?.record("Initial system split windows=${currentWindows?.visibleBoundsByPackage}")
@@ -932,6 +1129,7 @@ object SplitScreenOrchestrator {
                 ),
                 isLandscape = isLandscape,
                 splitExtent = splitExtent,
+                crossExtent = crossExtent,
                 lastLaunchWasSystemSplit = lastLaunchWasSystemSplit || persistedSystemSplit,
                 freeformChromeDetected = initialFreeformChrome
             )
@@ -998,11 +1196,11 @@ object SplitScreenOrchestrator {
             var firstPaneBounds: FreeformWindowRect? = null
             if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
                     withContext(Dispatchers.Default) {
-                        val bounds = service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent)
+                        val bounds = service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent, crossExtent)
                             ?.visibleBoundsByPackage
                             ?.get(firstPkg)
                         val entered = bounds != null &&
-                            isSystemSplitPane(bounds, isLandscape, splitExtent) &&
+                            isSystemSplitPane(bounds, isLandscape, splitExtent, crossExtent) &&
                             !service.hasFreeformWindowChrome(packages)
                         if (entered) firstPaneBounds = bounds
                         entered
@@ -1041,7 +1239,7 @@ object SplitScreenOrchestrator {
             var finalFreeformChrome = false
             val strictMatched = awaitWindowLayout(SPLIT_SECOND_PANE_TIMEOUT_MILLIS) {
                 val (snapshot, freeformChrome) = withContext(Dispatchers.Default) {
-                    service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent) to
+                    service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent, crossExtent) to
                         service.hasFreeformWindowChrome(packages)
                 }
                 finalSnapshot = snapshot
@@ -1052,6 +1250,7 @@ object SplitScreenOrchestrator {
                         second = windows[rightPkg],
                         isLandscape = isLandscape,
                         splitExtent = splitExtent,
+                        crossExtent = crossExtent,
                         freeformChromeDetected = freeformChrome
                     )
                 ) {
@@ -1074,6 +1273,7 @@ object SplitScreenOrchestrator {
                         second = finalWindows[rightPkg],
                         isLandscape = isLandscape,
                         splitExtent = splitExtent,
+                        crossExtent = crossExtent,
                         freeformChromeDetected = finalFreeformChrome
                     )
                 ) {
@@ -1247,9 +1447,10 @@ internal fun shouldAcceptFallbackReversedSystemSplit(
     second: FreeformWindowRect?,
     isLandscape: Boolean,
     splitExtent: Int,
+    crossExtent: Int,
     freeformChromeDetected: Boolean
 ): Boolean = !freeformChromeDetected &&
-    areTwoSystemSplitPanes(first, second, isLandscape, splitExtent)
+    areTwoSystemSplitPanes(first, second, isLandscape, splitExtent, crossExtent)
 
 /**
  * A screen-on/boot broadcast reaches both the HUD and the accessibility
@@ -1306,25 +1507,52 @@ internal fun resolveSplitLaunchOrder(
     leftPkg to rightPkg
 }
 
-internal fun isSystemSplitPane(bounds: FreeformWindowRect, isLandscape: Boolean, splitExtent: Int): Boolean {
-    val extent = if (isLandscape) bounds.right - bounds.left else bounds.bottom - bounds.top
-    return extent in (splitExtent / 7)..(splitExtent * 6 / 7)
+internal fun isSystemSplitPane(
+    bounds: FreeformWindowRect,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    crossExtent: Int
+): Boolean {
+    if (splitExtent <= 0 || crossExtent <= 0) return false
+    val start = if (isLandscape) bounds.left else bounds.top
+    val end = if (isLandscape) bounds.right else bounds.bottom
+    val crossStart = if (isLandscape) bounds.top else bounds.left
+    val crossEnd = if (isLandscape) bounds.bottom else bounds.right
+    val extent = end.toLong() - start
+    val crossLength = crossEnd.toLong() - crossStart
+    val split = splitExtent.toLong()
+    val cross = crossExtent.toLong()
+    return extent in (split / 7)..(split * 6 / 7) &&
+        start >= -split / 50 && end <= split + split / 50 &&
+        (start <= split / 10 || end >= split * 9 / 10) &&
+        crossStart >= -cross / 50 && crossEnd <= cross + cross / 50 &&
+        crossStart <= cross / 5 && crossEnd >= cross * 4 / 5 &&
+        crossLength >= cross * 3 / 4
 }
 
 internal fun areSystemSplitPanes(
     first: FreeformWindowRect?,
     second: FreeformWindowRect?,
     isLandscape: Boolean,
-    splitExtent: Int
+    splitExtent: Int,
+    crossExtent: Int
 ): Boolean {
     if (first == null || second == null ||
-        !isSystemSplitPane(first, isLandscape, splitExtent) ||
-        !isSystemSplitPane(second, isLandscape, splitExtent)
+        !isSystemSplitPane(first, isLandscape, splitExtent, crossExtent) ||
+        !isSystemSplitPane(second, isLandscape, splitExtent, crossExtent)
     ) return false
 
     val gap = if (isLandscape) second.left - first.right else second.top - first.bottom
     val totalExtent = if (isLandscape) second.right - first.left else second.bottom - first.top
-    return gap in -(splitExtent / 50)..(splitExtent / 10) && totalExtent >= splitExtent * 3 / 4
+    val firstCrossStart = if (isLandscape) first.top else first.left
+    val firstCrossEnd = if (isLandscape) first.bottom else first.right
+    val secondCrossStart = if (isLandscape) second.top else second.left
+    val secondCrossEnd = if (isLandscape) second.bottom else second.right
+    val overlap = minOf(firstCrossEnd, secondCrossEnd) - maxOf(firstCrossStart, secondCrossStart)
+    val shorterCrossLength = minOf(firstCrossEnd - firstCrossStart, secondCrossEnd - secondCrossStart)
+    return gap in -(splitExtent / 50)..(splitExtent / 10) &&
+        totalExtent >= splitExtent.toLong() * 3 / 4 &&
+        overlap.toLong() * 5 >= shorterCrossLength.toLong() * 4
 }
 
 /**
@@ -1336,7 +1564,8 @@ internal data class PendingWakeLaunch(
     val waitForBootBinding: Boolean,
     val automatic: Boolean,
     val forceResize: Boolean,
-    val cancellableRecovery: Boolean
+    val cancellableRecovery: Boolean,
+    val preferExistingFreeform: Boolean = automatic
 )
 
 /**
@@ -1355,7 +1584,8 @@ internal fun mergePendingWakeLaunch(
         waitForBootBinding = existing.waitForBootBinding || incoming.waitForBootBinding,
         automatic = existing.automatic && incoming.automatic,
         forceResize = existing.forceResize || incoming.forceResize,
-        cancellableRecovery = existing.cancellableRecovery && incoming.cancellableRecovery
+        cancellableRecovery = existing.cancellableRecovery && incoming.cancellableRecovery,
+        preferExistingFreeform = existing.preferExistingFreeform && incoming.preferExistingFreeform
     )
 }
 
@@ -1369,10 +1599,11 @@ internal fun isSystemSplitTransitionComplete(
     second: FreeformWindowRect?,
     isLandscape: Boolean,
     splitExtent: Int,
+    crossExtent: Int,
     freeformChromeDetected: Boolean
 ): Boolean {
     if (freeformChromeDetected) return false
-    return areSystemSplitPanes(first, second, isLandscape, splitExtent)
+    return areSystemSplitPanes(first, second, isLandscape, splitExtent, crossExtent)
 }
 
 /**
@@ -1384,7 +1615,8 @@ internal fun areTwoSystemSplitPanes(
     first: FreeformWindowRect?,
     second: FreeformWindowRect?,
     isLandscape: Boolean,
-    splitExtent: Int
+    splitExtent: Int,
+    crossExtent: Int
 ): Boolean {
     if (first == null || second == null) return false
     // In portrait the panes are stacked, so the leading pane is decided by the
@@ -1392,7 +1624,7 @@ internal fun areTwoSystemSplitPanes(
     val firstLeads = if (isLandscape) first.left <= second.left else first.top <= second.top
     val primary = if (firstLeads) first else second
     val secondary = if (firstLeads) second else first
-    return areSystemSplitPanes(primary, secondary, isLandscape, splitExtent)
+    return areSystemSplitPanes(primary, secondary, isLandscape, splitExtent, crossExtent)
 }
 
 /**
@@ -1411,6 +1643,7 @@ internal fun isAlreadySystemSplitLayout(
     expectedFreeform: Map<String, FreeformWindowRect>,
     isLandscape: Boolean,
     splitExtent: Int,
+    crossExtent: Int,
     lastLaunchWasSystemSplit: Boolean = false,
     freeformChromeDetected: Boolean = false
 ): Boolean {
@@ -1439,5 +1672,5 @@ internal fun isAlreadySystemSplitLayout(
     }
     if (!aboveFreeformTop) return false
 
-    return areTwoSystemSplitPanes(left, right, isLandscape, splitExtent)
+    return areTwoSystemSplitPanes(left, right, isLandscape, splitExtent, crossExtent)
 }
