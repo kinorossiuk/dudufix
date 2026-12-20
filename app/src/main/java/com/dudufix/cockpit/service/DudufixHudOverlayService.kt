@@ -541,6 +541,9 @@ class DudufixHudOverlayService : Service() {
 
         if (wantFreeformBar) {
             val barHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP)
+            val topExtensionPx = freeformHudTopExtensionPx(
+                Build.VERSION.SDK_INT, Build.DEVICE, readSystemBarDimensionPx(this, "status_bar_height")
+            )
             val tvSettings = TextView(this).apply {
                 text = getString(R.string.hud_action_settings)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -586,7 +589,7 @@ class DudufixHudOverlayService : Service() {
             val barRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), 0, dp(16), 0)
+                setPadding(dp(12), topExtensionPx, dp(16), 0)
                 visibility = if (cockpitVisible.value || temporarilyHidden.value || systemDialogObscureBlocked.value) {
                     View.GONE
                 } else {
@@ -600,11 +603,14 @@ class DudufixHudOverlayService : Service() {
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
-                barHeightPx,
+                barHeightPx + topExtensionPx,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
             ).apply {
+                if (topExtensionPx > 0) {
+                    flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                }
                 gravity = Gravity.TOP or Gravity.START
                 x = 0
                 y = 0

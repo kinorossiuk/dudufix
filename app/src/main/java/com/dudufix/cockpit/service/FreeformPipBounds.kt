@@ -19,6 +19,24 @@ private const val WINDOWING_MODE_FREEFORM = 5
 private const val WINDOWING_MODE_SPLIT_SCREEN_SECONDARY = 4
 internal const val FREEFORM_TOP_BAR_HEIGHT_DP = 46
 
+private fun isFyt7862sAndroid10(sdk: Int, device: String): Boolean =
+    sdk == 29 && device == "ums512_1h10"
+
+// On the Android 10 FYT 7862S the framework's decor_caption row uses 32dp
+// buttons with 5dp margins. The opaque Dudufix bar can cover that row while
+// leaving the first pixel of app content below it. Other window managers
+// can omit the caption or draw it over the content, so keep their full inset.
+internal fun freeformCaptionOverlapPx(sdk: Int, device: String, density: Float): Int {
+    if (!isFyt7862sAndroid10(sdk, device)) return 0
+    return (32 * density).roundToInt() + 2 * (5 * density).roundToInt()
+}
+
+// DUDU leaves a transparent two-pixel system strip above application
+// overlays. Paint only this sliver behind the status bar. The menu and app
+// content keep their existing coordinates, including on ROMs with a full bar.
+internal fun freeformHudTopExtensionPx(sdk: Int, device: String, statusBarHeightPx: Int): Int =
+    if (isFyt7862sAndroid10(sdk, device) && statusBarHeightPx in 1..2) statusBarHeightPx else 0
+
 internal data class FreeformWindowRect(
     val left: Int,
     val top: Int,
@@ -57,7 +75,8 @@ internal fun computeActiveFreeformPipLayout(
         centerGapPx = dpPx(2),
         leftWeight = leftWeight,
         leftInsetPx = insets.navLeft,
-        rightInsetPx = insets.navRight
+        rightInsetPx = insets.navRight,
+        captionOverlapPx = freeformCaptionOverlapPx(Build.VERSION.SDK_INT, Build.DEVICE, dm.density)
     )
     return FreeformLayoutGeometry(
         leftBounds = leftBounds,
@@ -110,10 +129,12 @@ internal fun computeFreeformPipBounds(
     centerGapPx: Int,
     leftWeight: Float,
     leftInsetPx: Int = 0,
-    rightInsetPx: Int = 0
+    rightInsetPx: Int = 0,
+    captionOverlapPx: Int = 0
 ): Pair<FreeformWindowRect, FreeformWindowRect> {
     val areaLeft = leftInsetPx + edgePaddingPx
-    val areaTop = statusBarHeightPx + topBarHeightPx + edgePaddingPx
+    val caption = captionOverlapPx.takeIf { it in 1..topBarHeightPx } ?: 0
+    val areaTop = statusBarHeightPx + topBarHeightPx - caption + edgePaddingPx
     val areaRight = (screenWidthPx - rightInsetPx - edgePaddingPx).coerceAtLeast(areaLeft + 200)
     val areaBottom = (screenHeightPx - navBarHeightPx - edgePaddingPx).coerceAtLeast(areaTop + 200)
     val usableWidth = (areaRight - areaLeft - centerGapPx).coerceAtLeast(100)
@@ -229,10 +250,8 @@ internal fun boundsRoughlyMatch(
 internal const val TOP_BAR_INTRUSION_TOLERANCE_PX = 2
 
 /**
- * The bottom edge of the overlay menu is the top edge of the app panes.
- * Position tolerance may let a pane drift sideways or down, but a pane that
- * starts above that line covers the Settings / PIP relayout buttons and must
- * never be accepted as a valid layout.
+ * The expected task top already accounts for any system caption behind the HUD.
+ * Keep the stricter vertical tolerance so app content cannot slide under it.
  */
 internal fun intrudesTopBar(
     window: FreeformWindowRect,
