@@ -1,15 +1,15 @@
 # Dudufix Cockpit
 
-FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 왼쪽에, 네이버지도를 오른쪽에 배치합니다. 주행 HUD에는 시간, 날씨, OBD 수온과 어댑터 입력 전압을 표시합니다. DUDU OS 260210 환경을 대상으로 개발했습니다.
+FYT 7862S용 Android 앱입니다. **Stable의 기본 화면은 DUDU 자유창 PIP 50:50**입니다. 처음에 권한을 설정한 뒤 **Dudufix Cockpit**을 열면 왼쪽에 유튜브 뮤직, 오른쪽에 네이버지도가 같은 너비로 열립니다. 상단 HUD에는 시각, 날씨, OBD 수온과 어댑터 입력 전압이 표시됩니다.
 
 ## [1.1.1 다운로드](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.1-fyt7862s)
 
 | 버전 | APK | 용도 | 앱 내 업데이트 |
 |---|---|---|---|
-| **Stable 1.1.1** | [Dudufix Cockpit](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 기존 앱과 설정을 유지하며 듀얼 PIP와 HUD 사용 | [Stable OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json) |
-| **Voice 1.1.1-voice.2** | [Dudufix 음성](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 자체 학습한 ‘재미나이’ 호출어 모델 시험 | [Voice OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice.json) |
+| **Stable 1.1.1** | [Dudufix Cockpit](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 50:50 듀얼 PIP와 HUD 자동 실행 | [Stable OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json) |
+| **Voice 1.1.1-voice.2** | [Dudufix 음성](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | ‘재미나이’ 호출어 시험 · 설정 화면으로 시작 | [Voice OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice.json) |
 
-기존 차량에서는 **Stable**을 업데이트하세요. ‘재미나이’ 호출을 시험하려면 Stable에서 **Voice**를 추가로 설치할 수 있습니다. 두 앱은 설정과 권한을 따로 관리합니다.
+기존 앱을 업데이트하면 저장한 실행 방식과 비율이 유지됩니다. 음성 시험을 원하면 [Stable에서 Voice를 추가로 설치](#차량에서-voice-설치하기)하세요. 두 앱은 설정과 권한을 따로 관리합니다.
 
 ## 차량 화면 예시
 
@@ -18,6 +18,30 @@ FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 �
 ChatGPT로 만든 차량 화면 예시입니다. 실제 메뉴 이름과 지도 표시는 다를 수 있습니다.
 
 [화면 갤러리](preview/gallery.html) · [주행 미리보기](preview/index.html?view=driving) · [OBD 진단 미리보기](preview/index.html?view=settings&category=obd#obd-diagnostics)
+
+## Stable 설치 및 초기 설정
+
+정차한 상태에서 진행하세요. DUDU OS 260210을 기준으로 설명합니다.
+
+1. Stable APK를 내려받아 헤드유닛에 설치합니다. ADB를 쓰는 경우 다운로드한 APK가 있는 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행합니다.
+2. 앱 목록에서 **Dudufix 설정**을 엽니다. **PIP·실행 → PIP 배치 → HUD 권한 허용**에서 다른 앱 위에 표시를 허용합니다. **앱·권한 → 기기 권한·복구**에서 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켭니다. 기존 DUDU 접근성 서비스는 그대로 둡니다. OBD를 사용한다면 블루투스·위치 권한도 확인합니다.
+3. 자유창을 처음 켰거나 재부팅 안내가 나오면 헤드유닛을 완전히 재부팅합니다. 이후 **Dudufix Cockpit**을 누르면 50:50 듀얼 PIP가 자동으로 열립니다. 처음부터 비율을 따로 선택할 필요가 없습니다.
+4. 절전 후 접근성이 꺼지는 FYT 기기는 PC나 무선 ADB에서 초기 설정 스크립트를 한 번 실행하면 앱이 접근성을 자동 복구할 수 있습니다. 스크립트는 오버레이·자유창 설정도 적용합니다. **앱·권한 → 기기 권한·복구** 및 **로그 바로 전송 (GitHub)** 에서 ADB 설정 명령을 **QR 코드**로 띄워 스마트폰 무선 ADB나 PC로 스캔해 실행할 수도 있습니다. [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)
+
+이미 PIP가 작동하고 접근성 자동복구 권한만 필요한 경우에는 `adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS`를 실행합니다. 권한을 부여할 때 열려 있던 화면에는 노란 안내가 남을 수 있습니다. 다른 앱을 열었다가 Dudufix로 돌아와 **앱·권한 → 기기 권한·복구**에서 초록색 등록 표시를 확인하세요.
+
+## 7862S에서 듀얼 PIP 열기
+
+- **바로 실행**하려면 **Dudufix Cockpit**을 누릅니다. Stable은 앱을 열 때, 기기 부팅 후, 절전 복귀 후 자동 실행이 기본으로 켜져 있습니다. **Dudufix 설정 → PIP·실행 → 자동 실행**에서 각각 끌 수 있습니다.
+- **설정 화면**은 **Dudufix 설정**으로 엽니다. 자동 실행을 꺼 둔 경우에도 **PIP·실행 → 듀얼 PIP 실행**으로 두 앱을 열 수 있습니다.
+- **지도를 더 넓게** 보려면 **PIP·실행 → PIP 배치 → 비율 50:50 → 35:65로 변경**을 누릅니다. 비율 버튼에는 현재 설정이 표시됩니다. **비율 35:65**를 누르면 50:50으로 되돌릴 수 있습니다.
+- **자동 실행 시** 이미 두 창이 정상적으로 열려 있으면 현재 비율을 유지합니다. 저장한 비율을 바로 적용하려면 상단의 **PIP 재정렬**을 누릅니다.
+
+1.1.0부터 Android 10 기반 7862S(`ums512_1h10`)에서는 상단 바가 두 자유창의 제목 표시줄과 최대화·닫기 버튼을 가립니다. 화면 맨 위에 1~2픽셀의 빈틈이 있을 때는 상단 바의 배경을 화면 끝까지 채웁니다. 앱의 검색창과 메뉴는 그 아래에 표시됩니다.
+
+**업데이트 후 제목 표시줄이 남거나 유튜브 뮤직만 전체화면으로 열리는 경우** Android가 기존 창의 위치와 크기를 유지할 수 있습니다. 길안내를 마친 뒤 정차한 상태에서 두 앱의 기존 창을 **닫기(×)** 또는 **뒤로가기**로 닫으세요. 네이버지도에서 종료 안내가 뜨면 뒤로가기를 한 번 더 누릅니다. **Dudufix Cockpit**에서 듀얼 PIP를 다시 시작합니다.
+
+Android 시스템 분할에서도 두 앱을 함께 열 수 있습니다. 이 모드에서는 시계 HUD가 지도 검색창 일부를 가릴 수 있습니다. 두 앱 위에 상단 메뉴를 따로 두려면 자유창 모드를 사용하세요.
 
 ## 차량에서 Voice 설치하기
 
@@ -30,27 +54,6 @@ ChatGPT로 만든 차량 화면 예시입니다. 실제 메뉴 이름과 지도 
 
 Voice는 처음에 설정 화면을 열며, 홈 앱 후보에 표시되지 않습니다. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. 이후에는 **Dudufix 음성 설정 → 앱·권한 → 앱 업데이트**에서 Voice만 업데이트할 수 있습니다.
 
-## Stable 설치 및 초기 설정
-
-1. Stable APK를 내려받아 헤드유닛에 설치합니다. ADB를 쓰는 경우 다운로드한 APK가 있는 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행합니다.
-2. 앱 목록에서 **Dudufix 설정**을 엽니다. **PIP·실행 → PIP 배치 → HUD 권한 허용**에서 다른 앱 위에 표시를 허용합니다. **앱·권한 → 기기 권한·복구**에서 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켜고 OBD에 필요한 블루투스·위치 권한을 확인합니다.
-3. 자유창을 처음 켰거나 재부팅 안내가 나오면 헤드유닛을 완전히 재부팅합니다. 기본 설정에서는 **Dudufix Cockpit** 앱 아이콘으로 듀얼 PIP를 엽니다. 주행 화면에서 **설정**을 열거나 **PIP 재정렬**을 누를 수 있습니다.
-4. 절전 후 접근성이 꺼지는 FYT 기기는 PC나 무선 ADB에서 초기 설정 스크립트를 한 번 실행하면 앱이 접근성을 자동 복구할 수 있습니다. 스크립트는 오버레이·자유창 설정도 적용합니다. **앱·권한 → 기기 권한·복구** 및 **로그 바로 전송 (GitHub)** 에서 ADB 설정 명령을 **QR 코드**로 띄워 스마트폰 무선 ADB나 PC로 스캔해 실행할 수도 있습니다. [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)
-
-이미 PIP가 작동하고 접근성 자동복구 권한만 필요한 경우에는 `adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS`를 실행합니다. 권한을 부여할 때 열려 있던 화면에는 노란 안내가 남을 수 있습니다. 다른 앱을 열었다가 Dudufix로 돌아와 **앱·권한 → 기기 권한·복구**에서 초록색 등록 표시를 확인하세요.
-
-## 7862S에서 듀얼 PIP 열기
-
-1. 정차한 상태에서 **Dudufix 설정 → PIP·실행**을 엽니다. **DUDU 자유창 PIP**를 선택하고 비율을 **50:50**으로 맞춥니다. 기존 사용자는 업데이트 전 선택한 실행 방식과 비율이 유지됩니다.
-2. 다른 앱 위에 표시 권한을 허용하고 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켭니다. 기존 DUDU 접근성 서비스도 그대로 둡니다.
-3. **듀얼 PIP 실행**을 누릅니다. 상단에 **설정**과 **PIP 재정렬**이 보이고, 그 아래 왼쪽에 유튜브 뮤직, 오른쪽에 네이버지도가 열리면 정상입니다.
-
-1.1.0부터 Android 10 기반 7862S(`ums512_1h10`)에서는 상단 바가 두 자유창의 제목 표시줄과 최대화·닫기 버튼을 가립니다. 화면 맨 위에 1~2픽셀의 빈틈이 있을 때는 상단 바의 배경을 화면 끝까지 채웁니다. 앱의 검색창과 메뉴는 그 아래에 표시됩니다.
-
-**업데이트 후 제목 표시줄이 남거나 유튜브 뮤직만 전체화면으로 열리는 경우** Android가 기존 창의 위치와 크기를 유지할 수 있습니다. 길안내를 마친 뒤 정차한 상태에서 두 앱의 기존 창을 **닫기(×)** 또는 **뒤로가기**로 닫으세요. 네이버지도에서 종료 안내가 뜨면 뒤로가기를 한 번 더 누릅니다. **Dudufix Cockpit**에서 듀얼 PIP를 다시 시작합니다.
-
-Android 시스템 분할에서도 두 앱을 함께 열 수 있습니다. 이 모드에서는 시계 HUD가 지도 검색창 일부를 가릴 수 있습니다. 두 앱 위에 상단 메뉴를 따로 두려면 자유창 모드를 사용하세요.
-
 ## DUDU에서 미등과 네이버지도 테마 연동하기
 
 Android 10 기반 7862S에서 확인한 설정입니다. 정차한 상태에서 적용하세요. DUDU의 전역 테마가 바뀔 때 일부 앱이 다시 열리거나 음악이 잠시 멈출 수 있습니다.
@@ -62,8 +65,8 @@ Android 10 기반 7862S에서 확인한 설정입니다. 정차한 상태에서 
 
 ## 주행 기능 및 설정
 
-- **자유창 PIP**가 기본 모드입니다. 앱은 두 창의 배치와 상단 메뉴를 함께 확인하고 정상 배치는 자동으로 유지합니다. 비율과 좌우 위치는 **PIP·실행 → PIP 배치**에서 조정하며, 저장한 비율은 **PIP 재정렬**로 적용합니다.
-- **Android 시스템 분할**은 자유창 배치가 안 될 때 **PIP·실행 → PIP 실행 방식**에서 선택합니다. 화면 비율은 Android 분할선을 움직여 조절합니다. 앱을 열 때, 부팅 후, 절전 복귀 후의 자동 실행 여부는 **PIP·실행 → 자동 실행**에서 각각 선택할 수 있습니다.
+- **좌우 전환**은 **PIP·실행 → PIP 배치**에서 사용합니다. **좌우 앱 패키지**에서 실행할 앱을 바꿀 수 있습니다.
+- **Android 시스템 분할**은 자유창 배치가 안 될 때 **PIP·실행 → PIP 실행 방식**에서 선택합니다. 화면 비율은 Android 분할선을 움직여 조절합니다.
 - **OBD 연결**은 **OBD → OBD 연결 → DUDU OBD 검색**에서 동글을 선택합니다. BLE GATT와 클래식 ELM327(RFCOMM SPP)을 지원합니다. DUDU OS 기본 OBD 설정이 BLE 동글을 사용 중이면 먼저 그 연결을 해제하세요.
 - **OBD 수온과 전압**은 각각 냉각수 PID `0105`와 어댑터 입력 전압 `ATRV`를 표시합니다. 차량에서 읽은 수온을 그대로 보여 주며, 수온 응답이 없어도 유효한 전압을 표시합니다. 만료된 값은 각각 `--°C`, `-- V`로 표시합니다.
 - **OBD 고장코드 조회·소거**는 차량 OBD에 연결한 후 **OBD → OBD 고장코드 진단**에서 사용합니다. 소거를 확인하면 차량에 요청을 보내고 남은 코드를 재조회합니다.
