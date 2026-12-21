@@ -1,6 +1,6 @@
 # Dudufix Cockpit
 
-FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 앱입니다. **Stable의 기본 배치는 DUDU 자유창 PIP 50:50입니다.** 왼쪽에는 음악, 오른쪽에는 지도가 열리고 상단 HUD에는 시각, 날씨, OBD 수온과 전압이 표시됩니다.
+FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 앱입니다. **Stable의 기본 배치는 DUDU 자유창 PIP 50:50입니다.** 왼쪽에는 음악, 오른쪽에는 지도가 열리고 상단 HUD에는 시각, 날씨 지역명과 아이콘, 기온, OBD 수온과 전압이 표시됩니다.
 
 [Stable 설치](#stable-처음-설치하기) · [기존 앱 업데이트](#기존-앱-업데이트) · [Voice 추가 설치](#차량에서-voice-설치하기) · [호출어 테스트](#재미나이-호출하기) · [화면 비율 변경](#7862s에서-듀얼-pip-열기) · [문제 해결](#문제-해결)
 
@@ -8,12 +8,12 @@ FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 
 
 | 버전 | 설치 파일 | 처음 열리는 화면 |
 |---|---|---|
-| **Stable 1.1.1** | [Dudufix Cockpit APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 권한 설정 후 50:50 듀얼 PIP와 HUD |
-| **Voice 1.1.1-voice.2** | [Dudufix 음성 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 음성 시험판 설정 화면. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. |
+| **Stable 1.1.2** | [Dudufix Cockpit APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 권한 설정 후 50:50 듀얼 PIP와 HUD |
+| **Voice 1.1.2-voice.3** | [Dudufix 음성 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 음성 시험판 설정 화면. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. |
 
 **처음 설치한다면 Stable 하나로 시작하세요.** 두 앱 모두 음성 명령을 지원합니다. 자체 학습한 ‘재미나이’ 호출어 모델을 시험하려면 Voice를 추가로 설치하세요. 두 앱은 설정과 권한을 따로 관리합니다.
 
-[1.1.1 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.1-fyt7862s) · [버전별 검증 기록](#검증-범위)
+[1.1.2 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.2-fyt7862s) · [버전별 검증 기록](#검증-범위)
 
 [화면 갤러리](#화면-갤러리) · [주행 미리보기](#주행-미리보기) · [OBD 진단 미리보기](#obd-진단-미리보기)
 
@@ -34,7 +34,7 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 
 ## 기존 앱 업데이트
 
-현재 설치된 앱에 맞는 메뉴를 사용하세요. **기존 앱 위에 업데이트하면 저장한 실행 방식과 화면 비율이 유지됩니다.**
+정차 후 현재 설치된 앱에 맞는 메뉴를 사용하세요. **공식 OTA를 사용 중이면 기존 앱과 서버 주소를 그대로 두세요.** 빌드 37로 업데이트하면 저장한 실행 방식과 화면 비율이 유지됩니다. 두 앱을 함께 사용한다면 각각 업데이트하세요.
 
 | 지금 사용하는 앱 | 헤드유닛에서 누를 메뉴 |
 |---|---|
@@ -42,7 +42,9 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 | 일반판 또는 Stable | **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
 | Voice | **Dudufix 음성 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
 
-PIP 진단판은 1.1.0을 마지막으로 배포를 종료했습니다. 진단판에서 **일반판 전환**이 보이지 않으면 Stable APK를 기존 앱 위에 설치하세요. 진단 기능은 [두 버전에서 모두 사용](#로그와-진단)할 수 있습니다.
+[Stable 1.1.1의 업데이트 화면](preview/screenshots/ota-stable-1.1.2.png)에서 **다운로드 및 설치 (1.1.2-fyt7862s)**를 누르고 Android 설치 화면에서 업데이트를 승인하세요. Voice에서는 버전 끝에 `-voice.3`이 붙습니다.
+
+PIP 진단판은 1.1.0에서 배포를 종료했습니다. **일반판 전환**을 누르면 공식 Stable을 내려받습니다. **내려받은 일반판 설치**가 보이면 저장된 일반판을 먼저 설치하고 일반판에서 **업데이트 확인**을 누르세요. 두 버튼이 모두 없으면 [Stable APK](#다운로드)를 기존 앱 위에 설치하세요. 진단 기능은 [두 버전에서 모두 사용](#로그와-진단)할 수 있습니다.
 
 - Android에서 설치 권한을 요청하면 해당 출처의 앱 설치를 허용합니다. 같은 업데이트 화면으로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
 - 이전 Voice 시험판에 업데이트 버튼이 없으면 [Dudufix 음성 APK](#다운로드)를 기존 음성판 위에 설치합니다.
@@ -53,7 +55,7 @@ PIP 진단판은 1.1.0을 마지막으로 배포를 종료했습니다. 진단�
 
 정차한 상태에서 진행하세요. Android가 설치 권한을 요청하면 해당 출처를 허용하고 업데이트 화면으로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
 
-1. **Stable 1.1.1**에서 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 음성 시험판 설치**를 누릅니다. 구버전을 쓰고 있다면 [Stable로 먼저 업데이트](#기존-앱-업데이트)하세요.
+1. **Stable 1.1.1 이상**에서 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 음성 시험판 설치**를 누릅니다. 구버전을 쓰고 있다면 [Stable로 먼저 업데이트](#기존-앱-업데이트)하세요.
 2. **Voice 다운로드 및 설치**를 누르고 Android 설치 화면에서 승인합니다. 앱 목록에 **Dudufix 음성**과 **Dudufix 음성 설정**이 추가됩니다. 이후에는 **Dudufix 음성 설정**에서 Voice만 업데이트할 수 있습니다.
 3. Stable에서 **재미나이 호출 대기**를 사용 중이면 끕니다. 마이크를 두 앱이 동시에 사용하면 호출을 놓칠 수 있습니다.
 4. **Dudufix 음성 설정 → 음성 → 음성 제어**에서 **재미나이 호출 대기**를 켜고 마이크 권한을 허용합니다. 화면에 **‘재미나이’ 호출 대기 중**이 표시되는지 확인합니다.
@@ -111,7 +113,7 @@ Stable은 처음에 음악과 지도를 같은 너비로 엽니다. 지도를 �
 |---|---|
 | ![왼쪽 음악과 오른쪽 지도가 같은 너비인 야간 주행 화면](preview/screenshots/screen-1-driving-night.png) | ![오른쪽 지도를 65%로 넓힌 주간 주행 화면](preview/screenshots/screen-2-driving-day.png) |
 
-**개발 중인 상단 날씨 표시** · 경기 광주시에서 구름이 조금 끼고 기온이 3°C인 경우의 예시입니다. [지역명과 아이콘 표시 기준](#상단-날씨-표시)
+**1.1.2 상단 날씨 표시** · 경기 광주시에서 구름이 조금 끼고 기온이 3°C인 경우의 예시입니다. [지역명과 아이콘 표시 기준](#상단-날씨-표시)
 
 ![상단 바에 시각, 경기 광주시, 해와 구름 아이콘, 기온 3°C, OBD 수온과 전압이 나란히 표시된 예시](preview/screenshots/weather-gyeonggi-gwangju.png)
 
@@ -175,7 +177,7 @@ adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS
 
 ### 상단 날씨 표시
 
-공개된 Stable 1.1.1과 Voice 1.1.1-voice.2는 외기 온도만 표시합니다. 개발 버전은 주행 HUD와 설정 화면에 **지역명 · 날씨 아이콘 · 기온**을 함께 표시합니다.
+Stable 1.1.2와 Voice 1.1.2-voice.3부터 주행 HUD와 설정 화면에 **지역명 · 날씨 아이콘 · 기온**을 함께 표시합니다. 이미 Stable로 주행 화면을 사용한다면 Stable만 업데이트해도 새 날씨 표시를 볼 수 있습니다.
 
 Android 10 에뮬레이터에 경기 광주시 좌표를 입력하고 [주행 HUD](preview/screenshots/weather-hud-android10.png)와 [Dudufix 설정 화면](preview/screenshots/weather-settings-android10.png)을 캡처했습니다.
 
@@ -203,12 +205,14 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 | 환경 | 확인한 내용 |
 |---|---|
+| [1.1.2 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/50747452869) | 1.1.0의 일반판 전환과 1.1.1의 Stable·Voice 업데이트 코드로 공개 APK 다운로드. 두 APK의 버전, 크기, SHA-256과 기존 앱 서명 일치 확인 |
+| Android 14 에뮬레이터에서 1.1.2 확인 | Stable 1.1.1에서 공식 OTA로 빌드 37 조회와 다운로드 시작 확인. Stable과 Voice의 공개 APK를 각각 ADB로 덮어 설치해 빌드 36에서 37로 업데이트한 뒤 앱 ID와 최초 설치 시각 유지 확인 |
 | [1.1.1 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/50724891001) | 두 APK의 패키지와 서명, 각 OTA 주소의 버전·크기·SHA-256 확인 |
 | Android 14 에뮬레이터 | 공개 APK를 ADB로 설치해 1.1.0 PIP 진단판에서 Stable 1.1.1로 업데이트한 뒤 Voice를 추가 설치 |
 | [Android 10 기반 7862S 한 대](RELEASE_CHECKLIST.md) | 1.1.0에서 유튜브 뮤직과 네이버지도 50:50 배치, 창 제목 가림, PIP 재정렬 확인 |
 | [Voice 호출어 시험](tools/kws/README.md) | 합성 음성과 녹음된 소음으로 호출 감지와 오호출 비교 |
 
-1.1.1의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
+1.1.2의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
 
 <details>
 <summary>개발자용 빌드 명령과 OTA 주소</summary>
