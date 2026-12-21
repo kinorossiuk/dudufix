@@ -11,6 +11,9 @@
   const cockpitTelemetry = document.getElementById("cockpit-telemetry");
   const telemetryValues = document.getElementById("telemetry-values");
   const clockEl = document.getElementById("hud-clock");
+  const weatherEl = document.getElementById("hud-weather");
+  const weatherRegionEl = document.getElementById("hud-weather-city");
+  const weatherIconEl = document.getElementById("hud-weather-icon");
   const weatherTempEl = document.getElementById("hud-weather-temp");
   const weatherRefreshBtn = document.getElementById("weather-refresh-btn");
   const weatherCityEl = document.getElementById("weather-city");
@@ -108,10 +111,65 @@
     return new Promise(function (resolve, reject) {
       navigator.geolocation.getCurrentPosition(resolve, reject, {
         enableHighAccuracy: true,
-        maximumAge: 300000,
+        maximumAge: 0,
         timeout: 7000
       });
     });
+  }
+
+  // Same WGS84 rings as the Android HUD. No reverse-geocoding request.
+  function regionAt(coords) {
+    if (typeof DUDUFIX_WEATHER_REGIONS === "undefined") return null;
+    const x = coords.longitude * 10000;
+    const y = coords.latitude * 10000;
+    for (const row of DUDUFIX_WEATHER_REGIONS.trim().split("\n")) {
+      const [name, left, bottom, right, top, ring] = row.split("\t");
+      if (x < left || x > right || y < bottom || y > top) continue;
+      const p = ring.split(",").map(Number);
+      let inside = false;
+      for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+        const crosses = (p[j + 1] > y) !== (p[i + 1] > y);
+        if (crosses && x < p[j] + (y - p[j + 1]) * (p[i] - p[j]) / (p[i + 1] - p[j])) {
+          inside = !inside;
+        }
+      }
+      if (inside) return name;
+    }
+    return null;
+  }
+
+  const weatherIcons = {
+    sun: "M16.5,12a4.5,4.5 0,1 1,-9,0a4.5,4.5 0,1 1,9,0 M12,1.5v2.6 M12,19.9v2.6 M1.5,12h2.6 M19.9,12h2.6 M4.6,4.6l1.8,1.8 M17.6,17.6l1.8,1.8 M4.6,19.4l1.8,-1.8 M17.6,6.4l1.8,-1.8",
+    moon: "M20.8,14.3A9.2,9.2 0,1 1,9.7,3.2A8.8,8.8 0,0 0,20.8,14.3Z",
+    cloud_sun: "M6.7,11.8A4,4 0,1 1,13.9,9 M10,1.5v1.7 M2,9h1.8 M4.3,3.5l1.3,1.3 M15.7,3.5l-1.3,1.3 M5.8,21a4.1,4.1 0,0 1,0.6,-8.2a6,6 0,0 1,11.4,1A3.6,3.6 0,1 1,18.4,21Z",
+    cloud_moon: "M16.8,10a7.2,7.2 0,0 1,-7.3,-7.6A7.6,7.6 0,0 0,4.1,13.2 M5.8,21a4.1,4.1 0,0 1,0.6,-8.2a6,6 0,0 1,11.4,1A3.6,3.6 0,1 1,18.4,21Z",
+    cloud: "M6,19a4.6,4.6 0,0 1,0.4,-9.2A6.2,6.2 0,0 1,18.5,10.5A4.3,4.3 0,0 1,18.1,19Z",
+    fog: "M2,6h12m4,0h3 M5,10h17 M2,14h8m4,0h6 M4,18h14",
+    rain: "M5.8,14a4,4 0,0 1,0.6,-8a6,6 0,0 1,11.3,0.8A3.6,3.6 0,1 1,18.3,14H5.8Z M8,17l-1.5,3.5 M13,17l-1.5,4.5 M18,17l-1.5,3.5",
+    snow: "M12,2v20 M3.4,7l17.2,10 M3.4,17L20.6,7 M9,3.5l3,3l3,-3 M9,20.5l3,-3l3,3 M3.3,10.5l4,-1.2L6.2,5.2 M20.7,13.5l-4,1.2l1.1,4.1 M6.2,18.8l1.1,-4.1l-4,-1.2 M17.8,5.2l-1.1,4.1l4,1.2",
+    storm: "M6.5,15a4.3,4.3 0,0 1,-0.2,-8.6a6,6 0,0 1,11.5,0.8A3.9,3.9 0,0 1,18,15 M13.5,10.5L9,16h6l-4.5,6",
+  };
+
+  function weatherSymbol(code, isDay) {
+    if (code === 0) return [isDay ? "sun" : "moon", "맑음"];
+    if (code === 1 || code === 2) return [isDay ? "cloud_sun" : "cloud_moon", "구름조금"];
+    if (code === 3) return ["cloud", "흐림"];
+    if (code === 45 || code === 48) return ["fog", "안개"];
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return ["rain", "비"];
+    if ((code >= 71 && code <= 77) || code === 85 || code === 86) return ["snow", "눈"];
+    if ([95, 96, 99].includes(code)) return ["storm", "뇌우"];
+    return [null, ""];
+  }
+
+  function renderWeather(label, current) {
+    const [icon, condition] = weatherSymbol(current?.weather_code, current?.is_day !== 0);
+    weatherRegionEl.textContent = label;
+    weatherRegionEl.hidden = !label;
+    weatherIconEl.toggleAttribute("hidden", !icon);
+    if (icon) weatherIconEl.querySelector("path").setAttribute("d", weatherIcons[icon]);
+    weatherTempEl.textContent = current ? Math.round(current.temperature_2m) + "°C" : "--°C";
+    weatherEl.title = current ? [label, condition, "외기 온도 " + weatherTempEl.textContent].filter(Boolean).join(" · ") : "외기 온도 미수신";
+    weatherEl.setAttribute("aria-label", weatherEl.title);
   }
 
   async function refreshWeather() {
@@ -133,7 +191,7 @@
     const longitude = position ? position.coords.longitude.toFixed(2) : fallbackCity.dataset.longitude;
     const source = position ? "현위치 기준" : city + " 기준";
     const endpoint = new URL("https://api.open-meteo.com/v1/forecast");
-    endpoint.search = new URLSearchParams({ latitude, longitude, current: "temperature_2m" });
+    endpoint.search = new URLSearchParams({ latitude, longitude, current: "temperature_2m,weather_code,is_day" });
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6000);
     try {
@@ -144,15 +202,14 @@
       if (!Number.isFinite(temperature)) throw new Error("Temperature unavailable");
       if (request !== weatherRequest) return;
 
-      const rounded = Math.round(temperature);
-      weatherCityEl.textContent = position ? "현위치" : city;
-      weatherTempEl.textContent = rounded + "°C";
-      weatherTempEl.title = "외기 온도 · " + source;
+      const label = position ? regionAt(position.coords) || "현위치" : city;
+      weatherCityEl.textContent = label;
+      renderWeather(label, data.current);
       weatherStatusEl.textContent = locationError ? locationError + " · 대체 도시 사용" : (position ? source : "");
     } catch {
       if (request !== weatherRequest) return;
-      weatherTempEl.textContent = "--°C";
-      weatherTempEl.title = "외기 온도 · 조회 실패";
+      renderWeather("", null);
+      weatherCityEl.textContent = "미수신";
       weatherStatusEl.textContent = "기온 조회 실패. 다시 조회해 주세요.";
     } finally {
       clearTimeout(timeout);

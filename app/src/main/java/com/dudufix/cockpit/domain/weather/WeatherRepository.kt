@@ -6,22 +6,29 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.dudufix.cockpit.data.CockpitPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 enum class WeatherConditionCategory {
+    UNKNOWN,
     CLEAR,
     PARTLY_CLOUDY,
     CLOUDY,
+    FOG,
     RAIN,
     SNOW,
     THUNDERSTORM
@@ -36,14 +43,17 @@ data class CityPreset(
 
 data class WeatherUiState(
     val tempC: Float? = null,
-    val weatherCode: Int = 0,
-    val conditionKo: String = "대기",
-    val category: WeatherConditionCategory = WeatherConditionCategory.CLEAR,
+    val weatherCode: Int = -1,
+    val isDay: Boolean = true,
     val cityLabel: String = "서울",
     val isCached: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    private val condition = WeatherCodeMapper.mapWmoCode(weatherCode)
+    val conditionKo get() = condition.first
+    val category get() = condition.second
+}
 
 object WeatherCodeMapper {
     val KOREAN_CITIES = listOf(
@@ -53,6 +63,7 @@ object WeatherCodeMapper {
         CityPreset("DAEGU", "대구", 35.8714, 128.6014),
         CityPreset("DAEJEON", "대전", 36.3504, 127.3845),
         CityPreset("GWANGJU", "광주", 35.1595, 126.8526),
+        CityPreset("GYEONGGI_GWANGJU", "경기 광주시", 37.4294, 127.2550),
         CityPreset("ULSAN", "울산", 35.5384, 129.3114),
         CityPreset("JEJU", "제주", 33.4996, 126.5312)
     )
@@ -64,28 +75,31 @@ object WeatherCodeMapper {
         return when (code) {
             0 -> "맑음" to WeatherConditionCategory.CLEAR
             1, 2 -> "구름조금" to WeatherConditionCategory.PARTLY_CLOUDY
-            3, 45, 48 -> "흐림" to WeatherConditionCategory.CLOUDY
+            3 -> "흐림" to WeatherConditionCategory.CLOUDY
+            45, 48 -> "안개" to WeatherConditionCategory.FOG
             in 51..67, in 80..82 -> "비" to WeatherConditionCategory.RAIN
             in 71..77, 85, 86 -> "눈" to WeatherConditionCategory.SNOW
             95, 96, 99 -> "뇌우" to WeatherConditionCategory.THUNDERSTORM
-            else -> "흐림" to WeatherConditionCategory.CLOUDY
+            else -> "미수신" to WeatherConditionCategory.UNKNOWN
         }
     }
 
-    fun parseOpenMeteoResponse(jsonText: String): Pair<Float, Int>? = runCatching {
+    fun parseOpenMeteoResponse(jsonText: String, cityLabel: String): WeatherUiState? = runCatching {
         val root = JSONObject(jsonText)
         val current = root.optJSONObject("current") ?: return@runCatching null
         if (current.isNull("temperature_2m")) return@runCatching null
         val temp = current.getDouble("temperature_2m").toFloat()
         if (!temp.isFinite()) return@runCatching null
         val code = if (current.isNull("weather_code")) -1 else current.optInt("weather_code", -1)
-        temp to code
+        WeatherUiState(tempC = temp, weatherCode = code, isDay = current.optInt("is_day", 1) != 0, cityLabel = cityLabel)
     }.getOrNull()
 }
 
 internal const val WEATHER_CACHE_TTL_MILLIS = 6L * 60L * 60L * 1000L
 internal const val WEATHER_LOCATION_MAX_AGE_MILLIS = 2L * 60L * 60L * 1000L
 private const val MAX_WEATHER_RESPONSE_BYTES = 64 * 1024
+private const val RECENT_FIX_MILLIS = 2 * 60_000L
+private const val LOCATION_WAIT_MILLIS = 5_000L
 
 internal fun isWeatherCacheFresh(
     timestampMillis: Long,
@@ -124,13 +138,11 @@ class WeatherRepository(context: Context) {
         val cachedTemp = cfg.cachedWeatherTempC?.takeIf {
             it.isFinite() && isWeatherCacheFresh(cfg.cachedWeatherTimestampMillis, nowMillis)
         }
-        val (condKo, cat) = WeatherCodeMapper.mapWmoCode(cfg.cachedWeatherCode)
         val fallbackCity = WeatherCodeMapper.findPreset(cfg.fallbackCityKey).nameKo
         return WeatherUiState(
             tempC = cachedTemp,
-            weatherCode = cfg.cachedWeatherCode,
-            conditionKo = if (cachedTemp != null) condKo else "미수신",
-            category = cat,
+            weatherCode = if (cachedTemp != null) cfg.cachedWeatherCode else -1,
+            isDay = cfg.cachedWeatherIsDay,
             cityLabel = if (cachedTemp != null) cfg.cachedWeatherCity else fallbackCity,
             isCached = cachedTemp != null
         )
@@ -141,11 +153,16 @@ class WeatherRepository(context: Context) {
         val location = resolveBestLocation()
         val lat = location?.latitude ?: preset.lat
         val lon = location?.longitude ?: preset.lon
-        val cityLabel = if (location != null) "현위치" else preset.nameKo
+        val cityLabel = if (location == null) preset.nameKo else {
+            // Region lookup is optional. A missing map must not suppress GPS weather.
+            runCatching {
+                weatherRegion(lat, lon, appContext.assets.open("weather/regions.js"))
+            }.getOrNull() ?: "현위치"
+        }
 
         val endpoint = String.format(
             Locale.US,
-            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code&timezone=auto",
+            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&timezone=auto",
             lat,
             lon
         )
@@ -174,21 +191,8 @@ class WeatherRepository(context: Context) {
                 }
                 out.toString(Charsets.UTF_8.name())
             }
-            val parsed = WeatherCodeMapper.parseOpenMeteoResponse(body)
+            WeatherCodeMapper.parseOpenMeteoResponse(body, cityLabel)
                 ?: throw IllegalStateException("날씨 JSON 파싱 실패")
-
-            val (tempC, code) = parsed
-            val (condKo, cat) = WeatherCodeMapper.mapWmoCode(code)
-            WeatherUiState(
-                tempC = tempC,
-                weatherCode = code,
-                conditionKo = condKo,
-                category = cat,
-                cityLabel = cityLabel,
-                isCached = false,
-                isLoading = false,
-                errorMessage = null
-            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -205,11 +209,11 @@ class WeatherRepository(context: Context) {
 
     fun saveFreshState(state: WeatherUiState) {
         require(!state.isCached && state.errorMessage == null && state.tempC?.isFinite() == true)
-        prefs.saveWeatherCache(requireNotNull(state.tempC), state.weatherCode, state.cityLabel, System.currentTimeMillis())
+        prefs.saveWeatherCache(requireNotNull(state.tempC), state.weatherCode, state.cityLabel, state.isDay, System.currentTimeMillis())
     }
 
     @SuppressLint("MissingPermission")
-    private fun resolveBestLocation(): Location? {
+    private suspend fun resolveBestLocation(): Location? {
         val fineGranted = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -228,11 +232,35 @@ class WeatherRepository(context: Context) {
         } else null
         val net = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
             ?.takeIf { isUsableLocation(it.latitude, it.longitude, it.time, nowMillis) }
-        return when {
-            gps != null && net != null -> if (gps.time >= net.time) gps else net
-            gps != null -> gps
-            else -> net
+        if (gps != null && nowMillis - gps.time <= RECENT_FIX_MILLIS) return gps
+        val last = listOfNotNull(gps, net).maxByOrNull { it.time }
+        if (last != null && nowMillis - last.time <= RECENT_FIX_MILLIS) return last
+
+        // At cold boot the navigation app may not have requested a fix yet.
+        val provider = if (fineGranted && runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            LocationManager.GPS_PROVIDER
+        } else {
+            LocationManager.NETWORK_PROVIDER
         }
+        val current = withTimeoutOrNull(LOCATION_WAIT_MILLIS) {
+            suspendCancellableCoroutine<Location?> { continuation ->
+                val signal = CancellationSignal()
+                continuation.invokeOnCancellation { signal.cancel() }
+                try {
+                    LocationManagerCompat.getCurrentLocation(lm, provider, signal, appContext.mainExecutor) {
+                        continuation.resume(it)
+                    }
+                } catch (_: SecurityException) {
+                    continuation.resume(null)
+                } catch (_: IllegalArgumentException) {
+                    // A number of FYT builds have no network provider.
+                    continuation.resume(null)
+                }
+            }
+        }
+        return current?.takeIf {
+            isUsableLocation(it.latitude, it.longitude, it.time, System.currentTimeMillis(), RECENT_FIX_MILLIS)
+        } ?: last
     }
 
     companion object {

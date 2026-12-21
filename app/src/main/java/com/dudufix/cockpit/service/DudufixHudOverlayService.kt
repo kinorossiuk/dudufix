@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -20,6 +21,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
@@ -40,6 +42,7 @@ import com.dudufix.cockpit.domain.weather.WeatherRepository
 import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
 import com.dudufix.cockpit.ui.theme.OverlayTokenColors
+import com.dudufix.cockpit.ui.toWeatherHud
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,6 +104,7 @@ class DudufixHudOverlayService : Service() {
     private var focusedIsRight: Boolean = true
     private var dimmerView: View? = null
     private var timeView: TextView? = null
+    private var weatherCityView: TextView? = null
     private var weatherView: TextView? = null
     private var coolantView: TextView? = null
     private var voltageView: TextView? = null
@@ -146,7 +150,7 @@ class DudufixHudOverlayService : Service() {
     private var lastSecondaryCol: Int? = null
     private var lastCoolantCol: Int? = null
     private var lastFormattedTime: String? = null
-    private var lastWeatherText: String? = null
+    private var lastWeatherState: WeatherUiState? = null
     private var lastCoolantText: String? = null
     private var lastVoltageText: String? = null
     private var inForeground: Boolean = false
@@ -535,11 +539,25 @@ class DudufixHudOverlayService : Service() {
             fontFeatureSettings = "tnum"
         }
 
+        val tvCity = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(12), 0, 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            // On a narrow screen shrink the city first, keeping all readings visible.
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
         val tvWeather = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             fontFeatureSettings = "tnum"
-            setPadding(dp(10), 0, 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+            compoundDrawablePadding = dp(4)
+            setPadding(dp(6), 0, 0, 0)
         }
 
         val tvCoolant = TextView(this).apply {
@@ -597,6 +615,7 @@ class DudufixHudOverlayService : Service() {
                 gravity = Gravity.CENTER_VERTICAL
                 visibility = if (cfg.hudEnabled) View.VISIBLE else View.GONE
                 addView(tvTime)
+                addView(tvCity)
                 addView(tvWeather)
                 addView(tvCoolant)
                 addView(tvVoltage)
@@ -636,6 +655,7 @@ class DudufixHudOverlayService : Service() {
             relayoutBtnView = tvRelayout
             telemetryGroup = telemetryRow
             timeView = tvTime
+            weatherCityView = tvCity
             weatherView = tvWeather
             coolantView = tvCoolant
             voltageView = tvVoltage
@@ -681,6 +701,7 @@ class DudufixHudOverlayService : Service() {
         }
 
         root.addView(tvTime)
+        root.addView(tvCity)
         root.addView(tvWeather)
         root.addView(tvCoolant)
         root.addView(tvVoltage)
@@ -742,6 +763,7 @@ class DudufixHudOverlayService : Service() {
         }
 
         timeView = tvTime
+        weatherCityView = tvCity
         weatherView = tvWeather
         coolantView = tvCoolant
         voltageView = tvVoltage
@@ -768,7 +790,6 @@ class DudufixHudOverlayService : Service() {
         // SimpleDateFormat instance did not.
         val formattedTime = ZonedDateTime.now().format(formatter)
 
-        val wText = latestWeather.tempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
         val cText = latestObd.coolantDisplayText
         val voltageText = latestObd.voltageDisplayText
 
@@ -813,19 +834,27 @@ class DudufixHudOverlayService : Service() {
         }
         if (primaryCol != lastPrimaryCol) {
             timeView?.setTextColor(primaryCol)
+            weatherView?.compoundDrawableTintList = ColorStateList.valueOf(primaryCol)
             settingsBtnView?.setTextColor(primaryCol)
             relayoutBtnView?.setTextColor(primaryCol)
             lastPrimaryCol = primaryCol
         }
 
-        if (wText != lastWeatherText) {
-            weatherView?.apply {
-                text = wText
-                contentDescription = "외기 온도 $wText"
+        if (latestWeather != lastWeatherState) {
+            val weather = latestWeather.toWeatherHud()
+            weatherCityView?.apply {
+                text = weather.city
+                visibility = if (weather.city.isEmpty()) View.GONE else View.VISIBLE
             }
-            lastWeatherText = wText
+            weatherView?.apply {
+                text = weather.temperature
+                contentDescription = weather.description
+                setCompoundDrawablesRelativeWithIntrinsicBounds(weather.icon ?: 0, 0, 0, 0)
+            }
+            lastWeatherState = latestWeather
         }
         if (secondaryCol != lastSecondaryCol) {
+            weatherCityView?.setTextColor(secondaryCol)
             weatherView?.setTextColor(secondaryCol)
             voltageView?.setTextColor(secondaryCol)
             lastSecondaryCol = secondaryCol
@@ -1025,6 +1054,7 @@ class DudufixHudOverlayService : Service() {
         relayoutBtnView = null
         telemetryGroup = null
         timeView = null
+        weatherCityView = null
         weatherView = null
         coolantView = null
         voltageView = null
@@ -1034,7 +1064,7 @@ class DudufixHudOverlayService : Service() {
         lastSecondaryCol = null
         lastCoolantCol = null
         lastFormattedTime = null
-        lastWeatherText = null
+        lastWeatherState = null
         lastCoolantText = null
         lastVoltageText = null
     }

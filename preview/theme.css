@@ -1100,6 +1100,7 @@ html[data-view="settings"] .cockpit-topbar {
   flex-shrink: 0;
 }
 
+.weather-reading,
 .coolant-reading {
   display: inline-flex;
   align-items: center;
@@ -1107,6 +1108,7 @@ html[data-view="settings"] .cockpit-topbar {
   color: var(--text-primary);
 }
 
+#hud-weather-city,
 .coolant-reading[data-has-reading="false"],
 .obd-voltage-reading {
   color: var(--text-secondary);
@@ -1114,6 +1116,20 @@ html[data-view="settings"] .cockpit-topbar {
 
 .obd-voltage-reading {
   white-space: nowrap;
+}
+
+.weather-reading {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+#hud-weather-city {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#hud-weather-icon {
+  flex: none;
 }
 
 .nav-sim-map-frame {

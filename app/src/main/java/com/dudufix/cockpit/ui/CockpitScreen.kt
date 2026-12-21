@@ -55,11 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -94,7 +97,6 @@ import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 @Composable
 fun CockpitScreen(
@@ -251,7 +253,7 @@ private fun CockpitTopTelemetryBar(
 ) {
     val tokens = LocalDsTokens.current
     val coolantColor = if (obdState.coolantTempC == null) tokens.textSecondary else tokens.textPrimary
-    val weather = weatherState.tempC?.let { "${it.roundToInt()}°C" } ?: "--°C"
+    val weather = remember(weatherState) { weatherState.toWeatherHud() }
     val coolant = obdState.coolantDisplayText
     val voltage = obdState.voltageDisplayText
 
@@ -267,12 +269,25 @@ private fun CockpitTopTelemetryBar(
         horizontalArrangement = Arrangement.spacedBy(tokens.space4, Alignment.End)
     ) {
         Text(nowText, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-        Text(
-            weather,
-            modifier = Modifier.semantics { contentDescription = "외기 온도 $weather" },
-            style = MaterialTheme.typography.titleSmall,
-            color = tokens.textPrimary
-        )
+        Row(
+            modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {
+                contentDescription = weather.description
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (weather.city.isNotEmpty()) {
+                Text(
+                    weather.city, modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.titleSmall, color = tokens.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            weather.icon?.let {
+                Icon(painterResource(it), contentDescription = null, modifier = Modifier.size(18.dp), tint = tokens.textPrimary)
+            }
+            Text(weather.temperature, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, maxLines = 1)
+        }
         Text(
             coolant,
             modifier = Modifier.semantics {
@@ -944,7 +959,11 @@ private fun DiagnosticsAndSettingsPanel(
                         verticalArrangement = Arrangement.spacedBy(tokens.space2)
                     ) {
                         Text(
-                            "날씨 기준 도시 (GPS 미수신 시 대체) · 현재: ${weatherState.cityLabel}",
+                            when {
+                                weatherState.tempC == null -> "날씨 미수신"
+                                weatherState.isCached -> "마지막 수신 · ${weatherState.cityLabel}*"
+                                else -> "날씨 지역 · ${weatherState.cityLabel}"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = tokens.textPrimary
                         )
@@ -961,6 +980,11 @@ private fun DiagnosticsAndSettingsPanel(
                             Text("날씨 새로고침", color = tokens.textPrimary)
                         }
                     }
+                    Text(
+                        "위치를 확인할 수 없을 때 사용할 도시",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
+                    )
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(tokens.space2),

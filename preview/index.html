@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dudufix Cockpit 미리보기</title>
-  <link rel="stylesheet" href="./theme.css?v=1.0.32" />
+  <link rel="stylesheet" href="./theme.css?v=weather" />
 </head>
 <body>
   <div class="cockpit-shell">
@@ -15,7 +15,13 @@
       </div>
       <div class="telemetry-values" id="telemetry-values" role="group" aria-label="콕핏 시계와 온도">
         <time class="display-clock" id="hud-clock">19:50</time>
-        <span id="hud-weather-temp" title="외기 온도">--°C</span>
+        <span class="weather-reading" id="hud-weather" role="img" aria-label="외기 온도 미수신">
+          <span id="hud-weather-city" hidden></span>
+          <svg id="hud-weather-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path />
+          </svg>
+          <span id="hud-weather-temp">--°C</span>
+        </span>
         <span class="coolant-reading" id="hud-coolant" data-has-reading="false" title="냉각수 온도">
           <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0Z" />
@@ -241,9 +247,10 @@
                 <summary>날씨·야간 모드</summary>
                 <div class="settings-detail-body">
                   <div class="chip-row settings-inline">
-                    <h3 class="setting-heading" id="weather-settings-title">날씨 기준 도시 (GPS 미수신 시 대체) · 현재: <span id="weather-city">서울</span></h3>
+                    <h3 class="setting-heading" id="weather-settings-title">날씨 지역 · <span id="weather-city">미수신</span></h3>
                     <button type="button" class="btn btn-secondary" id="weather-refresh-btn">날씨 새로고침</button>
                   </div>
+                  <p class="settings-hint">위치를 확인할 수 없을 때 사용할 도시</p>
                   <div class="chip-row" id="weather-cities" role="group" aria-label="날씨 기준 도시">
                     <button type="button" class="btn btn-secondary" aria-pressed="true" data-latitude="37.5665" data-longitude="126.9780">서울</button>
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="37.4563" data-longitude="126.7052">인천</button>
@@ -251,6 +258,7 @@
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.8714" data-longitude="128.6014">대구</button>
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="36.3504" data-longitude="127.3845">대전</button>
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.1595" data-longitude="126.8526">광주</button>
+                    <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="37.4294" data-longitude="127.2550">경기 광주시</button>
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="35.5384" data-longitude="129.3114">울산</button>
                     <button type="button" class="btn btn-secondary" aria-pressed="false" data-latitude="33.4996" data-longitude="126.5312">제주</button>
                   </div>
@@ -441,6 +449,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.32"></script>
+  <script src="../app/src/main/assets/weather/regions.js"></script>
+  <script src="./app.js?v=weather"></script>
 </body>
 </html>

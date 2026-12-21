@@ -111,6 +111,10 @@ Stable은 처음에 음악과 지도를 같은 너비로 엽니다. 지도를 �
 |---|---|
 | ![왼쪽 음악과 오른쪽 지도가 같은 너비인 야간 주행 화면](preview/screenshots/screen-1-driving-night.png) | ![오른쪽 지도를 65%로 넓힌 주간 주행 화면](preview/screenshots/screen-2-driving-day.png) |
 
+**개발 중인 상단 날씨 표시** · 경기 광주시에서 구름이 조금 끼고 기온이 3°C인 경우의 예시입니다. [지역명과 아이콘 표시 기준](#상단-날씨-표시)
+
+![상단 바에 시각, 경기 광주시, 해와 구름 아이콘, 기온 3°C, OBD 수온과 전압이 나란히 표시된 예시](preview/screenshots/weather-gyeonggi-gwangju.png)
+
 ### OBD 진단 미리보기
 
 [OBD 동글을 연결](#obd와-날씨)하면 **고장코드 조회** 버튼이 활성화됩니다. 아래 수온과 전압, 고장코드 `P0133`은 예시 값입니다.
@@ -168,6 +172,18 @@ adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS
 - **수온과 전압**은 냉각수 온도(`0105`)와 어댑터 입력 전압(`ATRV`)입니다. 수온 응답이 없어도 유효한 전압은 표시합니다. 오래된 값은 각각 `--°C`, `-- V`로 표시합니다.
 - **OBD → OBD 고장코드 진단**에서 코드를 조회할 수 있습니다. 소거를 확인하면 차량에 요청을 보내고 남은 코드를 다시 조회합니다.
 - **화면·날씨 → 날씨·야간 모드**에서 GPS를 수신하지 못할 때 사용할 도시를 설정합니다. 기기가 시스템 테마 변경을 허용하면 **네이버지도 야간모드 연동**으로 밝기에 맞춰 테마를 바꿀 수 있습니다. DUDU의 전역 테마 동기화를 사용한다면 아래 설정을 따르세요.
+
+### 상단 날씨 표시
+
+공개된 Stable 1.1.1과 Voice 1.1.1-voice.2는 외기 온도만 표시합니다. 개발 버전은 주행 HUD와 설정 화면에 **지역명 · 날씨 아이콘 · 기온**을 함께 표시합니다.
+
+Android 10 에뮬레이터에 경기 광주시 좌표를 입력하고 [주행 HUD](preview/screenshots/weather-hud-android10.png)와 [Dudufix 설정 화면](preview/screenshots/weather-settings-android10.png)을 캡처했습니다.
+
+- 위치 권한을 허용하면 날씨 조회에 사용한 GPS 또는 네트워크 좌표로 기기 안에서 지역명을 찾습니다. 경기도 광주는 **경기 광주시**, 광주 서구는 **광주 서구**로 표시합니다. 경계 부근에서는 GPS 오차나 지도 단순화로 이웃 지역이 표시될 수 있습니다.
+- 화면이 켜져 있으면 15분마다 날씨를 갱신합니다. 이동 직후에는 **화면·날씨 → 날씨 새로고침**을 누르세요. 위치를 확인할 수 없으면 설정한 대체 도시를 사용합니다. 좌표가 국내 경계 자료에 없으면 **현위치**로 표시합니다.
+- 맑음과 구름 조금은 낮에 해, 밤에 달로 표시합니다. 흐림·안개·비·눈·뇌우는 각각 다른 아이콘을 씁니다. 지역명 뒤 `*`는 마지막으로 수신한 날씨이며 최대 6시간까지 사용합니다. 기온을 받지 못했고 저장된 값도 없으면 `--°C`로 표시합니다.
+
+날씨는 [Open-Meteo](https://open-meteo.com/en/docs)에서 받습니다. 행정동 경계는 [통계청 통계지리정보서비스(SGIS)](https://sgis.kostat.go.kr)가 공공누리 제1유형으로 개방한 자료를 [vuski/admdongkor](https://github.com/vuski/admdongkor)와 [mapcn-kr](https://github.com/DevMinGeonPark/mapcn-kr)에서 가공한 것입니다. Dudufix는 [지역명을 줄이고 좌표를 정수로 변환](scripts/build-weather-regions.py)했습니다. 경계 데이터는 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)으로 배포됩니다.
 
 ## DUDU에서 미등과 네이버지도 테마 연동하기
 

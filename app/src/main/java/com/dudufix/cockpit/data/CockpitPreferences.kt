@@ -57,7 +57,8 @@ data class CockpitConfig(
     val obdMode: ObdConnectionMode = ObdConnectionMode.AUTO_BLE_THEN_SPP,
     val fallbackCityKey: String = "SEOUL",
     val cachedWeatherTempC: Float? = null,
-    val cachedWeatherCode: Int = 0,
+    val cachedWeatherCode: Int = -1,
+    val cachedWeatherIsDay: Boolean = true,
     val cachedWeatherCity: String = "서울",
     val cachedWeatherTimestampMillis: Long = 0L
 ) {
@@ -136,7 +137,8 @@ class CockpitPreferences(context: Context) {
             obdMode = ObdConnectionMode.entries[obdModeOrdinal],
             fallbackCityKey = stringVal(KEY_CITY_KEY).orEmpty().ifBlank { "SEOUL" },
             cachedWeatherTempC = cachedTemp,
-            cachedWeatherCode = intVal(KEY_WEATHER_CODE, 0),
+            cachedWeatherCode = intVal(KEY_WEATHER_CODE, -1),
+            cachedWeatherIsDay = boolVal(KEY_WEATHER_IS_DAY, true),
             cachedWeatherCity = stringVal(KEY_WEATHER_CITY).orEmpty().ifBlank { "서울" },
             cachedWeatherTimestampMillis = longVal(KEY_WEATHER_TS, 0L)
         )
@@ -269,11 +271,12 @@ class CockpitPreferences(context: Context) {
         }
     }
 
-    fun saveWeatherCache(tempC: Float, code: Int, city: String, timestampMillis: Long) {
+    fun saveWeatherCache(tempC: Float, code: Int, city: String, isDay: Boolean, timestampMillis: Long) {
         if (!tempC.isFinite()) return
         prefs.edit()
             .putFloat(KEY_WEATHER_TEMP, tempC)
             .putInt(KEY_WEATHER_CODE, code)
+            .putBoolean(KEY_WEATHER_IS_DAY, isDay)
             .putString(KEY_WEATHER_CITY, city)
             .putLong(KEY_WEATHER_TS, timestampMillis)
             .apply()
@@ -428,6 +431,7 @@ class CockpitPreferences(context: Context) {
         private const val KEY_HOME_COORDINATES = "home_coordinates"
         private const val KEY_WEATHER_TEMP = "weather_temp"
         private const val KEY_WEATHER_CODE = "weather_code"
+        private const val KEY_WEATHER_IS_DAY = "weather_is_day"
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_WEATHER_TS = "weather_ts"
         private const val KEY_OTA_URL = "ota_manifest_url"
