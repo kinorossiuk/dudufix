@@ -7,4 +7,5 @@
     <string name="media_listener_label">Dudufix 미디어 세션 연동</string>
     <string name="hud_action_settings">설정</string>
     <string name="hud_action_relayout_pip">PIP 재정렬</string>
+    <string name="voice_notification_title">Dudufix 음성 호출</string>
 </resources>

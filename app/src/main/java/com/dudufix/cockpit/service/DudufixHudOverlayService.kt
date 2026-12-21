@@ -45,7 +45,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +62,19 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal suspend fun refreshWeather(
+    fetch: suspend () -> WeatherUiState,
+    save: (WeatherUiState) -> Unit,
+    apply: (WeatherUiState) -> Unit
+) {
+    val updated = fetch()
+    currentCoroutineContext().ensureActive()
+    if (!updated.isCached && updated.errorMessage == null && updated.tempC?.isFinite() == true) {
+        save(updated)
+    }
+    apply(updated)
+}
 
 /**
  * Persistent foreground service hosting the Top-Right Telemetry HUD overlay
@@ -165,6 +180,8 @@ class DudufixHudOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        createNotificationChannel()
+        ensureForeground()
         activeInstance = this
         prefs = CockpitPreferences(this)
         otaInstallBlocked.value = prefs.isOtaInstallBlocked()
@@ -180,13 +197,6 @@ class DudufixHudOverlayService : Service() {
                 lastSystemDialogPackage = DudufixSplitAccessibilityService.lastSystemDialogPackage.value
             )
         )
-        // Android gives a startForegroundService() call only a short window to
-        // reach startForeground(). Announce the notification first, attach the
-        // top bar as soon as the cheap state is ready, and leave the potentially
-        // slow OBD/accessibility binder calls for last so the menu is visible
-        // before a PIP launch's top-bar timeout can expire.
-        createNotificationChannel()
-        ensureForeground()
         reloadConfig()
         screenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
         weatherRepo = WeatherRepository(this)
@@ -372,6 +382,8 @@ class DudufixHudOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        _foregroundReady.value = false
+        inForeground = false
         super.onDestroy()
         if (activeInstance === this) activeInstance = null
         runCatching { unregisterReceiver(wakeReceiver) }
@@ -483,10 +495,14 @@ class DudufixHudOverlayService : Service() {
     private suspend fun refreshWeatherInternal() {
         reloadConfig()
         val cfg = cachedConfig
-        val updated = weatherRepo.fetchCurrentWeather(cfg.fallbackCityKey)
-        latestWeather = updated
-        _sharedWeather.value = updated
-        updateHudTexts()
+        refreshWeather(
+            fetch = { weatherRepo.fetchCurrentWeather(cfg.fallbackCityKey) },
+            save = weatherRepo::saveFreshState
+        ) { updated ->
+            latestWeather = updated
+            _sharedWeather.value = updated
+            updateHudTexts()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1052,6 +1068,7 @@ class DudufixHudOverlayService : Service() {
         if (inForeground) return
         startForeground(NOTIFICATION_ID, buildNotification())
         inForeground = true
+        _foregroundReady.value = true
     }
 
     private fun stopOverlayServiceIfIdle(): Boolean {
@@ -1071,6 +1088,7 @@ class DudufixHudOverlayService : Service() {
             removeOverlay()
             stopForeground(STOP_FOREGROUND_REMOVE)
             inForeground = false
+            _foregroundReady.value = false
         }
         return stopped
     }
@@ -1100,7 +1118,7 @@ class DudufixHudOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_cockpit_launcher)
-            .setContentTitle("Dudufix Cockpit 실행 중")
+            .setContentTitle("${getString(R.string.app_name)} 실행 중")
             .setContentText("우측 상단에 시간, 날씨, OBD 수온과 전압을 표시합니다.")
             .setContentIntent(pending)
             .setOngoing(true)
@@ -1141,6 +1159,8 @@ class DudufixHudOverlayService : Service() {
         private val seamSyncEvent = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
         private val _sharedWeather = MutableStateFlow(WeatherUiState())
         val sharedWeather: StateFlow<WeatherUiState> = _sharedWeather.asStateFlow()
+        private val _foregroundReady = MutableStateFlow(false)
+        val foregroundReady: StateFlow<Boolean> = _foregroundReady.asStateFlow()
 
         fun setCockpitVisible(visible: Boolean) {
             cockpitVisible.value = visible

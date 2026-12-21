@@ -3,6 +3,7 @@ package com.dudufix.cockpit.ui
 import android.content.Context
 import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.service.PipDiagnostics
+import com.dudufix.cockpit.service.selectPipIssueReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -101,8 +102,10 @@ internal fun buildPipGitHubIssueBody(
     deviceSnapshot: String?,
     report: String?,
     failureMessage: String?,
-    maxBodyLength: Int = MAX_API_ISSUE_BODY_LENGTH
+    maxBodyLength: Int = MAX_API_ISSUE_BODY_LENGTH,
+    priorityReport: String? = null
 ): String {
+    require(maxBodyLength >= 0)
     val headerSection = buildString {
         if (!failureMessage.isNullOrBlank()) {
             append("### 발생 증상\n\n")
@@ -118,13 +121,41 @@ internal fun buildPipGitHubIssueBody(
     }
     val rawReport = report?.trim()
     if (rawReport.isNullOrEmpty()) {
-        return "${headerSection}(기록된 PIP 실행 로그 없음)"
+        return "${headerSection}(기록된 PIP 실행 로그 없음)".take(maxBodyLength)
     }
 
     val full = "${headerSection}```text\n$rawReport\n```"
     if (full.length <= maxBodyLength) return full
 
-    val lines = rawReport.lines()
+    var fallbackReport = rawReport
+    val sections = rawReport.split("\n\n")
+    val isExport = sections.firstOrNull() == "Dudufix PIP diagnostics"
+    if (isExport) {
+        val reports = sections.drop(1)
+        val launches = reports.filterNot { section ->
+            section.lineSequence().drop(1).firstOrNull()?.matches(Regex("""\+\d+ms TC .*""")) == true
+        }
+        val remainingReports = rawReport.removePrefix("${sections.first()}\n\n")
+        val selected = priorityReport?.takeIf { it.isNotEmpty() && remainingReports.contains(it) }
+            ?: selectPipIssueReport(launches, failureScreen = failureMessage != null)
+            ?: if (failureMessage == null && launches.isEmpty()) reports.firstOrNull() else null
+        if (selected != null) {
+            val notice = "... (일부 중간 줄 생략) ..."
+            val prefix = "$headerSection```text\n${sections.first()}\n\n$selected"
+            val suffix = "\n```"
+            val selectedIndex = remainingReports.indexOf(selected)
+            val otherReports = remainingReports.removeRange(selectedIndex, selectedIndex + selected.length).trim()
+            val separator = "\n\n$notice\n\n"
+            val available = maxBodyLength - prefix.length - suffix.length
+            if (available >= separator.length) {
+                return prefix + separator + otherReports.take(available - separator.length) + suffix
+            }
+            if (available >= 0) return prefix + suffix
+            fallbackReport = "${sections.first()}\n\n$selected"
+        }
+    }
+
+    val lines = fallbackReport.lines()
     val firstLine = lines.firstOrNull().orEmpty()
     val notice = "... (일부 중간 줄 생략) ..."
     val tail = mutableListOf<String>()
@@ -143,7 +174,7 @@ internal fun buildPipGitHubIssueBody(
         add(notice)
         addAll(tail)
     }.joinToString("\n")
-    return "${headerSection}```text\n$truncatedReport\n```"
+    return "${headerSection}```text\n$truncatedReport\n```".take(maxBodyLength)
 }
 
 internal fun escapeJsonString(value: String): String = buildString(value.length + 16) {
@@ -202,8 +233,11 @@ internal suspend fun uploadPipDiagnosticIssue(
     val appContext = context.applicationContext
     val snapshot = withContext(Dispatchers.Default) { PipDiagnostics.collectDeviceSnapshot(appContext) }
     val report = withContext(Dispatchers.IO) { PipDiagnostics.export(appContext) }
+    val priorityReport = withContext(Dispatchers.IO) {
+        PipDiagnostics.reportForIssue(appContext, failureScreen = failureMessage != null)
+    }
     val title = buildPipGitHubIssueTitle(failureMessage, BuildConfig.VERSION_NAME)
-    val body = buildPipGitHubIssueBody(snapshot, report, failureMessage)
+    val body = buildPipGitHubIssueBody(snapshot, report, failureMessage, priorityReport = priorityReport)
     val payload = buildPipGitHubIssuePayloadJson(title, body)
 
     return withContext(Dispatchers.IO) {

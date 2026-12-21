@@ -29,12 +29,13 @@ SVC="com.dudufix.cockpit/com.dudufix.cockpit.service.DudufixSplitAccessibilitySe
 SVC_SHORT="com.dudufix.cockpit/.service.DudufixSplitAccessibilityService"
 APK="$ROOT_DIR/dist/dudufix-fyt7862s.apk"
 
+ANDROID_USER=$("${ADB[@]}" shell am get-current-user | tr -d '\r')
+if [[ ! "$ANDROID_USER" =~ ^[0-9]+$ ]]; then
+  echo "Could not determine the active Android user." >&2
+  exit 1
+fi
+
 if $CHECK_ACCESSIBILITY; then
-  ANDROID_USER=$("${ADB[@]}" shell am get-current-user | tr -d '\r')
-  if [[ ! "$ANDROID_USER" =~ ^[0-9]+$ ]]; then
-    echo "Could not determine the active Android user." >&2
-    exit 1
-  fi
   echo "Android user: $ANDROID_USER"
   "${ADB[@]}" shell dumpsys package "$PKG" | awk '
     /WRITE_SECURE_SETTINGS: granted=/ { print; found = 1 }
@@ -50,24 +51,53 @@ if $CHECK_ACCESSIBILITY; then
   exit 0
 fi
 
-if [ -f "$APK" ]; then
-  echo "[1/5] Installing $APK ..."
-  "${ADB[@]}" install -r "$APK"
+list_packages() {
+  local result line
+  if ! result=$("${ADB[@]}" shell pm list packages "$@" --user "$ANDROID_USER" "$PKG" | tr -d '\r'); then
+    echo "Could not query packages for Android user $ANDROID_USER." >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    if [ -n "$line" ] && [[ ! "$line" =~ ^package:[a-zA-Z0-9._]+$ ]]; then
+      echo "Unexpected package query result: $line" >&2
+      return 1
+    fi
+  done <<< "$result"
+  printf '%s\n' "$result"
+}
+
+INSTALLED=$(list_packages)
+if grep -Fxq "package:$PKG" <<< "$INSTALLED"; then
+  echo "[1/5] Dudufix is already installed for Android user $ANDROID_USER; keeping it unchanged."
+elif [ -f "$APK" ]; then
+  KNOWN_PACKAGES=$(list_packages -u)
+  if grep -Fxq "package:$PKG" <<< "$KNOWN_PACKAGES"; then
+    echo "[1/5] Enabling the existing Dudufix package for Android user $ANDROID_USER..."
+    if ! INSTALL_RESULT=$("${ADB[@]}" shell pm install-existing --user "$ANDROID_USER" "$PKG" | tr -d '\r') ||
+      [ "$INSTALL_RESULT" != "Package $PKG installed for user: $ANDROID_USER" ]; then
+      echo "Could not enable the existing package; refusing to replace it." >&2
+      echo "$INSTALL_RESULT" >&2
+      exit 1
+    fi
+  else
+    echo "[1/5] Installing $APK for Android user $ANDROID_USER ..."
+    "${ADB[@]}" install --user "$ANDROID_USER" "$APK"
+  fi
 else
   echo "[1/5] APK not found at $APK, skipping install"
 fi
 
 echo "[2/5] Granting WRITE_SECURE_SETTINGS for Dudufix accessibility recovery..."
-"${ADB[@]}" shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS
+"${ADB[@]}" shell pm grant --user "$ANDROID_USER" "$PKG" android.permission.WRITE_SECURE_SETTINGS
 
 echo "[3/5] Allowing overlay, battery/doze whitelist, and Freeform PIP..."
-"${ADB[@]}" shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow
+"${ADB[@]}" shell appops set --user "$ANDROID_USER" "$PKG" SYSTEM_ALERT_WINDOW allow
 "${ADB[@]}" shell dumpsys deviceidle whitelist +"$PKG"
 "${ADB[@]}" shell settings put global enable_freeform_support 1
 "${ADB[@]}" shell settings put global force_resizable_activities 1
 
 echo "[4/5] Enabling Dudufix Accessibility Service (preserving existing services)..."
-EXISTING=$("${ADB[@]}" shell settings get secure enabled_accessibility_services | tr -d '\r')
+EXISTING=$("${ADB[@]}" shell settings --user "$ANDROID_USER" get secure enabled_accessibility_services | tr -d '\r')
 MERGED=$(python3 -c '
 import sys
 existing, full, short = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -76,12 +106,12 @@ if not any(p.lower() in (full.lower(), short.lower()) for p in parts):
     parts.append(full)
 print(":".join(parts))
 ' "$EXISTING" "$SVC" "$SVC_SHORT")
-"${ADB[@]}" shell settings put secure enabled_accessibility_services "'$MERGED'"
-"${ADB[@]}" shell settings put secure accessibility_enabled 1
+"${ADB[@]}" shell settings --user "$ANDROID_USER" put secure enabled_accessibility_services "'$MERGED'"
+"${ADB[@]}" shell settings --user "$ANDROID_USER" put secure accessibility_enabled 1
 
 if [ -n "${DUDUFIX_GITHUB_TOKEN:-}" ]; then
   echo "[4.5/5] Registering GitHub log upload token via ADB broadcast..."
-  "${ADB[@]}" shell am broadcast -n "$PKG/.receiver.AdbConfigReceiver" -a "$PKG.ACTION_SET_GITHUB_TOKEN" --es token "$DUDUFIX_GITHUB_TOKEN"
+  "${ADB[@]}" shell am broadcast --user "$ANDROID_USER" -n "$PKG/.receiver.AdbConfigReceiver" -a "$PKG.ACTION_SET_GITHUB_TOKEN" --es token "$DUDUFIX_GITHUB_TOKEN"
 fi
 
 echo "[5/5] Verifying granted state..."

@@ -426,8 +426,11 @@ class ReviewRegressionTest {
 
     @Test
     fun launcherOpensPipAndSettingsAndFailureRequestsDoNotRelaunch() {
-        assertTrue(CockpitConfig().autoLaunchOnAppOpen)
         val main = "android.intent.action.MAIN"
+        assertEquals(
+            if (BuildConfig.VOICE_TRIAL) CockpitEntry.SETTINGS else CockpitEntry.PIP,
+            resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = CockpitConfig().autoLaunchOnAppOpen)
+        )
         assertEquals(CockpitEntry.PIP, resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = true))
         assertEquals(CockpitEntry.PIP, resolveCockpitEntry(null, openedSettingsAlias = false, autoLaunchPip = true))
         assertEquals(CockpitEntry.SETTINGS, resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = false))

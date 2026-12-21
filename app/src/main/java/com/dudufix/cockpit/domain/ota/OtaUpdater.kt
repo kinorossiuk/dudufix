@@ -48,10 +48,13 @@ enum class OtaInstallOutcome {
  */
 object OtaUpdater {
     private const val OFFICIAL_RELEASE_DOWNLOAD = "https://github.com/kinorossiuk/dudufix/releases/download/"
-    private const val DIAGNOSTIC_APK = "dudufix-fyt7862s-pip-diagnostics.apk"
-    private const val DIAGNOSTIC_VERSION_SUFFIX = "-pip-diagnostics"
-    internal const val DIAGNOSTIC_MANIFEST_URL =
-        "https://github.com/kinorossiuk/dudufix/releases/latest/download/version-pip-diagnostics.json"
+    private const val OFFICIAL_LATEST = "https://github.com/kinorossiuk/dudufix/releases/latest/download/"
+
+    internal const val VOICE_MANIFEST_URL = "${OFFICIAL_LATEST}version-voice.json"
+    internal const val VOICE_PACKAGE = "com.dudufix.cockpit.voice"
+    internal const val STABLE_PACKAGE = "com.dudufix.cockpit"
+    private val stableVersion = Regex("""[0-9]+\.[0-9]+\.[0-9]+-fyt7862s""")
+    private val voiceVersion = Regex("""[0-9]+\.[0-9]+\.[0-9]+-fyt7862s-voice\.[0-9]+""")
 
     private const val HTTP_OK = 200
     private const val MAX_REDIRECTS = 5
@@ -102,12 +105,12 @@ object OtaUpdater {
         return trimmed
     }
 
-    internal fun updateSourceUrl(configuredUrl: String?, diagnosticBuild: Boolean): String? =
-        if (diagnosticBuild && configuredUrl == CockpitConfig.DEFAULT_OTA_URL) {
-            DIAGNOSTIC_MANIFEST_URL
-        } else {
-            configuredUrl
-        }
+    // Old installations may have saved the retired diagnostic feed explicitly.
+    internal fun stableSource(url: String): String = when (url) {
+        "${OFFICIAL_LATEST}version-pip-diagnostics.json",
+        "${OFFICIAL_LATEST}dudufix-fyt7862s-pip-diagnostics.apk" -> CockpitConfig.DEFAULT_OTA_URL
+        else -> url
+    }
 
     fun isDirectApkUrl(url: String): Boolean {
         val path = runCatching { URI(url.trim()).path }.getOrNull().orEmpty()
@@ -117,21 +120,41 @@ object OtaUpdater {
     // GitHub's latest redirect briefly returned the previous tag after a release.
     // Use a fresh URL for that redirect without changing custom manifest URLs.
     internal fun manifestRequestUrl(url: String, checkedAtMillis: Long): String =
-        if (url == CockpitConfig.DEFAULT_OTA_URL || url == DIAGNOSTIC_MANIFEST_URL) {
+        if (url == CockpitConfig.DEFAULT_OTA_URL || url == VOICE_MANIFEST_URL) {
             "$url?ota_check=$checkedAtMillis"
         } else {
             url
         }
 
-    internal fun validateDiagnosticRelease(release: OtaReleaseInfo, currentVersionCode: Long) {
-        require(release.versionCode >= currentVersionCode) { "설치된 빌드와 같거나 더 최신인 진단 버전이 필요합니다." }
-        val baseVersion = release.versionName.removeSuffix(DIAGNOSTIC_VERSION_SUFFIX)
+    // Only the official Voice manifest may install another package from Stable.
+    // A custom server or a direct APK can update the calling app only.
+    internal fun targetPackage(caller: String, serverUrl: String): String =
+        if (caller == STABLE_PACKAGE && serverUrl == VOICE_MANIFEST_URL) VOICE_PACKAGE else caller
+
+    internal fun validateOfficialRelease(release: OtaReleaseInfo, serverUrl: String) {
+        val voice = when (serverUrl) {
+            VOICE_MANIFEST_URL -> true
+            CockpitConfig.DEFAULT_OTA_URL -> false
+            else -> return
+        }
+        val version = if (voice) voiceVersion else stableVersion
+        val tagVersion = release.versionName.substringBefore("-voice.")
+        val apk = if (voice) "dudufix-fyt7862s-voice.apk" else "dudufix-fyt7862s.apk"
         require(
-            baseVersion != release.versionName &&
-                release.apkUrl == "${OFFICIAL_RELEASE_DOWNLOAD}v$baseVersion/$DIAGNOSTIC_APK" &&
+            version.matches(release.versionName) &&
+                release.apkUrl == "${OFFICIAL_RELEASE_DOWNLOAD}v$tagVersion/$apk" &&
                 release.apkSizeBytes > 0L &&
                 SHA256_HEX_REGEX.matches(release.sha256)
-        ) { "공식 PIP 진단 버전 정보를 확인할 수 없습니다." }
+        ) { "공식 업데이트 정보를 확인할 수 없습니다." }
+    }
+
+    internal fun acceptsArchive(caller: String, serverUrl: String, apkPackage: String, version: String): Boolean {
+        if (apkPackage != targetPackage(caller, serverUrl)) return false
+        return when (serverUrl) {
+            VOICE_MANIFEST_URL -> apkPackage == VOICE_PACKAGE && voiceVersion.matches(version)
+            CockpitConfig.DEFAULT_OTA_URL -> apkPackage == STABLE_PACKAGE && stableVersion.matches(version)
+            else -> true
+        }
     }
 
     fun resolveApkUrl(manifestUrl: String, apkField: String): String {
@@ -227,15 +250,15 @@ object OtaUpdater {
         )
     }
 
-    fun installedVersionInfo(context: Context): Pair<Long, String> {
+    fun installedVersionInfo(context: Context, packageName: String = context.packageName): Pair<Long, String> {
         return runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val info = context.packageManager.getPackageInfo(packageName, 0)
             PackageInfoCompat.getLongVersionCode(info) to (info.versionName ?: "")
         }.getOrDefault(0L to "")
     }
 
     suspend fun fetchReleaseInfo(otaUrl: String, currentVersionCode: Long): OtaReleaseInfo {
-        val validUrl = validateOtaUrl(otaUrl)
+        val validUrl = validateOtaUrl(otaUrl)?.let(::stableSource)
             ?: throw IllegalArgumentException("올바른 http 또는 https 주소를 입력해 주세요.")
         if (isDirectApkUrl(validUrl)) {
             return OtaReleaseInfo(
@@ -269,8 +292,8 @@ object OtaUpdater {
                     }
                     out.toByteArray()
                 }
-                val release = parseManifestJson(bytes.toString(Charsets.UTF_8), validUrl)
-                if (validUrl == DIAGNOSTIC_MANIFEST_URL) validateDiagnosticRelease(release, currentVersionCode)
+                val release = parseManifestJson(bytes.toString(Charsets.UTF_8), conn.url.toString())
+                validateOfficialRelease(release, validUrl)
                 release
             } finally {
                 conn.disconnect()
@@ -307,7 +330,7 @@ object OtaUpdater {
         val dir = File(context.cacheDir, OTA_SUBDIR)
         val apk = otaApkFile(dir, serverUrl)
         if (!apk.isFile) return null
-        val archiveVersionCode = readArchiveVersionCode(context, apk)
+        val archiveVersionCode = readArchiveVersionCode(context, apk, serverUrl)
         val ageMillis = (System.currentTimeMillis() - apk.lastModified()).coerceAtLeast(0L)
         if (archiveVersionCode == null ||
             shouldDiscardCachedApk(archiveVersionCode, currentVersionCode, ageMillis)
@@ -318,25 +341,30 @@ object OtaUpdater {
         CachedOtaApk(apk, serverUrl, archiveVersionCode)
     }
 
-    private fun readArchiveVersionCode(context: Context, file: File): Long? {
-        val archive = readDudufixArchive(context, file) ?: return null
+    private fun readArchiveVersionCode(context: Context, file: File, serverUrl: String): Long? {
+        val archive = readDudufixArchive(context, file, serverUrl) ?: return null
+        if (!hasMatchingSigner(installedSigningDigests(context), signingCertificateDigests(archive))) return null
         return PackageInfoCompat.getLongVersionCode(archive).takeIf { it > 0L }
     }
 
-    private fun readDudufixArchive(context: Context, file: File): PackageInfo? {
+    private fun readDudufixArchive(context: Context, file: File, serverUrl: String): PackageInfo? {
         // Android 9/10 only collect archive certificates for GET_SIGNATURES,
         // even when GET_SIGNING_CERTIFICATES is requested to populate signingInfo.
         @Suppress("DEPRECATION")
         val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
             ?: return null
-        return archive.takeIf { it.packageName == context.packageName }
+        return archive.takeIf {
+            acceptsArchive(context.packageName, serverUrl, it.packageName, it.versionName.orEmpty())
+        }
     }
 
     private fun signingCertificateDigests(info: PackageInfo?): Set<String> {
-        val signingInfo = info?.signingInfo ?: return emptySet()
-        val signers = signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
-            ?: signingInfo.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+        val signingInfo = info?.signingInfo
+        @Suppress("DEPRECATION")
+        val signers = signingInfo?.apkContentsSigners?.takeIf { it.isNotEmpty() }
+            ?: signingInfo?.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+            ?: info?.signatures?.takeIf { it.isNotEmpty() }
             ?: return emptySet()
         val sha256 = MessageDigest.getInstance("SHA-256")
         return signers.mapTo(linkedSetOf()) { sig ->
@@ -344,11 +372,12 @@ object OtaUpdater {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun installedSigningDigests(context: Context): Set<String> {
         val info = runCatching {
             context.packageManager.getPackageInfo(
                 context.packageName,
-                PackageManager.GET_SIGNING_CERTIFICATES
+                PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
             )
         }.getOrNull()
         return signingCertificateDigests(info)
@@ -383,6 +412,8 @@ object OtaUpdater {
         serverUrl: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): CachedOtaApk {
+        validateOfficialRelease(release, serverUrl)
+        val targetPackage = targetPackage(context.packageName, serverUrl)
         val validUrl = validateOtaUrl(release.apkUrl)
             ?: throw IllegalArgumentException("유효하지 않은 APK 다운로드 주소입니다.")
         val otaDir = File(context.cacheDir, OTA_SUBDIR).apply { mkdirs() }
@@ -405,27 +436,26 @@ object OtaUpdater {
             } finally {
                 conn.disconnect()
             }
-            val archive = readDudufixArchive(context, partFile)
+            val archive = readDudufixArchive(context, partFile, serverUrl)
                 ?: throw IllegalStateException("Dudufix APK의 패키지 정보를 읽을 수 없습니다.")
             val versionCode = PackageInfoCompat.getLongVersionCode(archive)
             check(versionCode > 0L) { "Dudufix APK의 패키지 정보를 읽을 수 없습니다." }
-            val installedCode = installedVersionInfo(context).first
+            val installedCode = installedVersionInfo(context, targetPackage).first
             if (installedCode > 0L && versionCode < installedCode) {
                 throw IllegalStateException("설치된 버전보다 낮은 APK는 업데이트할 수 없습니다 ($versionCode < $installedCode).")
             }
             val installedSigners = installedSigningDigests(context)
             val archiveSigners = signingCertificateDigests(archive)
-            if (installedSigners.isNotEmpty() && !hasMatchingSigner(installedSigners, archiveSigners)) {
+            if (!hasMatchingSigner(installedSigners, archiveSigners)) {
                 throw IllegalStateException("APK 서명이 현재 설치된 앱과 일치하지 않습니다.")
             }
             if (release.sha256.isNotBlank() && versionCode != release.versionCode) {
                 throw IllegalStateException("APK 버전이 매니페스트와 일치하지 않습니다 ($versionCode / ${release.versionCode}).")
             }
-            if (serverUrl == DIAGNOSTIC_MANIFEST_URL) {
-                check(archive.versionName == release.versionName) { "APK의 진단 버전 이름이 일치하지 않습니다." }
+            if (serverUrl == CockpitConfig.DEFAULT_OTA_URL || serverUrl == VOICE_MANIFEST_URL) {
+                check(archive.versionName == release.versionName) { "APK 버전 이름이 공식 업데이트 정보와 일치하지 않습니다." }
             }
             coroutineContext.ensureActive()
-            val diagnosticCacheFile = otaApkFile(otaDir, DIAGNOSTIC_MANIFEST_URL)
             synchronized(cacheLock) {
                 try {
                     Files.move(
@@ -441,12 +471,13 @@ object OtaUpdater {
                         StandardCopyOption.REPLACE_EXISTING
                     )
                 }
-                otaDir.listFiles { file ->
+                // Keep a pending Voice installation through the permission round trip.
+                val voiceFile = otaApkFile(otaDir, VOICE_MANIFEST_URL)
+                if (targetFile != voiceFile) otaDir.listFiles { file ->
                     file.isFile &&
                         file.name.startsWith("$OTA_APK_PREFIX-") &&
                         file.name.endsWith(".apk") &&
-                        file != targetFile &&
-                        file != diagnosticCacheFile
+                        file != targetFile && file != voiceFile
                 }?.forEach { staleApk -> staleApk.delete() }
             }
             return CachedOtaApk(targetFile, serverUrl, versionCode)

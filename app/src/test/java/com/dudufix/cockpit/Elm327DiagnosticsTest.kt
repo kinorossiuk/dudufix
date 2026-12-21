@@ -159,4 +159,66 @@ class Elm327DiagnosticsTest {
         val missingContinuation = "00A\r0: 43 04 01 33 03 01\r43 00\r>"
         assertNull(Elm327Diagnostics.storedCodes(missingContinuation, usesCan = true))
     }
+
+    @Test
+    fun incompleteCanCodeCountsAreNotReportedAsResultsEvenAfterClear() = runBlocking {
+        val replies = mapOf(
+            "ATDPN\r" to "6\r>",
+            "04\r" to "44\r>",
+            "0101\r" to "41 01 82 00 00 00\r>",
+            "03\r" to "43 01 03 00\r>"
+        )
+        val read = Elm327Diagnostics.read { replies[it] }
+        val clear = Elm327Diagnostics.clear(true) { replies[it] }
+        assertTrue(read is ObdDiagnosticState.Message && read.isError)
+        assertTrue(clear is ObdDiagnosticState.Message && !clear.isError)
+    }
+
+    @Test
+    fun canCountChecksResponsesBeforeDeduplicatingCodes() = runBlocking {
+        val replies = mapOf(
+            "ATDPN\r" to "6\r>",
+            "04\r" to "44\r>",
+            "0101\r" to "41 01 81 00 00 00\r41 01 81 00 00 00\r>",
+            "03\r" to "43 01 03 00\r43 01 03 00\r>"
+        )
+        val read = Elm327Diagnostics.read { replies[it] } as ObdDiagnosticState.Result
+        val clear = Elm327Diagnostics.clear(true) { replies[it] } as ObdDiagnosticState.Result
+        assertEquals(listOf("P0300"), read.codes)
+        assertEquals(listOf("P0300"), clear.codes)
+    }
+
+    @Test
+    fun missingCountAndLegacyCountStillUseTheirExistingFallbacks() = runBlocking {
+        val unknownCount = Elm327Diagnostics.read {
+            when (it) {
+                "ATDPN\r" -> "6\r>"
+                "03\r" -> "43 01 03 00\r>"
+                else -> "NO DATA\r>"
+            }
+        } as ObdDiagnosticState.Result
+        val legacy = Elm327Diagnostics.read {
+            when (it) {
+                "ATDPN\r" -> "3\r>"
+                "0101\r" -> "41 01 81 00 00 00\r>"
+                "03\r" -> "43 03 00 00 00\r>"
+                else -> null
+            }
+        } as ObdDiagnosticState.Result
+        assertEquals(listOf("P0300"), unknownCount.codes)
+        assertEquals(listOf("P0300"), legacy.codes)
+    }
+
+    @Test
+    fun incompleteLegacyReplyIsNotReportedAsACompleteResult() = runBlocking {
+        val result = Elm327Diagnostics.read {
+            when (it) {
+                "ATDPN\r" -> "3\r>"
+                "0101\r" -> "41 01 82 00 00 00\r>"
+                "03\r" -> "43 03 00 00 00\r>"
+                else -> null
+            }
+        }
+        assertTrue(result is ObdDiagnosticState.Message && result.isError)
+    }
 }

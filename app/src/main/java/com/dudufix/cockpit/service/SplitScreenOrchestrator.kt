@@ -34,6 +34,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val SPLIT_ENTER_TIMEOUT_MILLIS = 3000L
+private const val SPLIT_ENTER_API29_TIMEOUT_MILLIS = 6000L
+private const val SPLIT_ENTER_API29_CORRECTED_TIMEOUT_MILLIS = 12_000L
+
 sealed class SplitLaunchResult {
     data object Idle : SplitLaunchResult()
     data class Launching(val leftPkg: String, val rightPkg: String) : SplitLaunchResult()
@@ -78,7 +82,7 @@ internal class SplitLaunchGate(private val automaticCooldownMillis: Long) {
 object SplitScreenOrchestrator {
     private const val FOREGROUND_POLL_MILLIS = 80L
     private const val LEFT_FOREGROUND_TIMEOUT_MILLIS = 5000L
-    private const val SPLIT_ENTER_TIMEOUT_MILLIS = 3000L
+    private const val SPLIT_RETRY_EXIT_TIMEOUT_MILLIS = 6000L
     private const val SPLIT_EXIT_SETTLE_MILLIS = 480L
     private const val SPLIT_SETTLE_DELAY_MILLIS = 260L
     private const val SPLIT_ADJACENT_SETTLE_MILLIS = 300L
@@ -303,17 +307,11 @@ object SplitScreenOrchestrator {
         }.getOrDefault(false)
     }
 
-    fun resolveInstalledLeftPackage(context: Context, preferred: String): String? {
-        val candidates = when (preferred) {
-            CockpitConfig.DEFAULT_LEFT_PACKAGE -> listOf(preferred, CockpitConfig.ALT_LEFT_PACKAGE)
-            CockpitConfig.ALT_LEFT_PACKAGE -> listOf(preferred, CockpitConfig.DEFAULT_LEFT_PACKAGE)
-            else -> listOf(preferred)
-        }
-        return candidates.firstOrNull { isLaunchable(context, it) }
-    }
+    fun resolveInstalledLeftPackage(context: Context, preferred: String): String? =
+        resolveInstalledSplitPackage(preferred) { isLaunchable(context, it) }
 
     fun resolveInstalledRightPackage(context: Context, preferred: String): String? =
-        preferred.takeIf { isLaunchable(context, it) }
+        resolveInstalledSplitPackage(preferred) { isLaunchable(context, it) }
 
     fun isLaunchable(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
@@ -491,7 +489,7 @@ object SplitScreenOrchestrator {
             }
             return
         }
-        if (leftPkg == rightPkg) {
+        if (!areDistinctSplitPackages(leftPkg, rightPkg)) {
             val errorMsg = "서로 다른 좌우 앱을 지정해 주세요."
             _launchResult.value = SplitLaunchResult.Error(errorMsg)
             if (!currentLaunchWakeLike && !currentLaunchCancellable && !DudufixHudOverlayService.isCockpitVisible()) {
@@ -720,7 +718,7 @@ object SplitScreenOrchestrator {
                             service.captureFreeformWindowSnapshot(panes.keys, panes)
                         }
                         val firstPlaced = current != null &&
-                            doesSnapshotMatchExpectedBounds(current, mapOf(leftPkg to panes.getValue(leftPkg)))
+                            matchesFreeformPaneGeometry(current, leftPkg, panes.getValue(leftPkg))
                         placeObservedFreeformPane(
                             service, rightPkg, rightInitial, rightIntent, rightMapEntry, panes,
                             firstPanePlaced = firstPlaced,
@@ -910,18 +908,8 @@ object SplitScreenOrchestrator {
         suspend fun snapshot() = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(expectedLayout.keys, expectedLayout)
         }
-        fun classify(current: FreeformWindowSnapshot?): FreeformPaneObservation {
-            val actual = current?.visibleBoundsByPackage?.get(packageName)
-            return when {
-                current != null && matchesFreeformPaneGeometry(current, packageName, bounds) ->
-                    FreeformPaneObservation.PLACED
-                actual == null -> FreeformPaneObservation.MISSING
-                actual.left <= expectedLayout.values.minOf { it.left } + FREEFORM_LAYOUT_TOLERANCE_PX &&
-                    actual.right >= expectedLayout.values.maxOf { it.right } - FREEFORM_LAYOUT_TOLERANCE_PX ->
-                    FreeformPaneObservation.FULLSCREEN
-                else -> FreeformPaneObservation.MISPLACED
-            }
-        }
+        fun classify(current: FreeformWindowSnapshot?): FreeformPaneObservation =
+            classifyFreeformPane(current, packageName, expectedLayout, isLeftPane)
         suspend fun observe(): FreeformPaneObservation {
             val current = snapshot()
             val observation = classify(current)
@@ -932,8 +920,7 @@ object SplitScreenOrchestrator {
             if (packageName == CockpitConfig.DEFAULT_RIGHT_PACKAGE) FREEFORM_COLD_START_TIMEOUT_MILLIS
             else FREEFORM_PANE_TIMEOUT_MILLIS
         ) {
-            val current = snapshot()
-            current != null && matchesFreeformPaneGeometry(current, packageName, bounds)
+            classify(snapshot()) == FreeformPaneObservation.PLACED
         }
         val separateCandidate = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
             listOfNotNull(initialIntent, if (initialIntent === launcher) mapEntry else launcher)
@@ -949,11 +936,14 @@ object SplitScreenOrchestrator {
             separateTaskAllowed = separateCandidate != null
         )
         pipDiagnostics?.record("Initial $packageName separateTask=$startSeparate firstPlaced=$firstPanePlaced priorFullscreen=$secondWasFullscreen firstSeparate=$firstNeededSeparateTask available=${separateCandidate != null}")
+        suspend fun requestedBounds(): FreeformWindowRect =
+            freeformPaneRequestBounds(snapshot(), packageName, expectedLayout, isLeftPane)
         suspend fun requestSeparate(): Boolean {
             val candidate = separateCandidate ?: return false
+            val target = requestedBounds()
             val requestedBounds = if (priorWindows != null) {
-                conflictFreeManualResizeBounds(bounds, priorWindows, isLeftPane)
-            } else bounds
+                conflictFreeManualResizeBounds(target, priorWindows, isLeftPane)
+            } else target
             if (requestedBounds == null) {
                 pipDiagnostics?.record("Separate task skipped: no conflict-free bounds within tolerance for $packageName")
                 return false
@@ -971,7 +961,7 @@ object SplitScreenOrchestrator {
             initialSeparate = startSeparate,
             requestInitial = {
                 if (startSeparate) requestSeparate()
-                else requestPaneStart(service, packageName, initialIntent, bounds)
+                else requestPaneStart(service, packageName, initialIntent, requestedBounds())
             },
             waitForPlacement = {
                 val placed = waitForPlacement()
@@ -990,7 +980,7 @@ object SplitScreenOrchestrator {
                 val alternate = if (initialIntent === launcher) mapEntry else launcher
                 pipDiagnostics?.record("Recovery reason=missing alternate=${alternate?.action}")
                 !startSeparate && alternate != null &&
-                    requestPaneStart(service, packageName, alternate, bounds) && waitForPlacement()
+                    requestPaneStart(service, packageName, alternate, requestedBounds()) && waitForPlacement()
             },
             trySeparateTask = {
                 pipDiagnostics?.record("Recovery reason=misplaced/fullscreen separateTaskAllowed=${separateCandidate != null} alreadyRequested=$startSeparate entry=${separateCandidate?.action}")
@@ -1110,6 +1100,37 @@ object SplitScreenOrchestrator {
         val splitExtent = if (isLandscape) screenWidth else screenHeight
         val crossExtent = if (isLandscape) screenHeight else screenWidth
         val packages = setOf(leftPkg, rightPkg)
+        fun recordFirstPaneFailure(
+            firstPkg: String,
+            entry: SystemSplitEntrySnapshot?,
+            chrome: Boolean?,
+            captureAvailable: Boolean
+        ) {
+            entry?.let {
+                if (it.dividers.isEmpty()) pipDiagnostics?.record("System split first pane dividers=[]")
+                it.dividers.forEach { divider -> pipDiagnostics?.record("System split first pane divider=$divider") }
+                it.windows.forEach { window ->
+                    pipDiagnostics?.record(
+                        "System split first pane window=${systemSplitDiagnosticWindow(window, packages)} " +
+                            "obscured=${!isEntryWindowUnobscured(window, it.windows)}"
+                    )
+                }
+            }
+            pipDiagnostics?.record(
+                "System split first pane failure: first=$firstPkg " +
+                    "focused=${systemSplitDiagnosticPackage(entry?.snapshot?.focusedPackage, packages)} " +
+                    "selected=${entry?.snapshot?.visibleBoundsByPackage} obscured=${entry?.snapshot?.obscuredPackages} " +
+                    "lastCaptureAvailable=$captureAvailable freeformChrome=$chrome " +
+                    "screen=${screenWidth}x$screenHeight splitExtent=$splitExtent crossExtent=$crossExtent"
+            )
+        }
+        suspend fun recordCurrentFirstPaneFailure(firstPkg: String) {
+            val (entry, chrome) = withContext(Dispatchers.Default) {
+                service.captureSystemSplitEntrySnapshot(packages, isLandscape, splitExtent, crossExtent) to
+                    service.hasFreeformWindowChrome(packages)
+            }
+            recordFirstPaneFailure(firstPkg, entry, chrome, entry != null)
+        }
         val (currentWindows, initialFreeformChrome) = withContext(Dispatchers.Default) {
             service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent, crossExtent) to
                 service.hasFreeformWindowChrome(packages)
@@ -1180,12 +1201,14 @@ object SplitScreenOrchestrator {
                     }
                 }
             ) {
+                recordCurrentFirstPaneFailure(firstPkg)
                 showLaunchFailure(service, "첫 앱을 열지 못했습니다. 듀얼 분할을 다시 실행하세요.")
                 return
             }
             delay(SPLIT_SETTLE_DELAY_MILLIS)
 
             if (!service.triggerSplitScreen()) {
+                recordCurrentFirstPaneFailure(firstPkg)
                 showLaunchFailure(
                     service,
                     "시스템 분할 화면 호출이 거부되었습니다. 기기의 멀티윈도우 설정을 확인하세요."
@@ -1194,19 +1217,27 @@ object SplitScreenOrchestrator {
             }
 
             var firstPaneBounds: FreeformWindowRect? = null
-            if (!awaitWindowLayout(SPLIT_ENTER_TIMEOUT_MILLIS) {
+            var lastEntry: SystemSplitEntrySnapshot? = null
+            var lastEntryChrome: Boolean? = null
+            var lastEntryCaptureAvailable = false
+            val api29 = Build.VERSION.SDK_INT == Build.VERSION_CODES.Q
+            if (!awaitWindowLayout(systemSplitFirstPaneTimeoutMillis(api29, dockSideCorrected)) {
                     withContext(Dispatchers.Default) {
-                        val bounds = service.captureSystemSplitWindowSnapshot(packages, isLandscape, splitExtent, crossExtent)
-                            ?.visibleBoundsByPackage
-                            ?.get(firstPkg)
-                        val entered = bounds != null &&
-                            isSystemSplitPane(bounds, isLandscape, splitExtent, crossExtent) &&
-                            !service.hasFreeformWindowChrome(packages)
-                        if (entered) firstPaneBounds = bounds
-                        entered
+                        val entry = service.captureSystemSplitEntrySnapshot(
+                            packages, isLandscape, splitExtent, crossExtent, includeOtherWindows = api29
+                        )
+                        val chrome = service.hasFreeformWindowChrome(packages)
+                        lastEntryCaptureAvailable = entry != null
+                        if (entry != null) lastEntry = entry
+                        lastEntryChrome = chrome
+                        firstPaneBounds = systemSplitEntryBounds(
+                            entry, firstPkg, isLandscape, splitExtent, crossExtent, chrome, api29
+                        )
+                        firstPaneBounds != null
                     }
                 }
             ) {
+                recordFirstPaneFailure(firstPkg, lastEntry, lastEntryChrome, lastEntryCaptureAvailable)
                 showLaunchFailure(service, "첫 앱이 시스템 분할 화면에 들어가지 못했습니다.")
                 return
             }
@@ -1223,8 +1254,40 @@ object SplitScreenOrchestrator {
                     pipDiagnostics?.record(
                         "System split dock side mismatch; retrying with primaryOnRight=$actualPrimaryOnRight"
                     )
-                    service.triggerSplitScreen()
-                    delay(SPLIT_EXIT_SETTLE_MILLIS)
+                    if (api29) {
+                        if (!service.triggerSplitScreen()) {
+                            showLaunchFailure(service, "시스템 분할 화면 해제가 거부되었습니다.")
+                            return
+                        }
+                        var exitEntry: SystemSplitEntrySnapshot? = null
+                        var exitChrome: Boolean? = null
+                        val exited = awaitStableSystemSplitExit(
+                            stableMillis = SPLIT_EXIT_SETTLE_MILLIS,
+                            await = { matches -> awaitWindowLayout(SPLIT_RETRY_EXIT_TIMEOUT_MILLIS, matches) },
+                            now = { SystemClock.elapsedRealtime() },
+                            wait = { delay(it) }
+                        ) {
+                            val (entry, chrome) = withContext(Dispatchers.Default) {
+                                service.captureSystemSplitEntrySnapshot(packages, isLandscape, splitExtent, crossExtent) to
+                                    service.hasFreeformWindowChrome(packages)
+                            }
+                            exitEntry = entry
+                            exitChrome = chrome
+                            isSystemSplitExitSettled(entry, firstPkg, isLandscape, splitExtent, crossExtent, chrome)
+                        }
+                        if (!exited) {
+                            pipDiagnostics?.record(
+                                "System split retry exit timeout: windows=${exitEntry?.windows?.map { systemSplitDiagnosticWindow(it, packages) }} " +
+                                    "obscured=${exitEntry?.snapshot?.obscuredPackages} dividers=${exitEntry?.dividers} " +
+                                    "freeformChrome=$exitChrome screen=${screenWidth}x$screenHeight"
+                            )
+                            showLaunchFailure(service, "시스템 분할 화면 해제를 확인하지 못했습니다.")
+                            return
+                        }
+                    } else {
+                        service.triggerSplitScreen()
+                        delay(SPLIT_EXIT_SETTLE_MILLIS)
+                    }
                     continue
                 }
             } else {
@@ -1244,7 +1307,9 @@ object SplitScreenOrchestrator {
                 }
                 finalSnapshot = snapshot
                 finalFreeformChrome = freeformChrome
-                val windows = snapshot?.visibleBoundsByPackage.orEmpty()
+                val windows = packages.mapNotNull { pkg ->
+                    snapshot?.unobscuredSystemSplitBounds(pkg)?.let { pkg to it }
+                }.toMap()
                 if (isSystemSplitTransitionComplete(
                         first = windows[leftPkg],
                         second = windows[rightPkg],
@@ -1258,7 +1323,7 @@ object SplitScreenOrchestrator {
                 }
                 if (!retriedSecondLaunch &&
                     SystemClock.elapsedRealtime() - secondLaunchAt >= SPLIT_SECOND_RETRY_DELAY_MILLIS &&
-                    secondPkg !in windows
+                    secondPkg !in snapshot?.visibleBoundsByPackage.orEmpty()
                 ) {
                     retriedSecondLaunch = true
                     pipDiagnostics?.record("System split second app retry: $secondPkg windows=$windows")
@@ -1267,7 +1332,9 @@ object SplitScreenOrchestrator {
                 false
             }
             if (!strictMatched) {
-                val finalWindows = finalSnapshot?.visibleBoundsByPackage.orEmpty()
+                val finalWindows = packages.mapNotNull { pkg ->
+                    finalSnapshot?.unobscuredSystemSplitBounds(pkg)?.let { pkg to it }
+                }.toMap()
                 if (shouldAcceptFallbackReversedSystemSplit(
                         first = finalWindows[leftPkg],
                         second = finalWindows[rightPkg],
@@ -1280,7 +1347,7 @@ object SplitScreenOrchestrator {
                     pipDiagnostics?.record("System split accepted with reversed pane order: windows=$finalWindows")
                 } else {
                     pipDiagnostics?.record(
-                        "System split timeout: focused=${finalSnapshot?.focusedPackage} " +
+                        "System split timeout: focused=${systemSplitDiagnosticPackage(finalSnapshot?.focusedPackage, packages)} " +
                             "windows=$finalWindows " +
                             "splitExtent=$splitExtent freeformChrome=$finalFreeformChrome"
                     )
@@ -1427,6 +1494,17 @@ internal fun isPrimaryDockOnRight(rotation: Int, isLandscape: Boolean): Boolean 
     return rotation == Surface.ROTATION_270
 }
 
+internal fun resolveInstalledSplitPackage(preferred: String, isLaunchable: (String) -> Boolean): String? {
+    val candidates = when (preferred) {
+        CockpitConfig.DEFAULT_LEFT_PACKAGE -> listOf(preferred, CockpitConfig.ALT_LEFT_PACKAGE)
+        CockpitConfig.ALT_LEFT_PACKAGE -> listOf(preferred, CockpitConfig.DEFAULT_LEFT_PACKAGE)
+        else -> listOf(preferred)
+    }
+    return candidates.firstOrNull(isLaunchable)
+}
+
+internal fun areDistinctSplitPackages(left: String, right: String): Boolean = left != right
+
 internal fun resolvePrimaryDockOnRight(
     observedOnRight: Boolean?,
     rotation: Int,
@@ -1528,6 +1606,145 @@ internal fun isSystemSplitPane(
         crossStart >= -cross / 50 && crossEnd <= cross + cross / 50 &&
         crossStart <= cross / 5 && crossEnd >= cross * 4 / 5 &&
         crossLength >= cross * 3 / 4
+}
+
+internal fun isCollapsedSystemSplitEntryPane(
+    bounds: FreeformWindowRect,
+    divider: FreeformWindowRect,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    crossExtent: Int
+): Boolean {
+    if (splitExtent <= 0 || crossExtent <= 0) return false
+    val start = (if (isLandscape) bounds.left else bounds.top).toLong()
+    val end = (if (isLandscape) bounds.right else bounds.bottom).toLong()
+    val crossStart = (if (isLandscape) bounds.top else bounds.left).toLong()
+    val crossEnd = (if (isLandscape) bounds.bottom else bounds.right).toLong()
+    val dividerStart = (if (isLandscape) divider.left else divider.top).toLong()
+    val dividerEnd = (if (isLandscape) divider.right else divider.bottom).toLong()
+    val dividerCrossStart = (if (isLandscape) divider.top else divider.left).toLong()
+    val dividerCrossEnd = (if (isLandscape) divider.bottom else divider.right).toLong()
+    val split = splitExtent.toLong()
+    val cross = crossExtent.toLong()
+    val edgeTolerance = split / 50
+    val dividerTolerance = maxOf(1L, split / 100)
+    fun fillsCrossAxis(from: Long, to: Long): Boolean =
+        from >= -cross / 50 && to <= cross + cross / 50 &&
+            from <= cross / 5 && to >= cross * 4 / 5 && to - from >= cross * 3 / 4
+    return end - start >= maxOf(1L, split / 50) && end - start < split / 7 &&
+        start >= -edgeTolerance && end <= split + edgeTolerance &&
+        fillsCrossAxis(crossStart, crossEnd) &&
+        dividerStart >= -edgeTolerance && dividerEnd <= split + edgeTolerance &&
+        dividerEnd > dividerStart && dividerEnd - dividerStart <= split / 10 &&
+        fillsCrossAxis(dividerCrossStart, dividerCrossEnd) &&
+        ((start <= edgeTolerance && end in (dividerStart - dividerTolerance)..(dividerEnd + dividerTolerance)) ||
+            (end >= split - edgeTolerance && start in (dividerStart - dividerTolerance)..(dividerEnd + dividerTolerance)))
+}
+
+private fun isEntryWindowUnobscured(window: LayeredWindowRect, windows: List<LayeredWindowRect>): Boolean =
+    windows.none { other ->
+        other.layer > window.layer &&
+            minOf(window.rect.right, other.rect.right) > maxOf(window.rect.left, other.rect.left) &&
+            minOf(window.rect.bottom, other.rect.bottom) > maxOf(window.rect.top, other.rect.top) &&
+            (other.isApplication || coversAtLeastHalf(window.rect, other.rect))
+    }
+
+internal fun systemSplitDiagnosticPackage(packageName: String?, targets: Set<String>): String? =
+    if (packageName == null || packageName in targets) packageName else "other"
+
+internal fun systemSplitDiagnosticWindow(window: LayeredWindowRect, targets: Set<String>): LayeredWindowRect =
+    window.copy(packageName = systemSplitDiagnosticPackage(window.packageName, targets))
+
+internal fun systemSplitEntryBounds(
+    entry: SystemSplitEntrySnapshot?,
+    packageName: String,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    crossExtent: Int,
+    freeformChromeDetected: Boolean,
+    allowCollapsed: Boolean
+): FreeformWindowRect? {
+    if (entry == null || freeformChromeDetected) return null
+    val regular = entry.snapshot.unobscuredSystemSplitBounds(packageName)
+    if (regular != null && isSystemSplitPane(regular, isLandscape, splitExtent, crossExtent)) return regular
+    if (!allowCollapsed) return null
+    return entry.windows.asSequence()
+        .filter { it.packageName == packageName && isEntryWindowUnobscured(it, entry.windows) }
+        .filter { candidate ->
+            entry.dividers.any {
+                isCollapsedSystemSplitEntryPane(candidate.rect, it, isLandscape, splitExtent, crossExtent)
+            }
+        }
+        .maxByOrNull { it.layer }?.rect
+}
+
+internal fun isSystemSplitExitSettled(
+    entry: SystemSplitEntrySnapshot?,
+    packageName: String,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    crossExtent: Int,
+    freeformChromeDetected: Boolean
+): Boolean {
+    if (entry == null || entry.dividers.isNotEmpty() || freeformChromeDetected ||
+        splitExtent <= 0 || crossExtent <= 0
+    ) return false
+    val split = splitExtent.toLong()
+    val cross = crossExtent.toLong()
+    return entry.windows.any { window ->
+        if (!window.isApplication || window.packageName != packageName ||
+            isSystemSplitWindowObscured(window, entry.windows)
+        ) return@any false
+        val bounds = window.rect
+        val start = (if (isLandscape) bounds.left else bounds.top).toLong()
+        val end = (if (isLandscape) bounds.right else bounds.bottom).toLong()
+        val crossStart = (if (isLandscape) bounds.top else bounds.left).toLong()
+        val crossEnd = (if (isLandscape) bounds.bottom else bounds.right).toLong()
+        start in (-split / 50)..(split / 50) && end in (split - split / 50)..(split + split / 50) &&
+            crossStart >= -cross / 50 && crossEnd <= cross + cross / 50 &&
+            crossStart <= cross / 5 && crossEnd >= cross * 4 / 5 && crossEnd - crossStart >= cross * 3 / 4
+    }
+}
+
+internal fun systemSplitFirstPaneTimeoutMillis(api29: Boolean, dockSideCorrected: Boolean): Long =
+    when {
+        api29 && dockSideCorrected -> SPLIT_ENTER_API29_CORRECTED_TIMEOUT_MILLIS
+        api29 -> SPLIT_ENTER_API29_TIMEOUT_MILLIS
+        else -> SPLIT_ENTER_TIMEOUT_MILLIS
+    }
+
+internal class SystemSplitExitTracker(private val stableMillis: Long) {
+    private var settledSince: Long? = null
+
+    fun observe(now: Long, settled: Boolean): Boolean {
+        if (!settled) {
+            settledSince = null
+            return false
+        }
+        val since = settledSince ?: now.also { settledSince = it }
+        return now - since >= stableMillis
+    }
+
+    fun remainingMillis(now: Long): Long? =
+        settledSince?.let { (stableMillis - (now - it)).coerceIn(0L, stableMillis) }
+}
+
+internal suspend fun awaitStableSystemSplitExit(
+    stableMillis: Long,
+    await: suspend (suspend () -> Boolean) -> Boolean,
+    now: () -> Long,
+    wait: suspend (Long) -> Unit,
+    settled: suspend () -> Boolean
+): Boolean {
+    val tracker = SystemSplitExitTracker(stableMillis)
+    suspend fun observe(): Boolean {
+        val isSettled = settled()
+        return tracker.observe(now(), isSettled)
+    }
+    if (await { observe() }) return true
+    val remaining = tracker.remainingMillis(now()) ?: return false
+    if (remaining > 0) wait(remaining)
+    return observe()
 }
 
 internal fun areSystemSplitPanes(
@@ -1650,11 +1867,10 @@ internal fun isAlreadySystemSplitLayout(
     if (!lastLaunchWasSystemSplit) return false
     if (freeformChromeDetected) return false
 
-    val bounds = snapshot.visibleBoundsByPackage
     val leftPkg = expectedFreeform.keys.elementAtOrNull(0) ?: return false
     val rightPkg = expectedFreeform.keys.elementAtOrNull(1) ?: return false
-    val left = bounds[leftPkg] ?: return false
-    val right = bounds[rightPkg] ?: return false
+    val left = snapshot.unobscuredSystemSplitBounds(leftPkg) ?: return false
+    val right = snapshot.unobscuredSystemSplitBounds(rightPkg) ?: return false
 
     if (doesSnapshotMatchFreeformLayout(snapshot, expectedFreeform)) return false
     val freeformTop = minOf(

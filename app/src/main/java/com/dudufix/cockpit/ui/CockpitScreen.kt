@@ -1196,11 +1196,6 @@ private fun DiagnosticsAndSettingsPanel(
                     VoiceSettingsPanel(prefs)
                 }
             }
-            SettingsCategory.TEST -> {
-                SettingsCard(title = "진단 TC", modifier = Modifier.fillMaxWidth()) {
-                    DiagnosticTestPanel(prefs)
-                }
-            }
             SettingsCategory.DEVICE -> {
                 SettingsCard(title = "기기 권한·복구", modifier = Modifier.fillMaxWidth()) {
                     val adbCommand = "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
@@ -1372,6 +1367,10 @@ private fun DiagnosticsAndSettingsPanel(
                 }
                 SettingsCard(title = "로그 바로 전송 (GitHub)", modifier = Modifier.fillMaxWidth()) {
                     GitHubReportTokenPanel(prefs)
+                }
+                SettingsDisclosure("고급 설정 · 진단 TC") {
+                    Text("실제 음악 재생과 길안내가 실행될 수 있습니다. 정차 중에만 사용하세요.", color = tokens.textSecondary)
+                    DiagnosticTestPanel(prefs)
                 }
                 OtaSettingsPanel(prefs)
             }

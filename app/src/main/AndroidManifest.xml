@@ -66,15 +66,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
         </activity>
 
         <activity-alias
-            android:name=".SettingsActivity"
+            android:name="${applicationId}.SettingsActivity"
             android:exported="true"
             android:label="@string/settings_launcher_label"
             android:targetActivity=".MainActivity">
@@ -149,8 +144,8 @@
             android:exported="true"
             android:permission="android.permission.WRITE_SECURE_SETTINGS">
             <intent-filter>
-                <action android:name="com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN" />
-                <action android:name="com.dudufix.cockpit.ACTION_CLEAR_GITHUB_TOKEN" />
+                <action android:name="${applicationId}.ACTION_SET_GITHUB_TOKEN" />
+                <action android:name="${applicationId}.ACTION_CLEAR_GITHUB_TOKEN" />
             </intent-filter>
         </receiver>
 

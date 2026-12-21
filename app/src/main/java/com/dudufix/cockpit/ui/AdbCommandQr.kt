@@ -1,5 +1,6 @@
 package com.dudufix.cockpit.ui
 
+import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.receiver.AdbConfigReceiver
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -73,7 +74,7 @@ internal fun buildAdbSetupCommand(
     preset: AdbQrPreset,
     format: AdbCommandFormat
 ): String {
-    val pkg = packageName.trim().ifEmpty { "com.dudufix.cockpit" }
+    val pkg = packageName.trim().ifEmpty { BuildConfig.APPLICATION_ID }
     require(ANDROID_PACKAGE_NAME_REGEX.matches(pkg)) { "Invalid Android package name: $pkg" }
     return when (preset) {
         AdbQrPreset.ACCESSIBILITY_SELF_HEAL -> {
@@ -95,8 +96,8 @@ internal fun buildAdbSetupCommand(
             }
         }
         AdbQrPreset.GITHUB_REPORT_TOKEN -> {
-            val body = "am broadcast -n $pkg/.receiver.AdbConfigReceiver " +
-                "-a ${AdbConfigReceiver.ACTION_SET_GITHUB_TOKEN} " +
+            val body = "am broadcast -n ${AdbConfigReceiver.adbComponent(pkg)} " +
+                "-a $pkg.ACTION_SET_GITHUB_TOKEN " +
                 "--es ${AdbConfigReceiver.EXTRA_TOKEN} \"<여기에_GitHub_토큰_입력>\""
             when (format) {
                 AdbCommandFormat.ADB_SHELL -> "adb shell $body"

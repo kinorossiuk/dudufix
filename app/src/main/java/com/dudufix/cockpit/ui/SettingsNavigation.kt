@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 
@@ -42,13 +41,7 @@ internal enum class SettingsCategory(val label: String, val icon: ImageVector) {
     OBD("OBD", CockpitVectors.ObdConnector),
     DISPLAY("화면·날씨", CockpitVectors.Display),
     VOICE("음성", CockpitVectors.Microphone),
-    DEVICE("앱·권한", CockpitVectors.Shield),
-    TEST("진단 TC", CockpitVectors.Shield);
-
-    companion object {
-        val visible: List<SettingsCategory>
-            get() = entries.filter { it != TEST || BuildConfig.PIP_DIAGNOSTICS }
-    }
+    DEVICE("앱·권한", CockpitVectors.Shield)
 }
 
 @Composable
@@ -109,7 +102,7 @@ internal fun SettingsNavigation(
                     modifier = Modifier.width(tokens.settingsNavWidth).selectableGroup().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(tokens.space2)
                 ) {
-                    for (item in SettingsCategory.visible) {
+                    for (item in SettingsCategory.entries) {
                         SettingsCategoryButton(item, item == category, Modifier.fillMaxWidth(), compact = false) {
                             onCategoryChanged(item)
                         }
@@ -124,7 +117,7 @@ internal fun SettingsNavigation(
                 horizontalArrangement = Arrangement.spacedBy(tokens.space2),
                 verticalArrangement = Arrangement.spacedBy(tokens.space2)
             ) {
-                for (item in SettingsCategory.visible) {
+                for (item in SettingsCategory.entries) {
                     SettingsCategoryButton(item, item == category, Modifier.weight(1f), compact = true) {
                         onCategoryChanged(item)
                     }

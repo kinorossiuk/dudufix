@@ -49,8 +49,9 @@ internal object Elm327Diagnostics {
         // Some non-CAN ECUs only respond to Mode 03 when they have codes to report.
         val count = preReadCount ?: send("0101\r")?.let(::reportedCodeCount)
         if (count == 0) return emptyList()
-        val codes = send("03\r")?.let { storedCodes(it, isCan) } ?: return null
-        return codes.takeUnless { count != null && count > 0 && it.isEmpty() }
+        val codes = send("03\r")?.let { parseStoredCodes(it, isCan) } ?: return null
+        if (count != null && codes.size < count) return null
+        return codes.distinct()
     }
 
     private fun reportedCodeCount(raw: String): Int? {
@@ -75,9 +76,12 @@ internal object Elm327Diagnostics {
         else -> null
     }
 
-    fun storedCodes(raw: String, usesCan: Boolean): List<String>? {
+    fun storedCodes(raw: String, usesCan: Boolean): List<String>? =
+        parseStoredCodes(raw, usesCan)?.distinct()
+
+    private fun parseStoredCodes(raw: String, usesCan: Boolean): List<String>? {
         val payloads = payloads(raw, "03", usesCan) ?: return null
-        val codes = linkedSetOf<String>()
+        val codes = mutableListOf<String>()
         for (payload in payloads) {
             if (!payload.startsWith("43")) return null
             val data = payload.drop(2)
@@ -95,7 +99,7 @@ internal object Elm327Diagnostics {
                 codes += "${"PCBU"[first ushr 2]}${first and 3}${pair.drop(1)}"
             }
         }
-        return codes.toList()
+        return codes
     }
 
     fun confirmsClear(raw: String): Boolean = responseLines(raw, "04")

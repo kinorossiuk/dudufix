@@ -45,9 +45,9 @@ class AdbCommandQrTest {
 
         assertEquals(
             AdbConfigReceiver.ADB_SET_TOKEN_COMMAND_TEMPLATE,
-            buildAdbSetupCommand(pkg, AdbQrPreset.GITHUB_REPORT_TOKEN, AdbCommandFormat.ADB_SHELL)
+            buildAdbSetupCommand(BuildConfig.APPLICATION_ID, AdbQrPreset.GITHUB_REPORT_TOKEN, AdbCommandFormat.ADB_SHELL)
         )
-        val githubLocal = buildAdbSetupCommand(pkg, AdbQrPreset.GITHUB_REPORT_TOKEN, AdbCommandFormat.LOCAL_SHELL)
+        val githubLocal = buildAdbSetupCommand(BuildConfig.APPLICATION_ID, AdbQrPreset.GITHUB_REPORT_TOKEN, AdbCommandFormat.LOCAL_SHELL)
         assertEquals(
             AdbConfigReceiver.ADB_SET_TOKEN_COMMAND_TEMPLATE.removePrefix("adb shell "),
             githubLocal

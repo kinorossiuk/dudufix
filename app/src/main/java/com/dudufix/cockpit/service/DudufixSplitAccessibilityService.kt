@@ -414,45 +414,58 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         isLandscape: Boolean,
         splitExtent: Int,
         crossExtent: Int
-    ): FreeformWindowSnapshot? {
+    ): FreeformWindowSnapshot? =
+        captureSystemSplitEntrySnapshot(targetPackages, isLandscape, splitExtent, crossExtent, false)?.snapshot
+
+    internal fun captureSystemSplitEntrySnapshot(
+        targetPackages: Set<String>,
+        isLandscape: Boolean,
+        splitExtent: Int,
+        crossExtent: Int,
+        includeOtherWindows: Boolean = true
+    ): SystemSplitEntrySnapshot? {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching null
             var focusedPkg: String? = null
-            val rectsByPkg = HashMap<String, MutableList<FreeformWindowRect>>(targetPackages.size)
+            val allWindows = mutableListOf<LayeredWindowRect>()
+            val otherWindows = mutableListOf<LayeredWindowRect>()
+            val dividers = mutableListOf<FreeformWindowRect>()
             val rect = Rect()
             for (window in interactiveWindows) {
-                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                val root = window.root ?: continue
+                if (!includeOtherWindows && window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                window.getBoundsInScreen(rect)
+                if (rect.isEmpty) continue
+                val bounds = FreeformWindowRect(rect.left, rect.top, rect.right, rect.bottom)
+                if (window.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+                    dividers.add(bounds)
+                    continue
+                }
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    otherWindows.add(LayeredWindowRect(window.layer, bounds, isApplication = false))
+                    continue
+                }
+                val root = window.root
+                if (root == null) {
+                    allWindows.add(LayeredWindowRect(window.layer, bounds))
+                    continue
+                }
                 try {
-                    val pkg = root.packageName?.toString() ?: continue
+                    val pkg = root.packageName?.toString()
                     if (focusedPkg == null && window.isFocused) {
                         focusedPkg = pkg
                     }
-                    if (pkg in targetPackages) {
-                        window.getBoundsInScreen(rect)
-                        if (rect.isEmpty) continue
-                        rectsByPkg.getOrPut(pkg) { mutableListOf() }.add(
-                            FreeformWindowRect(
-                                left = rect.left,
-                                top = rect.top,
-                                right = rect.right,
-                                bottom = rect.bottom
-                            )
-                        )
-                    }
+                    allWindows.add(LayeredWindowRect(window.layer, bounds, pkg))
                 } finally {
                     @Suppress("DEPRECATION")
                     root.recycle()
                 }
             }
-            val boundsByPkg = HashMap<String, FreeformWindowRect>(rectsByPkg.size)
-            for ((pkg, candidates) in rectsByPkg) {
-                val selected = selectSplitWindowRect(candidates, isLandscape, splitExtent, crossExtent)
-                if (selected != null) boundsByPkg[pkg] = selected
-            }
-            FreeformWindowSnapshot(
-                focusedPackage = focusedPkg,
-                visibleBoundsByPackage = boundsByPkg
+            SystemSplitEntrySnapshot(
+                snapshot = buildSystemSplitWindowSnapshot(
+                    focusedPkg, targetPackages, allWindows, isLandscape, splitExtent, crossExtent
+                ),
+                windows = allWindows + otherWindows,
+                dividers = dividers
             )
         }.getOrNull()
     }
@@ -582,10 +595,17 @@ internal fun selectFreeformWindowBounds(
     return if (!matches(raw) && matches(root)) root else raw
 }
 
-internal data class LayeredWindowRect(
+internal data class LayeredWindowRect @JvmOverloads constructor(
     val layer: Int,
     val rect: FreeformWindowRect,
-    val packageName: String? = null
+    val packageName: String? = null,
+    val isApplication: Boolean = true
+)
+
+internal data class SystemSplitEntrySnapshot(
+    val snapshot: FreeformWindowSnapshot,
+    val windows: List<LayeredWindowRect>,
+    val dividers: List<FreeformWindowRect>
 )
 
 internal fun isFreeformPaneObscured(
@@ -662,6 +682,52 @@ internal fun selectSplitWindowRect(
     val splitSized = candidates.filter { isSystemSplitPane(it, isLandscape, splitExtent, crossExtent) }
     return (splitSized.ifEmpty { candidates }).reduce(::selectPrimaryWindowRect)
 }
+
+internal fun coversAtLeastHalf(pane: FreeformWindowRect, covering: FreeformWindowRect): Boolean {
+    val width = pane.right.toLong() - pane.left
+    val height = pane.bottom.toLong() - pane.top
+    val overlapWidth = (minOf(pane.right, covering.right).toLong() -
+        maxOf(pane.left, covering.left)).coerceAtLeast(0)
+    val overlapHeight = (minOf(pane.bottom, covering.bottom).toLong() -
+        maxOf(pane.top, covering.top)).coerceAtLeast(0)
+    return width > 0 && height > 0 && overlapWidth * overlapHeight * 2 >= width * height
+}
+
+internal fun isSystemSplitWindowObscured(pane: LayeredWindowRect, windows: List<LayeredWindowRect>): Boolean =
+    windows.any { other ->
+        other.isApplication && other.layer > pane.layer && coversAtLeastHalf(pane.rect, other.rect)
+    }
+
+internal fun buildSystemSplitWindowSnapshot(
+    focusedPackage: String?,
+    targetPackages: Set<String>,
+    windows: List<LayeredWindowRect>,
+    isLandscape: Boolean,
+    splitExtent: Int,
+    crossExtent: Int
+): FreeformWindowSnapshot {
+    fun isObscured(pane: LayeredWindowRect): Boolean = isSystemSplitWindowObscured(pane, windows)
+
+    val selected = targetPackages.mapNotNull { pkg ->
+        val candidates = windows.filter { it.packageName == pkg }
+        val visibleSplit = candidates.filter {
+            isSystemSplitPane(it.rect, isLandscape, splitExtent, crossExtent) && !isObscured(it)
+        }.maxWithOrNull(compareBy<LayeredWindowRect>(
+            { it.layer },
+            { (it.rect.right.toLong() - it.rect.left) * (it.rect.bottom.toLong() - it.rect.top) },
+            { it.rect.left }, { it.rect.top }, { it.rect.right }, { it.rect.bottom }
+        ))
+        if (visibleSplit != null) return@mapNotNull pkg to visibleSplit
+        val rect = selectSplitWindowRect(candidates.map { it.rect }, isLandscape, splitExtent, crossExtent)
+            ?: return@mapNotNull null
+        pkg to candidates.filter { it.rect == rect }.maxByOrNull { it.layer }!!
+    }.toMap()
+    val obscured = selected.filterValues(::isObscured).keys
+    return FreeformWindowSnapshot(focusedPackage, selected.mapValues { it.value.rect }, obscured)
+}
+
+internal fun FreeformWindowSnapshot.unobscuredSystemSplitBounds(packageName: String): FreeformWindowRect? =
+    visibleBoundsByPackage[packageName].takeIf { packageName !in obscuredPackages }
 
 internal fun selectPrimaryWindowRect(
     existing: FreeformWindowRect?,

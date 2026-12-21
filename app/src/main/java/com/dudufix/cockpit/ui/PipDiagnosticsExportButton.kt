@@ -53,6 +53,7 @@ import com.dudufix.cockpit.receiver.AdbConfigReceiver
 import com.dudufix.cockpit.service.PipDiagnostics
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,11 +84,11 @@ internal fun PipDiagnosticsExportButton(failureMessage: String? = null) {
 
     var report by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf<UploadBannerState?>(null) }
-    var isUploading by rememberSaveable { mutableStateOf(false) }
+    var isUploading by remember { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showTokenQrDialog by rememberSaveable { mutableStateOf(false) }
-    var sendAfterTokenSave by rememberSaveable { mutableStateOf(false) }
+    var sendAfterTokenSave by remember { mutableStateOf(false) }
 
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) {
@@ -116,17 +117,25 @@ internal fun PipDiagnosticsExportButton(failureMessage: String? = null) {
         isUploading = true
         banner = UploadBannerState("GitHub 이슈로 로그를 전송하는 중입니다...", UploadBannerTone.INFO)
         scope.launch {
-            val result = uploadPipDiagnosticIssue(context, token, failureMessage)
-            isUploading = false
-            banner = when (result) {
-                is GitHubIssueUploadResult.Success -> UploadBannerState(
-                    "GitHub 이슈 #${result.issue.number}로 전송했습니다.",
-                    UploadBannerTone.SUCCESS
-                )
-                is GitHubIssueUploadResult.Error -> UploadBannerState(
-                    result.message,
-                    UploadBannerTone.ERROR
-                )
+            try {
+                val result = uploadPipDiagnosticIssue(context, token, failureMessage)
+                banner = when (result) {
+                    is GitHubIssueUploadResult.Success -> UploadBannerState(
+                        "GitHub 이슈 #${result.issue.number}로 전송했습니다.",
+                        UploadBannerTone.SUCCESS
+                    )
+                    is GitHubIssueUploadResult.Error -> UploadBannerState(
+                        result.message,
+                        UploadBannerTone.ERROR
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                banner = null
+                throw cancelled
+            } catch (_: Exception) {
+                banner = UploadBannerState("GitHub 전송에 실패했습니다.", UploadBannerTone.ERROR)
+            } finally {
+                isUploading = false
             }
         }
     }
@@ -324,7 +333,7 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
 
     var tokenInput by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
-    var isUploading by rememberSaveable { mutableStateOf(false) }
+    var isUploading by remember { mutableStateOf(false) }
     var showAdbQrDialog by rememberSaveable { mutableStateOf(false) }
     var banner by remember { mutableStateOf<UploadBannerState?>(null) }
 
@@ -464,17 +473,25 @@ internal fun GitHubReportTokenPanel(prefs: CockpitPreferences) {
                         isUploading = true
                         banner = UploadBannerState("현재 기기 상태와 PIP 로그를 GitHub로 전송 중입니다...", UploadBannerTone.INFO)
                         scope.launch {
-                            val result = uploadPipDiagnosticIssue(context, savedToken, failureMessage = null)
-                            isUploading = false
-                            banner = when (result) {
-                                is GitHubIssueUploadResult.Success -> UploadBannerState(
-                                    "GitHub 이슈 #${result.issue.number}로 전송했습니다.",
-                                    UploadBannerTone.SUCCESS
-                                )
-                                is GitHubIssueUploadResult.Error -> UploadBannerState(
-                                    result.message,
-                                    UploadBannerTone.ERROR
-                                )
+                            try {
+                                val result = uploadPipDiagnosticIssue(context, savedToken, failureMessage = null)
+                                banner = when (result) {
+                                    is GitHubIssueUploadResult.Success -> UploadBannerState(
+                                        "GitHub 이슈 #${result.issue.number}로 전송했습니다.",
+                                        UploadBannerTone.SUCCESS
+                                    )
+                                    is GitHubIssueUploadResult.Error -> UploadBannerState(
+                                        result.message,
+                                        UploadBannerTone.ERROR
+                                    )
+                                }
+                            } catch (cancelled: CancellationException) {
+                                banner = null
+                                throw cancelled
+                            } catch (_: Exception) {
+                                banner = UploadBannerState("GitHub 전송에 실패했습니다.", UploadBannerTone.ERROR)
+                            } finally {
+                                isUploading = false
                             }
                         }
                     },

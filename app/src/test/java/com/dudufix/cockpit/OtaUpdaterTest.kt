@@ -165,70 +165,117 @@ class OtaUpdaterTest {
     }
 
     @Test
-    fun refreshesOnlyTheOfficialLatestManifestUrls() {
+    fun refreshesOnlyTheOfficialLatestManifestUrl() {
         val official = CockpitConfig.DEFAULT_OTA_URL
-        val diagnostic = OtaUpdater.DIAGNOSTIC_MANIFEST_URL
+        val voice = OtaUpdater.VOICE_MANIFEST_URL
+        assertEquals("$voice?ota_check=100", OtaUpdater.manifestRequestUrl(voice, 100L))
         val pinned = official.replace("latest/download", "download/v1.0.10-fyt7862s")
         val custom = "https://example.com/dist/version.json?token=abc"
         val directApk = "https://example.com/dist/dudufix.apk"
 
         assertEquals("$official?ota_check=100", OtaUpdater.manifestRequestUrl(official, 100L))
         assertEquals("$official?ota_check=101", OtaUpdater.manifestRequestUrl(official, 101L))
-        assertEquals("$diagnostic?ota_check=100", OtaUpdater.manifestRequestUrl(diagnostic, 100L))
         assertEquals(pinned, OtaUpdater.manifestRequestUrl(pinned, 100L))
         assertEquals(custom, OtaUpdater.manifestRequestUrl(custom, 100L))
         assertEquals(directApk, OtaUpdater.manifestRequestUrl(directApk, 100L))
     }
 
     @Test
-    fun officialUpdatesKeepTheInstalledEdition() {
+    fun remapsRetiredOfficialDiagnosticUrlsToStable() {
         val official = CockpitConfig.DEFAULT_OTA_URL
-        assertEquals(official, OtaUpdater.updateSourceUrl(official, diagnosticBuild = false))
-        assertEquals(
-            OtaUpdater.DIAGNOSTIC_MANIFEST_URL,
-            OtaUpdater.updateSourceUrl(official, diagnosticBuild = true)
-        )
+        val latest = official.substringBeforeLast('/')
+        assertEquals(official, OtaUpdater.stableSource("$latest/version-pip-diagnostics.json"))
+        assertEquals(official, OtaUpdater.stableSource("$latest/dudufix-fyt7862s-pip-diagnostics.apk"))
     }
 
     @Test
-    fun explicitOtaSourcesArePreservedForBothEditions() {
+    fun preservesStableAndCustomOtaSources() {
         for (source in listOf(
-            OtaUpdater.DIAGNOSTIC_MANIFEST_URL,
-            "https://example.com/version.json",
-            "https://example.com/dudufix.apk",
-            null
+            CockpitConfig.DEFAULT_OTA_URL,
+            CockpitConfig.DEFAULT_OTA_URL.replace("latest/download", "download/v1.1.0-fyt7862s"),
+            "https://example.com/version-pip-diagnostics.json",
+            "https://example.com/version.json?token=abc",
+            "https://example.com/dudufix.apk"
         )) {
-            assertEquals(source, OtaUpdater.updateSourceUrl(source, diagnosticBuild = false))
-            assertEquals(source, OtaUpdater.updateSourceUrl(source, diagnosticBuild = true))
+            assertEquals(source, OtaUpdater.stableSource(source))
         }
     }
 
     @Test
-    fun diagnosticOtaAllowsSwitchingAtTheSameVersionCode() {
-        val diagnostic = OtaReleaseInfo(
-            versionCode = 13L,
-            versionName = "1.0.11-fyt7862s-pip-diagnostics",
+    fun officialManifestMustPointToTheStableApkForTheSameTag() {
+        val stable = OtaReleaseInfo(
+            versionCode = 36L,
+            versionName = "1.1.1-fyt7862s",
             apkUrl = "https://github.com/kinorossiuk/dudufix/releases/download/" +
-                "v1.0.11-fyt7862s/dudufix-fyt7862s-pip-diagnostics.apk",
+                "v1.1.1-fyt7862s/dudufix-fyt7862s.apk",
             apkSizeBytes = 107_000_000,
             sha256 = "a".repeat(64),
             notes = ""
         )
-        OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 13L)
-        OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 12L)
-        assertThrows(IllegalArgumentException::class.java) {
-            OtaUpdater.validateDiagnosticRelease(diagnostic, currentVersionCode = 14L)
-        }
+        OtaUpdater.validateOfficialRelease(stable, CockpitConfig.DEFAULT_OTA_URL)
         for (badRelease in listOf(
-            diagnostic.copy(versionName = "1.0.11-fyt7862s"),
-            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("-pip-diagnostics.apk", ".apk")),
-            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("v1.0.11-fyt7862s", "v1.0.10-fyt7862s")),
-            diagnostic.copy(apkUrl = diagnostic.apkUrl.replace("github.com", "example.com")),
-            diagnostic.copy(sha256 = ""),
-            diagnostic.copy(apkSizeBytes = 0L)
+            stable.copy(versionName = stable.versionName + "-pip-diagnostics"),
+            stable.copy(versionName = stable.versionName + "-voice.2"),
+            stable.copy(apkUrl = stable.apkUrl.replace(".apk", "-voice.apk")),
+            stable.copy(apkUrl = stable.apkUrl.replace("v1.1.1-fyt7862s", "v1.1.0-fyt7862s")),
+            stable.copy(apkUrl = stable.apkUrl.replace("github.com", "example.com")),
+            stable.copy(sha256 = ""),
+            stable.copy(apkSizeBytes = 0L)
         )) {
             assertThrows(IllegalArgumentException::class.java) {
-                OtaUpdater.validateDiagnosticRelease(badRelease, currentVersionCode = 13L)
+                OtaUpdater.validateOfficialRelease(badRelease, CockpitConfig.DEFAULT_OTA_URL)
+            }
+        }
+    }
+
+    @Test
+    fun onlyOfficialVoiceFeedAllowsInstallingVoiceFromStable() {
+        val stable = OtaUpdater.STABLE_PACKAGE
+        val voice = OtaUpdater.VOICE_PACKAGE
+        val feed = OtaUpdater.VOICE_MANIFEST_URL
+        val version = "1.1.1-fyt7862s-voice.2"
+        assertEquals(voice, OtaUpdater.targetPackage(stable, feed))
+        assertEquals(voice, OtaUpdater.targetPackage(voice, feed))
+        assertTrue(OtaUpdater.acceptsArchive(stable, feed, voice, version))
+        assertTrue(OtaUpdater.acceptsArchive(voice, feed, voice, version))
+        assertFalse(OtaUpdater.acceptsArchive(stable, feed, stable, version))
+        assertFalse(OtaUpdater.acceptsArchive(stable, feed, voice, "1.1.1-fyt7862s"))
+        assertFalse(OtaUpdater.acceptsArchive(voice, feed, "com.example.other", version))
+        assertFalse(OtaUpdater.acceptsArchive(voice, CockpitConfig.DEFAULT_OTA_URL, stable, "1.1.1-fyt7862s"))
+        for (url in listOf(CockpitConfig.DEFAULT_OTA_URL, feed.replace("github.com", "example.com"),
+            "https://example.com/dudufix-fyt7862s-voice.apk", "$feed?other=1")) {
+            assertEquals(stable, OtaUpdater.targetPackage(stable, url))
+            assertFalse(OtaUpdater.acceptsArchive(stable, url, voice, version))
+            assertTrue(OtaUpdater.acceptsArchive(stable, url, stable, "1.1.1-fyt7862s"))
+        }
+    }
+
+    @Test
+    fun voiceManifestIsPinnedToTheVoiceApkOnTheBaseReleaseTag() {
+        val voice = OtaReleaseInfo(
+            versionCode = 36L,
+            versionName = "1.1.1-fyt7862s-voice.2",
+            apkUrl = "https://github.com/kinorossiuk/dudufix/releases/download/" +
+                "v1.1.1-fyt7862s/dudufix-fyt7862s-voice.apk",
+            apkSizeBytes = 107_000_000,
+            sha256 = "b".repeat(64),
+            notes = ""
+        )
+        OtaUpdater.validateOfficialRelease(voice, OtaUpdater.VOICE_MANIFEST_URL)
+        assertThrows(IllegalArgumentException::class.java) {
+            OtaUpdater.validateOfficialRelease(voice, CockpitConfig.DEFAULT_OTA_URL)
+        }
+        for (bad in listOf(
+            voice.copy(versionName = "1.1.1-fyt7862s"),
+            voice.copy(versionName = "1.1.1-fyt7862s-voice.0-extra"),
+            voice.copy(apkUrl = voice.apkUrl.replace("-voice.apk", ".apk")),
+            voice.copy(apkUrl = voice.apkUrl.replace("v1.1.1", "v1.1.0")),
+            voice.copy(apkUrl = voice.apkUrl.replace("github.com", "example.com")),
+            voice.copy(sha256 = ""),
+            voice.copy(apkSizeBytes = 0)
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                OtaUpdater.validateOfficialRelease(bad, OtaUpdater.VOICE_MANIFEST_URL)
             }
         }
     }
@@ -246,10 +293,10 @@ class OtaUpdaterTest {
                         val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotBlank() }.toList()
                         val revalidate = headers.any { it.equals("Cache-Control: no-cache", ignoreCase = true) }
                         val response = if (requestLine.startsWith("GET /version.json ")) {
-                            val target = if (revalidate) "/latest.json" else "/old.json"
+                            val target = if (revalidate) "/v34/version.json" else "/old.json"
                             "HTTP/1.1 302 Found\r\nLocation: $target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         } else {
-                            val code = if (requestLine.startsWith("GET /latest.json ") && revalidate) 12 else 11
+                            val code = if (requestLine.startsWith("GET /v34/version.json ") && revalidate) 12 else 11
                             val json = """{"versionCode":$code,"versionName":"build-$code","apkFile":"app.apk","sha256":"${"a".repeat(64)}"}"""
                             "HTTP/1.1 200 OK\r\nContent-Length: ${json.length}\r\nConnection: close\r\n\r\n$json"
                         }
@@ -262,7 +309,7 @@ class OtaUpdaterTest {
             val baseUrl = "http://127.0.0.1:${server.localPort}"
             val release = OtaUpdater.fetchReleaseInfo("$baseUrl/version.json", currentVersionCode = 11L)
             assertEquals(12L, release.versionCode)
-            assertEquals("$baseUrl/app.apk", release.apkUrl)
+            assertEquals("$baseUrl/v34/app.apk", release.apkUrl)
             assertEquals(listOf(true, true), requests.get(5, TimeUnit.SECONDS))
         }
     }
@@ -291,6 +338,18 @@ class OtaUpdaterTest {
         assertThrows(IllegalArgumentException::class.java) {
             OtaUpdater.parseManifestJson(downgradeJson, "https://example.com/version.json")
         }
+        val upgradedManifest = OtaUpdater.resolveSafeRedirectUrl(
+            "http://example.com/version.json",
+            "https://example.com/v34/version.json"
+        )!!
+        assertThrows(IllegalArgumentException::class.java) {
+            OtaUpdater.parseManifestJson(downgradeJson, upgradedManifest)
+        }
+        val relativeJson = downgradeJson.replace("http://example.com/app.apk", "app.apk")
+        assertEquals(
+            "https://example.com/v34/app.apk",
+            OtaUpdater.parseManifestJson(relativeJson, upgradedManifest).apkUrl
+        )
 
         for (badNumber in listOf("19.5", "1e5")) {
             val badJson = """

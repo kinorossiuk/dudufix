@@ -129,6 +129,53 @@ internal fun matchesFreeformPaneGeometry(
     snapshot.copy(obscuredPackages = emptySet()), mapOf(packageName to expected)
 )
 
+internal fun classifyFreeformPane(
+    snapshot: FreeformWindowSnapshot?,
+    packageName: String,
+    expectedLayout: Map<String, FreeformWindowRect>,
+    isLeftPane: Boolean
+): FreeformPaneObservation {
+    val actual = snapshot?.visibleBoundsByPackage?.get(packageName)
+    val expected = expectedLayout.getValue(packageName)
+    val geometryMatches = snapshot != null && matchesFreeformPaneGeometry(snapshot, packageName, expected)
+    val seamMatches = actual != null && expectedLayout.all { (otherPackage, otherExpected) ->
+        val other = snapshot?.visibleBoundsByPackage?.get(otherPackage)
+        if (otherPackage == packageName || other == null) true
+        else if (otherExpected.left < expected.left) {
+            other.right.toLong() - actual.left <= FREEFORM_SEAM_OVERLAP_TOLERANCE_PX
+        } else {
+            actual.right.toLong() - other.left <= FREEFORM_SEAM_OVERLAP_TOLERANCE_PX
+        }
+    }
+    return when {
+        geometryMatches && (isLeftPane || (packageName !in snapshot!!.obscuredPackages && seamMatches)) ->
+            FreeformPaneObservation.PLACED
+        actual == null -> FreeformPaneObservation.MISSING
+        actual.left <= expectedLayout.values.minOf { it.left } + FREEFORM_LAYOUT_TOLERANCE_PX &&
+            actual.right >= expectedLayout.values.maxOf { it.right } - FREEFORM_LAYOUT_TOLERANCE_PX ->
+            FreeformPaneObservation.FULLSCREEN
+        else -> FreeformPaneObservation.MISPLACED
+    }
+}
+
+internal fun freeformPaneRequestBounds(
+    snapshot: FreeformWindowSnapshot?,
+    packageName: String,
+    expectedLayout: Map<String, FreeformWindowRect>,
+    isLeftPane: Boolean
+): FreeformWindowRect {
+    val bounds = expectedLayout.getValue(packageName)
+    if (isLeftPane || snapshot == null) return bounds
+    val leftEdge = expectedLayout.filter { (pkg, expected) ->
+        pkg != packageName && expected.left < bounds.left
+    }.keys.mapNotNull { snapshot.visibleBoundsByPackage[it]?.right }
+        .maxOrNull() ?: return bounds
+    val correctedLeft = maxOf(bounds.left.toLong(), leftEdge.toLong() - FREEFORM_SEAM_OVERLAP_TOLERANCE_PX)
+    return if (correctedLeft <= bounds.left.toLong() + FREEFORM_TOUCHABLE_INSET_TOLERANCE_PX &&
+        correctedLeft < bounds.right
+    ) bounds.copy(left = correctedLeft.toInt()) else bounds
+}
+
 internal suspend fun settleFreeformObservation(
     await: suspend (suspend () -> Boolean) -> Unit,
     observe: suspend () -> FreeformPaneObservation

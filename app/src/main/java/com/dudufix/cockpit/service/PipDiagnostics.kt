@@ -40,7 +40,7 @@ internal class PipDiagnostics private constructor(
     }
 
     /**
-     * Appends this run's events to the diagnostic-test report. The test tab must
+     * Appends this run's events to the diagnostic-test report. Manual tests must
      * not rotate the manual PIP launch reports: each TC click is one event, and
      * replacing manual_0 each time would push the real layout logs out.
      */
@@ -80,7 +80,7 @@ internal class PipDiagnostics private constructor(
             return formatDiagnosticDeviceSnapshot(
                 versionName = BuildConfig.VERSION_NAME,
                 versionCode = BuildConfig.VERSION_CODE,
-                pipDiagnosticsEdition = BuildConfig.PIP_DIAGNOSTICS,
+                voiceTrial = BuildConfig.VOICE_TRIAL,
                 deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                 androidRelease = Build.VERSION.RELEASE,
                 sdkInt = Build.VERSION.SDK_INT,
@@ -146,7 +146,17 @@ internal fun appendDiagnosticReportLine(
     event: String,
     maxEvents: Int = 48
 ): String {
-    val lines = existing?.takeIf { it.isNotBlank() }?.lines()?.toMutableList()
+    fun headerIdentity(value: String): String? {
+        val timestamp = value.substringBefore(" | ", "")
+        if (timestamp.isEmpty() || runCatching { Instant.parse(timestamp) }.isFailure) return null
+        return value.substringAfter(" | ")
+    }
+
+    val previousHeader = existing?.lineSequence()?.firstOrNull()
+    val previousIdentity = previousHeader?.let(::headerIdentity)
+    val newIdentity = headerIdentity(header)
+    val compatible = previousIdentity == null || newIdentity == null || previousIdentity == newIdentity
+    val lines = existing?.takeIf { it.isNotBlank() && compatible }?.lines()?.toMutableList()
         ?: mutableListOf(header)
     lines.add(event)
     while (lines.size > maxEvents + 1) {
@@ -158,7 +168,7 @@ internal fun appendDiagnosticReportLine(
 internal fun formatDiagnosticDeviceSnapshot(
     versionName: String,
     versionCode: Int,
-    pipDiagnosticsEdition: Boolean,
+    voiceTrial: Boolean,
     deviceLabel: String,
     androidRelease: String,
     sdkInt: Int,
@@ -174,7 +184,7 @@ internal fun formatDiagnosticDeviceSnapshot(
     freeformEnabled: Boolean,
     forceResizable: Boolean
 ): String = buildString {
-    appendLine("- Version: $versionName (code $versionCode, diagnosticEdition=$pipDiagnosticsEdition)")
+    appendLine("- Version: $versionName (code $versionCode, edition=${if (voiceTrial) "Voice" else "Stable"})")
     appendLine("- Device: $deviceLabel | Android $androidRelease (SDK $sdkInt)")
     appendLine("- PIP: mode=$pipMode ratio=$splitRatio left=$leftPackage right=$rightPackage")
     appendLine(

@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.ui.normalizeGitHubToken
 
@@ -42,13 +43,18 @@ class AdbConfigReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_SET_GITHUB_TOKEN = "com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN"
-        const val ACTION_CLEAR_GITHUB_TOKEN = "com.dudufix.cockpit.ACTION_CLEAR_GITHUB_TOKEN"
+        const val ACTION_SET_GITHUB_TOKEN = "${BuildConfig.APPLICATION_ID}.ACTION_SET_GITHUB_TOKEN"
+        const val ACTION_CLEAR_GITHUB_TOKEN = "${BuildConfig.APPLICATION_ID}.ACTION_CLEAR_GITHUB_TOKEN"
         const val EXTRA_TOKEN = "token"
         private const val TAG = "DudufixAdbConfig"
 
-        internal const val ADB_SET_TOKEN_COMMAND_TEMPLATE =
-            "adb shell am broadcast -n com.dudufix.cockpit/.receiver.AdbConfigReceiver " +
-                "-a com.dudufix.cockpit.ACTION_SET_GITHUB_TOKEN --es token \"<여기에_GitHub_토큰_입력>\""
+        internal fun adbComponent(pkg: String): String {
+            val name = AdbConfigReceiver::class.java.name
+            return "$pkg/" + if (name.startsWith("$pkg.")) name.removePrefix(pkg) else name
+        }
+
+        internal val ADB_SET_TOKEN_COMMAND_TEMPLATE: String
+            get() = "adb shell am broadcast -n ${adbComponent(BuildConfig.APPLICATION_ID)} " +
+                "-a $ACTION_SET_GITHUB_TOKEN --es $EXTRA_TOKEN \"<여기에_GitHub_토큰_입력>\""
     }
 }

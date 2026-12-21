@@ -27,7 +27,32 @@ import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.ui.CockpitScreen
 import com.dudufix.cockpit.ui.theme.DudufixTheme
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+
+private val CockpitConfig.needsHudOverlay: Boolean
+    get() = hudEnabled || nightDimmerPercent > 0 || pipLaunchMode == PipLaunchMode.FREEFORM_PIP
+
+internal suspend fun installCockpitContentWhenReady(
+    sdkInt: Int,
+    overlayAllowed: Boolean,
+    needsOverlay: Boolean,
+    foregroundReady: StateFlow<Boolean>,
+    timeoutMillis: Long = 2500L,
+    install: () -> Unit
+) {
+    if (sdkInt == Build.VERSION_CODES.Q && overlayAllowed &&
+        needsOverlay && !foregroundReady.value
+    ) {
+        withTimeoutOrNull(timeoutMillis) { foregroundReady.first { it } }
+        // Let the service finish its current main-thread callback before composing.
+        yield()
+    }
+    install()
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var prefs: CockpitPreferences
@@ -46,10 +71,7 @@ class MainActivity : ComponentActivity() {
         ObdCoolantManager.reconnectIfNeeded(this, configState)
         val locationNewlyGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val needsOverlay = configState.hudEnabled ||
-            configState.nightDimmerPercent > 0 ||
-            configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
-        if (Settings.canDrawOverlays(this) && needsOverlay) {
+        if (Settings.canDrawOverlays(this) && configState.needsHudOverlay) {
             DudufixHudOverlayService.startOrUpdate(
                 this,
                 if (locationNewlyGranted) DudufixHudOverlayService.ACTION_REFRESH_WEATHER
@@ -78,6 +100,33 @@ class MainActivity : ComponentActivity() {
 
         ObdCoolantManager.reconnectIfNeeded(this, configState)
 
+        lifecycleScope.launch {
+            installCockpitContentWhenReady(
+                sdkInt = Build.VERSION.SDK_INT,
+                overlayAllowed = Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                    configState.needsHudOverlay && Settings.canDrawOverlays(this@MainActivity),
+                needsOverlay = configState.needsHudOverlay,
+                foregroundReady = DudufixHudOverlayService.foregroundReady,
+                install = ::installCockpitContent
+            )
+        }
+        expandSettingsOrPipStatusIfNeeded()
+        lifecycleScope.launch {
+            var previousResult: SplitLaunchResult = SplitScreenOrchestrator.launchResult.value
+            SplitScreenOrchestrator.launchResult.collect { current ->
+                if (previousResult is SplitLaunchResult.Launching &&
+                    current is SplitLaunchResult.Requested &&
+                    !showSettings &&
+                    !isInMultiWindowMode
+                ) {
+                    runCatching { moveTaskToBack(true) }
+                }
+                previousResult = current
+            }
+        }
+    }
+
+    private fun installCockpitContent() {
         setContent {
             val headlightState by HeadlightNightMonitor.state.collectAsStateWithLifecycle()
             DudufixTheme(darkTheme = headlightState.isNight) {
@@ -106,20 +155,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestPermissions = { requestCockpitPermissions() }
                 )
-            }
-        }
-        expandSettingsOrPipStatusIfNeeded()
-        lifecycleScope.launch {
-            var previousResult: SplitLaunchResult = SplitScreenOrchestrator.launchResult.value
-            SplitScreenOrchestrator.launchResult.collect { current ->
-                if (previousResult is SplitLaunchResult.Launching &&
-                    current is SplitLaunchResult.Requested &&
-                    !showSettings &&
-                    !isInMultiWindowMode
-                ) {
-                    runCatching { moveTaskToBack(true) }
-                }
-                previousResult = current
             }
         }
     }
@@ -184,10 +219,7 @@ class MainActivity : ComponentActivity() {
         SplitScreenOrchestrator.clearStatusIfAccessibilityConnected()
         HeadlightNightMonitor.refreshFromPrefs(this)
         VoiceWakeService.startIfEnabled(this)
-        val needsOverlay = configState.hudEnabled ||
-            configState.nightDimmerPercent > 0 ||
-            configState.pipLaunchMode == PipLaunchMode.FREEFORM_PIP
-        if (Settings.canDrawOverlays(this) && needsOverlay) {
+        if (Settings.canDrawOverlays(this) && configState.needsHudOverlay) {
             DudufixHudOverlayService.startOrUpdate(this)
         } else {
             DudufixHudOverlayService.stopIfIdle()

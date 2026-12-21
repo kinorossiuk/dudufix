@@ -59,6 +59,21 @@ class PipDiagnosticsTest {
     }
 
     @Test
+    fun testReportKeepsEventsForTheSameBuildAndDeviceButResetsOnChange() {
+        val old = "2026-12-13T01:02:00Z | 1.0.31 | Maker Model | Android 10 (SDK 29)"
+        val same = "2026-12-13T02:03:00Z | 1.0.31 | Maker Model | Android 10 (SDK 29)"
+        val newVersion = same.replace("1.0.31", "1.0.32")
+        val newDevice = newVersion.replace("Maker Model", "Maker Other")
+        val existing = "$old\n+1ms TC old"
+
+        assertEquals("$existing\n+2ms TC new", appendDiagnosticReportLine(existing, same, "+2ms TC new"))
+        assertEquals("$newVersion\nnew", appendDiagnosticReportLine(existing, newVersion, "new"))
+        assertEquals("$newDevice\nnew", appendDiagnosticReportLine("$newVersion\nold", newDevice, "new"))
+        assertEquals("opaque\nold\nnew", appendDiagnosticReportLine("opaque\nold", newVersion, "new"))
+        assertEquals("$old\nold\nnew", appendDiagnosticReportLine("$old\nold", "opaque", "new"))
+    }
+
+    @Test
     fun failureScreenSelectsNewestFailureAcrossManualAndAutomaticRuns() {
         val manualError = "2026-12-13T01:02:00Z | device\n+200ms Result: Error"
         val automaticError = "2026-12-13T01:02:00.125Z | device\n+900ms Result: NeedsAccessibilityPermission"
@@ -135,7 +150,7 @@ class PipDiagnosticsTest {
         val snapshot = formatDiagnosticDeviceSnapshot(
             versionName = "1.0.30-fyt7862s",
             versionCode = 32,
-            pipDiagnosticsEdition = false,
+            voiceTrial = BuildConfig.VOICE_TRIAL,
             deviceLabel = "sprd ums512_1h10_Natv",
             androidRelease = "10",
             sdkInt = 29,
@@ -152,7 +167,7 @@ class PipDiagnosticsTest {
             forceResizable = true
         )
         assertTrue(snapshot.contains("writeSecureSettings=true"))
-        assertTrue(snapshot.contains("diagnosticEdition=false"))
+        assertTrue(snapshot.contains(if (BuildConfig.VOICE_TRIAL) "edition=Voice" else "edition=Stable"))
         assertTrue(snapshot.contains("enable_freeform_support=true"))
 
         val header = "Dudufix PIP diagnostics"
@@ -172,6 +187,56 @@ class PipDiagnosticsTest {
         assertTrue(payloadJson.contains("""\"quoted\""""))
         assertTrue(payloadJson.contains("""\\ path"""))
         assertTrue(payloadJson.contains("""\nLine2\t\"end\""""))
+    }
+
+    @Test
+    fun longExportPreservesNewestApplicableLaunchRatherThanTheTestReport() {
+        fun report(second: Int, label: String, result: String?, tc: Boolean = false): String {
+            val header = "2026-12-13T01:02:${second.toString().padStart(2, '0')}Z | version | device"
+            val events = (1..44).map { index ->
+                "+${index}ms ${if (tc) "TC " else ""}$label-$index ${"x".repeat(400)}"
+            }
+            return (listOf(header) + events + listOfNotNull(result?.let { "+99ms Result: $it" }))
+                .joinToString("\n")
+        }
+        val manual0 = report(30, "manual0", "Error")
+        val manual1 = report(20, "manual1", "NeedsAccessibilityPermission")
+        val manual2 = report(10, "manual2", "Requested")
+        val tc = report(50, "test", null, tc = true)
+        val automatic = report(40, "automatic", "Requested")
+        val export = listOf("Dudufix PIP diagnostics", manual0, manual1, manual2, tc, automatic)
+            .joinToString("\n\n")
+
+        val failureBody = buildPipGitHubIssueBody("snapshot", export, "실패")
+        val generalBody = buildPipGitHubIssueBody("snapshot", export, null)
+        assertTrue(failureBody.length <= 60_000)
+        assertTrue(generalBody.length <= 60_000)
+        assertTrue(failureBody.contains(manual0))
+        assertTrue(generalBody.contains(automatic))
+        assertEquals(manual0, selectPipIssueReport(listOf(manual0, manual1, manual2, automatic), true))
+        assertEquals(automatic, selectPipIssueReport(listOf(manual0, manual1, manual2, automatic), false))
+        assertTrue(failureBody.contains("일부 중간 줄 생략"))
+        assertFalse(generalBody.contains(tc))
+
+        val embeddedBlankLine = manual0.replace("manual0-2 ", "\n\nmanual0-2 ")
+        val unusualExport = export.replace(manual0, embeddedBlankLine)
+        assertTrue(
+            buildPipGitHubIssueBody(null, unusualExport, "실패", priorityReport = embeddedBlankLine)
+                .contains(embeddedBlankLine)
+        )
+
+        val autoFailure = report(45, "automatic-failure", "Error")
+        val manualSuccess = report(55, "manual-success", "Requested")
+        val alternate = listOf("Dudufix PIP diagnostics", manualSuccess, manual1, manual2, tc, autoFailure)
+            .joinToString("\n\n")
+        assertTrue(buildPipGitHubIssueBody(null, alternate, "실패").contains(autoFailure))
+        assertTrue(buildPipGitHubIssueBody(null, alternate, null).contains(manualSuccess))
+
+        val tcOnly = "Dudufix PIP diagnostics\n\n$tc"
+        assertTrue(buildPipGitHubIssueBody(null, tcOnly, null, maxBodyLength = 20_000).contains(tc))
+        val short = "Dudufix PIP diagnostics\n\n2026-12-13T01:02:00Z | device\n+1ms Result: Error"
+        assertTrue(buildPipGitHubIssueBody(null, short, "실패").contains(short))
+        assertTrue(buildPipGitHubIssueBody("x".repeat(500), short, null, 50).length <= 50)
     }
 
     @Test

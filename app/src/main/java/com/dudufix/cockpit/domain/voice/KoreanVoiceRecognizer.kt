@@ -2,6 +2,7 @@ package com.dudufix.cockpit.domain.voice
 
 import android.content.res.AssetManager
 import android.os.SystemClock
+import com.dudufix.cockpit.BuildConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -28,8 +29,42 @@ internal sealed interface VoiceTestResult {
     data class Recognized(val text: String) : VoiceTestResult
 }
 
+internal class VoiceWakeAudioStability {
+    private var samples = 0
+    private var confirmed = false
+
+    fun onRead(count: Int, silenced: Boolean): Boolean {
+        if (confirmed) return false
+        if (silenced) {
+            samples = 0
+            return false
+        }
+        samples += count
+        if (samples < VOICE_SAMPLE_RATE) return false
+        confirmed = true
+        return true
+    }
+}
+
+/** Only the new recording made after the cue can produce an action. */
+internal suspend fun listenAfterWake(
+    playCue: suspend () -> Unit,
+    readOneCommand: suspend () -> String?
+): VoiceCommand? {
+    currentCoroutineContext().ensureActive()
+    playCue()
+    currentCoroutineContext().ensureActive()
+    val text = readOneCommand()
+    currentCoroutineContext().ensureActive()
+    return text?.let { VoiceCommand.parse(it) }?.takeUnless { it == VoiceCommand.Wake }
+}
+
 internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
     private data class RecordedAudio(val samples: FloatArray?, val inputDetected: Boolean, val silenced: Boolean)
+
+    private enum class Mode(val decoding: String) {
+        MANUAL("greedy_search"), VERIFY_WAKE("modified_beam_search"), COMMAND("modified_beam_search")
+    }
 
     private val recognizerLock = Mutex()
     private var cachedRecognizer: OfflineRecognizer? = null
@@ -64,10 +99,18 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         }
     }
 
-    private suspend fun decodeWithCachedRecognizer(samples: FloatArray): String = recognizerLock.withLock {
+    private suspend fun decodeWithCachedRecognizer(
+        samples: FloatArray,
+        requestedMode: Mode = Mode.MANUAL
+    ): String = recognizerLock.withLock {
         if (closed) throw CancellationException("음성 인식기가 종료되었습니다.")
-        val recognizer = cachedRecognizer ?: createRecognizer().also { cachedRecognizer = it }
-        decode(recognizer, samples)
+        val mode = if (BuildConfig.VOICE_TRIAL) requestedMode else Mode.MANUAL
+        if (cachedRecognizer?.config?.decodingMethod != mode.decoding) {
+            cachedRecognizer?.release()
+            cachedRecognizer = null
+        }
+        val recognizer = cachedRecognizer ?: createRecognizer(mode).also { cachedRecognizer = it }
+        decode(recognizer, samples, mode == Mode.VERIFY_WAKE)
     }
 
     private suspend fun record(
@@ -98,41 +141,59 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
     suspend fun listenForWakeWord(
         onStandby: () -> Unit,
         onSilenced: () -> Unit = {},
+        onAudioRead: () -> Unit = {},
         onWake: suspend () -> Unit,
         onCommand: suspend (VoiceCommand?) -> Unit
     ) = withContext(Dispatchers.IO) {
         recognizerLock.withLock {
             if (closed) throw CancellationException("음성 인식기가 종료되었습니다.")
-            if (cachedRecognizer == null) cachedRecognizer = createRecognizer()
+            if (!BuildConfig.VOICE_TRIAL && cachedRecognizer == null) cachedRecognizer = createRecognizer(Mode.MANUAL)
         }
         try {
-            val standbyVad = createVad(0.45f, maxSpeech = 5f)
-            try {
-                val commandVad = createVad(1.8f, maxSpeech = 20f)
+            StandbyDetector(assets).use { wake ->
+                val commandVad = createVoiceVad(assets, 1.8f, maxSpeech = 20f)
                 try {
                     withMicrophone { microphone ->
                         val history = VoiceAudioHistory(VOICE_SAMPLE_RATE * 24)
+                        val stability = VoiceWakeAudioStability()
+                        var confirmedRead = false
                         withContext(Dispatchers.Main) { onStandby() }
                         while (isActive) {
-                            val segment = nextSpeech(
-                                microphone = microphone,
-                                vad = standbyVad,
-                                history = history,
+                            wake.reset()
+                            val detected = readUntil(
+                                microphone,
+                                reset = wake::reset,
+                                accept = { window ->
+                                    when (val decision = wake.accept(window)) {
+                                        WakeDecision.Wait -> false
+                                        WakeDecision.Accept -> true
+                                        is WakeDecision.Verify -> VoiceCommand.isWakeWord(
+                                            decodeWithCachedRecognizer(decision.samples, Mode.VERIFY_WAKE)
+                                        )
+                                    }
+                                },
                                 onSilenced = { withContext(Dispatchers.Main) { onSilenced() } },
-                                onResumed = { withContext(Dispatchers.Main) { onStandby() } }
-                            ) ?: break
-                            if (segment.size > VOICE_SAMPLE_RATE * 5 / 2) continue
-                            if (!VoiceCommand.isWakeWord(decodeWithCachedRecognizer(segment))) continue
+                                onResumed = { withContext(Dispatchers.Main) { onStandby() } },
+                                onAudioRead = { count ->
+                                    if (!confirmedRead && stability.onRead(count, microphone.isSilenced())) {
+                                        confirmedRead = true
+                                        withContext(Dispatchers.Main) { onAudioRead() }
+                                    }
+                                }
+                            )
+                            if (!detected) break
                             ensureActive()
                             discardBufferedAudio(microphone)
-                            withContext(Dispatchers.Main) { onWake() }
-                            // Drain the ready-tone beep captured while playReadyTone() ran so
-                            // PRE_ROLL_SAMPLES cannot splice the beep onto the first syllable.
-                            discardBufferedAudio(microphone, maxSamples = VOICE_SAMPLE_RATE / 4)
-                            val deadline = SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS
-                            val samples = nextSpeech(microphone, commandVad, history, deadline)
-                            val spoken = samples?.let { decodeWithCachedRecognizer(it) }
-                            val command = spoken?.let { VoiceCommand.parse(it) }?.takeUnless { it == VoiceCommand.Wake }
+                            val command = listenAfterWake(
+                                playCue = { withContext(Dispatchers.Main) { onWake() } },
+                                readOneCommand = {
+                                    // Keep the tone out of the new command's pre-roll.
+                                    discardBufferedAudio(microphone, maxSamples = VOICE_SAMPLE_RATE / 4)
+                                    nextCommand(microphone, commandVad, history)?.let {
+                                        decodeWithCachedRecognizer(it, Mode.COMMAND)
+                                    }
+                                }
+                            )
                             onCommand(command)
                             discardBufferedAudio(microphone)
                         }
@@ -140,8 +201,6 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                 } finally {
                     commandVad.release()
                 }
-            } finally {
-                standbyVad.release()
             }
         } finally {
             close()
@@ -157,16 +216,43 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         }
     }
 
-    private suspend fun nextSpeech(
+    private suspend fun nextCommand(
         microphone: VoiceMicrophone,
         vad: Vad,
-        history: VoiceAudioHistory,
+        history: VoiceAudioHistory
+    ): FloatArray? {
+        fun reset() {
+            vad.reset()
+            history.reset()
+        }
+        reset()
+        val complete = readUntil(
+            microphone,
+            deadline = SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS,
+            reset = ::reset,
+            accept = { window ->
+                history.append(window)
+                vad.acceptWaveform(window)
+                !vad.empty()
+            }
+        )
+        if (!complete) vad.flush()
+        if (vad.empty()) return null
+        val segment = vad.front()
+        vad.pop()
+        // VAD can find the speech after its first phoneme, so preserve both edges.
+        return history.readSpeech(segment.start, segment.samples.size)
+    }
+
+    private suspend fun readUntil(
+        microphone: VoiceMicrophone,
+        reset: () -> Unit,
+        accept: suspend (FloatArray) -> Boolean,
         deadline: Long = Long.MAX_VALUE,
         onSilenced: (suspend () -> Unit)? = null,
-        onResumed: (suspend () -> Unit)? = null
-    ): FloatArray? {
-        vad.reset()
-        history.reset()
+        onResumed: (suspend () -> Unit)? = null,
+        onAudioRead: (suspend (Int) -> Unit)? = null
+    ): Boolean {
         val input = ShortArray(VOICE_WINDOW_SAMPLES)
         val window = FloatArray(VOICE_WINDOW_SAMPLES)
         var offset = 0
@@ -176,6 +262,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
             currentCoroutineContext().ensureActive()
             val read = microphone.read(input, offset, input.size - offset)
             check(read >= 0) { "마이크 입력을 읽을 수 없습니다." }
+            onAudioRead?.invoke(read)
             if (read == 0) {
                 delay(15L)
                 continue
@@ -188,8 +275,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                 if (currentlySilenced) {
                     if (!reportedSilenced) {
                         reportedSilenced = true
-                        vad.reset()
-                        history.reset()
+                        reset()
                         onSilenced?.invoke()
                     }
                     offset = 0
@@ -208,23 +294,10 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                 }
             }
             for (index in input.indices) window[index] = input[index] / 32768f
-            history.append(window)
-            vad.acceptWaveform(window)
             offset = 0
-            if (!vad.empty()) {
-                val segment = vad.front()
-                vad.pop()
-                // VAD can find the speech after its first phoneme, so preserve both edges for decoding.
-                return history.read(segment.start - PRE_ROLL_SAMPLES, segment.start + segment.samples.size + POST_ROLL_SAMPLES)
-            }
+            if (accept(window)) return true
         }
-        vad.flush()
-        if (!vad.empty()) {
-            val segment = vad.front()
-            vad.pop()
-            return history.read(segment.start - PRE_ROLL_SAMPLES, segment.start + segment.samples.size + POST_ROLL_SAMPLES)
-        }
-        return null
+        return false
     }
 
     private fun discardBufferedAudio(microphone: VoiceMicrophone, maxSamples: Int = VOICE_SAMPLE_RATE * 2) {
@@ -240,7 +313,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
 
     private suspend fun hasSpeech(samples: FloatArray): Boolean {
         if (samples.isEmpty()) return false
-        val vad = createVad(0.6f, maxSpeech = 5f)
+        val vad = createVoiceVad(assets, 0.6f, maxSpeech = 5f)
         try {
             val window = FloatArray(VOICE_WINDOW_SAMPLES)
             for (offset in samples.indices step VOICE_WINDOW_SAMPLES) {
@@ -258,23 +331,12 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         }
     }
 
-    private fun createVad(silence: Float, maxSpeech: Float): Vad = Vad(
-        assetManager = assets,
-        config = VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(
-                model = "voice/silero_vad.onnx",
-                minSilenceDuration = silence,
-                minSpeechDuration = 0.2f,
-                maxSpeechDuration = maxSpeech,
-                windowSize = VOICE_WINDOW_SAMPLES
-            ),
-            sampleRate = VOICE_SAMPLE_RATE
-        )
-    )
-
-    private fun createRecognizer(): OfflineRecognizer = OfflineRecognizer(
+    private fun createRecognizer(mode: Mode): OfflineRecognizer = OfflineRecognizer(
         assetManager = assets,
         config = OfflineRecognizerConfig(
+            decodingMethod = mode.decoding,
+            maxActivePaths = if (mode == Mode.MANUAL) 4 else 8,
+            hotwordsScore = 2f,
             modelConfig = OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(
                     encoder = "voice/encoder.onnx",
@@ -288,8 +350,9 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         )
     )
 
-    private fun decode(recognizer: OfflineRecognizer, samples: FloatArray): String {
-        val stream = recognizer.createStream()
+    private fun decode(recognizer: OfflineRecognizer, samples: FloatArray, verifyWake: Boolean): String {
+        // Keep wake bias confined to this stream. The next command starts without hints.
+        val stream = if (verifyWake) recognizer.createStream("▁재미 나 이/▁제 미 나 이") else recognizer.createStream()
         try {
             stream.acceptWaveform(samples, VOICE_SAMPLE_RATE)
             recognizer.decode(stream)
@@ -302,7 +365,19 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
     private companion object {
         val microphoneLock = Mutex()
         const val COMMAND_TIMEOUT_MS = 8_000L
-        const val PRE_ROLL_SAMPLES = 8_800
-        const val POST_ROLL_SAMPLES = 1_600
     }
 }
+
+internal fun createVoiceVad(assets: AssetManager, silence: Float, maxSpeech: Float): Vad = Vad(
+    assetManager = assets,
+    config = VadModelConfig(
+        sileroVadModelConfig = SileroVadModelConfig(
+            model = "voice/silero_vad.onnx",
+            minSilenceDuration = silence,
+            minSpeechDuration = 0.2f,
+            maxSpeechDuration = maxSpeech,
+            windowSize = VOICE_WINDOW_SAMPLES
+        ),
+        sampleRate = VOICE_SAMPLE_RATE
+    )
+)

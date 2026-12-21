@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build the normal and PIP diagnostic APKs and OTA manifests,
+# Build Stable, Voice and their separate OTA manifests,
 # and optionally publish to GitHub Releases (kinorossiuk/dudufix) when GITHUB_TOKEN is set.
 # Usage:
 #   ./scripts/publish-github-ota.sh [--skip-build] ["Release notes"]
@@ -34,119 +34,80 @@ if [ -z "$NOTES" ]; then
 fi
 
 if [ "$SKIP_BUILD" = false ]; then
-  echo "[1/4] Building OTA APKs (${VERSION_NAME}, code ${VERSION_CODE})..."
-  ./gradlew assembleRelease assemblePipDiagnostic
+  echo "[1/4] Building Stable and Voice APKs (${VERSION_NAME}, code ${VERSION_CODE})..."
+  ./gradlew assembleRelease assembleKwsTrial
 else
   echo "[1/4] Skipping Gradle build (--skip-build)"
 fi
 
-RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-DIAGNOSTIC_APK="app/build/outputs/apk/pipDiagnostic/app-pipDiagnostic.apk"
-
-# The manifest version comes from Gradle, but with --skip-build the APK may be
-# a stale artifact from an older build. Publishing that pair would tell devices
-# on the old build that an update exists and then hand them the same APK
-# forever, so the archive's own version must match the manifest source.
-resolve_aapt2() {
-  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-  if [ -z "$sdk" ] && [ -f local.properties ]; then
-    sdk=$(sed -n 's/^sdk\.dir=//p' local.properties | head -n1 | tr -d '\r')
-  fi
-  [ -n "$sdk" ] || return 1
-  ls -d "$sdk"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n1
-}
-
-AAPT2_BIN=$(resolve_aapt2 || true)
-if [ -z "$AAPT2_BIN" ] || [ ! -x "$AAPT2_BIN" ]; then
-  echo "aapt2 not found. Set ANDROID_HOME or sdk.dir in local.properties so the APK version can be verified." >&2
-  exit 1
-fi
-verify_apk_version() {
-  local apk="$1" expected_version="$2" package_line apk_version_code apk_version_name
-  if [ ! -f "$apk" ]; then
-    echo "APK not found at $apk" >&2
-    return 1
-  fi
-  package_line=$("$AAPT2_BIN" dump badging "$apk" 2>/dev/null | grep '^package:')
-  apk_version_code=$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
-  apk_version_name=$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-  if [[ "$package_line" != "package: name='com.dudufix.cockpit' "* ||
-      "$apk_version_code" != "$VERSION_CODE" || "$apk_version_name" != "$expected_version" ]]; then
-    echo "Unexpected APK metadata at $apk: expected com.dudufix.cockpit $expected_version (code $VERSION_CODE), got $package_line." >&2
-    return 1
-  fi
-  echo "[1/4] APK version verified: $apk_version_name (code $apk_version_code)"
-}
-verify_apk_version "$RELEASE_APK" "$VERSION_NAME"
-verify_apk_version "$DIAGNOSTIC_APK" "${VERSION_NAME}-pip-diagnostics"
-
-if [ -n "${DUDUFIX_OTA_KEYSTORE:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
-  bash scripts/verify-ota-signer.sh "$RELEASE_APK"
-  bash scripts/verify-ota-signer.sh "$DIAGNOSTIC_APK"
-else
-  echo "Verify the OTA signer of both APKs before uploading them to GitHub Releases." >&2
-fi
-
-mkdir -p dist
+echo "[2/4] Verifying both APKs and writing their OTA manifests..."
+GITHUB_REPO="$REPO" RELEASE_NOTES="$NOTES" python3 scripts/stage-editions.py --release-assets
 TARGET_APK="dist/dudufix-fyt7862s.apk"
-TARGET_DIAGNOSTIC_APK="dist/dudufix-fyt7862s-pip-diagnostics.apk"
-VERSIONED_APK="dist/dudufix-fyt7862s-${VERSION_NAME}.apk"
-cp "$RELEASE_APK" "$TARGET_APK"
-cp "$RELEASE_APK" "$VERSIONED_APK"
-cp "$DIAGNOSTIC_APK" "$TARGET_DIAGNOSTIC_APK"
-
+TARGET_VOICE_APK="dist/dudufix-fyt7862s-voice.apk"
 TAG="v${VERSION_NAME}"
-MANIFESTS=("version.json" "version-pip-diagnostics.json")
-ASSETS=("${TARGET_APK##*/}" "${TARGET_DIAGNOSTIC_APK##*/}" "${MANIFESTS[@]}")
-
-echo "[2/4] Writing both OTA manifests..."
-REPO="$REPO" \
-TAG="$TAG" \
-VERSION_CODE="$VERSION_CODE" \
-VERSION_NAME="$VERSION_NAME" \
-NOTES="$NOTES" \
-python3 - "$TARGET_APK" "$TARGET_DIAGNOSTIC_APK" "${MANIFESTS[@]}" <<'PY'
-import hashlib
-import json
-import os
-import sys
-from pathlib import Path
-
-repo = os.environ["REPO"]
-tag = os.environ["TAG"]
-version_name = os.environ["VERSION_NAME"]
-normal_apk, diagnostic_apk, normal_manifest, diagnostic_manifest = sys.argv[1:]
-for filename, manifest, name, notes in (
-    (normal_apk, normal_manifest, version_name, os.environ["NOTES"]),
-    (diagnostic_apk, diagnostic_manifest, version_name + "-pip-diagnostics", "자유창 PIP 진단 로그를 기기에 기록하고 내보낼 수 있습니다."),
-):
-    apk = Path(filename)
-    digest = hashlib.sha256()
-    with apk.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    data = {
-        "versionCode": int(os.environ["VERSION_CODE"]),
-        "versionName": name,
-        "apkFile": apk.name,
-        "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk.name}",
-        "apkSizeBytes": apk.stat().st_size,
-        "sha256": digest.hexdigest(),
-        "notes": notes,
-    }
-    Path("dist", manifest).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-PY
+MANIFESTS=("version.json" "version-voice.json")
+ASSETS=("${TARGET_APK##*/}" "${TARGET_VOICE_APK##*/}" "${MANIFESTS[@]}")
 
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-  echo "[3/4] Creating or fetching GitHub release ${TAG} on ${REPO}..."
+  if [[ ! "$REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] ||
+    [[ ! "$TAG" =~ ^[a-zA-Z0-9._+-]+$ ]]; then
+    echo "Invalid GitHub repository or release tag." >&2
+    exit 1
+  fi
   API_BASE="https://api.github.com/repos/${REPO}"
   AUTH_HEADER="Authorization: Bearer ${GITHUB_TOKEN}"
+
+  # Resolve the remote tag, including annotated tags, against the checkout
+  # that produced the APKs before creating or modifying any release.
+  BUILD_HEAD=$(git rev-parse --verify 'HEAD^{commit}')
+  if ! TAG_JSON=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/git/ref/tags/${TAG}"); then
+    echo "Could not read remote tag ${TAG} on ${REPO}." >&2
+    exit 1
+  fi
+  if ! TAG_OBJECT=$(python3 -c '
+import json, re, sys
+data = json.load(sys.stdin)
+obj = data["object"]
+if data["ref"] != "refs/tags/" + sys.argv[1] or obj["type"] not in ("tag", "commit") or not re.fullmatch(r"[0-9a-f]{40,64}", obj["sha"]):
+    raise ValueError("Invalid tag reference")
+print(obj["type"], obj["sha"])
+' "$TAG" <<< "$TAG_JSON"); then
+    echo "Invalid remote tag reference for ${TAG}." >&2
+    exit 1
+  fi
+  read -r TAG_TYPE TAG_SHA <<< "$TAG_OBJECT"
+  TAG_DEPTH=0
+  while [ "$TAG_TYPE" = "tag" ]; do
+    TAG_DEPTH=$((TAG_DEPTH + 1))
+    if [ "$TAG_DEPTH" -gt 16 ] ||
+      ! TAG_JSON=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/git/tags/${TAG_SHA}"); then
+      echo "Could not resolve annotated tag ${TAG}." >&2
+      exit 1
+    fi
+    if ! TAG_OBJECT=$(python3 -c '
+import json, re, sys
+obj = json.load(sys.stdin)["object"]
+if obj["type"] not in ("tag", "commit") or not re.fullmatch(r"[0-9a-f]{40,64}", obj["sha"]):
+    raise ValueError("Invalid tag object")
+print(obj["type"], obj["sha"])
+' <<< "$TAG_JSON"); then
+      echo "Invalid annotated tag object for ${TAG}." >&2
+      exit 1
+    fi
+    read -r TAG_TYPE TAG_SHA <<< "$TAG_OBJECT"
+  done
+  if [ "$TAG_SHA" != "$BUILD_HEAD" ]; then
+    echo "Remote tag ${TAG} points to ${TAG_SHA}, not build HEAD ${BUILD_HEAD}." >&2
+    exit 1
+  fi
+
+  echo "[3/4] Creating or fetching GitHub release ${TAG} on ${REPO}..."
   # The list API includes drafts for users with push access. With no tag,
   # look for any published stable release to double-check a missing latest.
   find_release() {
     local tag="${1:-}" page=1 releases match draft_match=""
     while true; do
-      releases=$(curl -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${page}") || return 1
+      releases=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases?per_page=100&page=${page}") || return 1
       match=$(python3 -c '
 import json, sys
 
@@ -196,27 +157,138 @@ else:
   fi
   RELEASE_ID="${MATCH%%:*}"
   RELEASE_DRAFT="${MATCH##*:}"
+  if [ -n "$MATCH" ] && { [[ ! "$RELEASE_ID" =~ ^[0-9]+$ ]] || [[ "$RELEASE_DRAFT" != true && "$RELEASE_DRAFT" != false ]]; }; then
+    echo "Invalid release information for ${TAG}." >&2
+    exit 1
+  fi
+
+  public_asset_url() {
+    python3 -c '
+import json, sys
+from urllib.parse import urlsplit
+data = json.load(sys.stdin)
+items = data["assets"] if isinstance(data, dict) else data
+matches = [a for a in items if a.get("name") == sys.argv[2]]
+url = matches[0].get("browser_download_url", "") if len(matches) == 1 else ""
+parts = urlsplit(url)
+if parts.scheme == "https" and parts.netloc == "github.com" and parts.path.startswith("/" + sys.argv[1] + "/releases/download/") and parts.path.endswith("/" + sys.argv[2]):
+    print(url)
+' "$REPO" "$1"
+  }
 
   # A published release must never be overwritten with a different build:
   # devices already on that versionCode would never see it as an update.
   if [ -n "$RELEASE_ID" ] && [ "$RELEASE_DRAFT" = "false" ]; then
-    EXISTING_ASSETS=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
-    for required_apk in "${TARGET_APK##*/}" "${TARGET_DIAGNOSTIC_APK##*/}"; do
-      HAS_APK=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print("1" if any(a.get("name") == sys.argv[1] for a in items) else "")' "$required_apk" <<< "$EXISTING_ASSETS")
-      if [ -z "$HAS_APK" ]; then
-        echo "Release ${TAG} already exists with missing APK asset ($required_apk). Bump versionCode/versionName instead of overwriting." >&2
+    EXISTING_ASSETS=$(curl -q -fsS --connect-timeout 30 --max-time 60 -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
+    for apk in "$TARGET_APK" "$TARGET_VOICE_APK"; do
+      if ! REMOTE_DIGEST=$(python3 -c '
+import json, re, sys
+items = json.load(sys.stdin)
+matches = [a for a in items if a.get("name") == sys.argv[1]]
+if len(matches) != 1:
+    raise ValueError("APK asset not found or not unique")
+digest = matches[0].get("digest")
+if digest is not None and (not isinstance(digest, str) or
+                           (digest != "" and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest))):
+    raise ValueError("Invalid APK digest")
+print(digest or "")
+' "${apk##*/}" <<< "$EXISTING_ASSETS"); then
+        echo "Could not identify published APK ${apk##*/}." >&2
+        exit 1
+      fi
+      LOCAL_DIGEST="sha256:$(python3 -c '
+import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as source:
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        h.update(block)
+print(h.hexdigest())
+' "$apk")"
+      if [ -z "$REMOTE_DIGEST" ]; then
+        if ! EXISTING_ASSET_INFO=$(python3 -c '
+import json, sys
+items = json.load(sys.stdin)
+asset = next(a for a in items if a.get("name") == sys.argv[1])
+asset_id = asset.get("id")
+size = asset.get("size")
+if type(asset_id) is not int or asset_id <= 0 or sum(a.get("id") == asset_id for a in items) != 1:
+    raise ValueError("Invalid or non-unique APK asset ID")
+if type(size) is not int or size <= 0:
+    raise ValueError("Invalid APK asset size")
+print(asset_id, size)
+' "${apk##*/}" <<< "$EXISTING_ASSETS"); then
+          echo "Could not identify published APK asset ID and size (${apk##*/})." >&2
+          exit 1
+        fi
+        read -r EXISTING_ASSET_ID EXISTING_ASSET_SIZE <<< "$EXISTING_ASSET_INFO"
+        if ! REMOTE_DIGEST=$(python3 - "$REPO" "$EXISTING_ASSET_ID" "$EXISTING_ASSET_SIZE" <<'PY'
+import hashlib
+import os
+import signal
+import sys
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+class AssetRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urlsplit(newurl)
+        if (parts.scheme != "https" or parts.netloc not in {
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+        }):
+            raise ValueError("Untrusted APK asset redirect")
+        # Do not forward the API authorization or Accept headers to the CDN.
+        return Request(newurl)
+
+def timeout(signum, frame):
+    raise TimeoutError("APK download timed out")
+
+signal.signal(signal.SIGALRM, timeout)
+signal.alarm(300)
+url = f"https://api.github.com/repos/{sys.argv[1]}/releases/assets/{sys.argv[2]}"
+request = Request(url, headers={
+    "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+    "Accept": "application/octet-stream",
+})
+with build_opener(AssetRedirect()).open(request, timeout=30) as response:
+    if response.status != 200 or response.headers.get_content_type() == "application/json":
+        raise ValueError("GitHub did not return APK bytes")
+    digest = hashlib.sha256()
+    size = 0
+    for block in iter(lambda: response.read(1024 * 1024), b""):
+        digest.update(block)
+        size += len(block)
+        if size > int(sys.argv[3]):
+            raise ValueError("Unexpected APK download size")
+    if size != int(sys.argv[3]):
+        raise ValueError("Incomplete or unexpected APK download")
+    content_length = response.headers.get("Content-Length")
+    if content_length is not None and int(content_length) != size:
+        raise ValueError("Incomplete APK response")
+print("sha256:" + digest.hexdigest())
+PY
+        ); then
+          echo "Could not verify published APK bytes (${apk##*/})." >&2
+          exit 1
+        fi
+      fi
+      if [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
+        echo "Release ${TAG} has a different or unverifiable APK digest (${apk##*/}). Bump versionCode/versionName instead of overwriting." >&2
         exit 1
       fi
     done
     for manifest in "${MANIFESTS[@]}"; do
-      EXISTING_ASSET_API_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
-      EXISTING_VERSION_URL=$(python3 -c 'import sys, json; items=json.load(sys.stdin); print(next((a.get("browser_download_url", "") for a in items if a.get("name") == sys.argv[1]), ""))' "$manifest" <<< "$EXISTING_ASSETS")
+      EXISTING_ASSET_ID=$(python3 -c 'import sys, json; items=json.load(sys.stdin); matches=[a for a in items if a.get("name") == sys.argv[1]]; print(matches[0].get("id", "") if len(matches) == 1 else "")' "$manifest" <<< "$EXISTING_ASSETS")
       EXISTING_SHA=""
-      if [ -n "$EXISTING_ASSET_API_URL" ]; then
-        EXISTING_SHA=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "$EXISTING_ASSET_API_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
+      if [[ "$EXISTING_ASSET_ID" =~ ^[0-9]+$ ]]; then
+        EXISTING_SHA=$(curl -q -fsSL --proto-redir '=https' -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "${API_BASE}/releases/assets/${EXISTING_ASSET_ID}" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
       fi
-      if [ -z "$EXISTING_SHA" ] && [ -n "$EXISTING_VERSION_URL" ]; then
-        EXISTING_SHA=$(curl -fsSL "$EXISTING_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
+      if [ -z "$EXISTING_SHA" ]; then
+        EXISTING_VERSION_URL=$(public_asset_url "$manifest" <<< "$EXISTING_ASSETS")
+        if [ -n "$EXISTING_VERSION_URL" ]; then
+          EXISTING_SHA=$(curl -q -fsSL --proto '=https' --proto-redir '=https' "$EXISTING_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha256", ""))' 2>/dev/null || true)
+        fi
       fi
       LOCAL_SHA=$(python3 -c 'import sys, json; print(json.load(open(sys.argv[1]))["sha256"])' "dist/$manifest")
       if [ "$EXISTING_SHA" != "$LOCAL_SHA" ]; then
@@ -232,34 +304,59 @@ else:
   # uploaded. A failed upload leaves a retryable draft instead of an empty
   # public release that releases/latest could already point at.
   if [ -z "$RELEASE_ID" ]; then
-    if ! curl -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
-      echo "Remote tag ${TAG} does not exist on ${REPO}. Create and push tag ${TAG} before publishing." >&2
-      exit 1
-    fi
     CREATE_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"tag_name": sys.argv[1], "name": sys.argv[2], "body": sys.argv[3], "draft": True, "prerelease": False}))' "$TAG" "Dudufix Cockpit ${VERSION_NAME}" "$NOTES")
-    RELEASE_JSON=$(curl -fsSL -X POST -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases" -d "$CREATE_PAYLOAD")
+    RELEASE_JSON=$(curl -q -fsSL --proto-redir '=https' -X POST -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases" -d "$CREATE_PAYLOAD")
     RELEASE_ID=$(python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])' <<< "$RELEASE_JSON")
   fi
+  if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+    echo "Invalid release ID for ${TAG}." >&2
+    exit 1
+  fi
 
-  echo "[4/4] Uploading both APKs and manifests to release ${RELEASE_ID}..."
-  EXISTING_ASSETS=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
+  echo "[4/4] Uploading Stable, Voice and both OTA manifests to release ${RELEASE_ID}..."
+  EXISTING_ASSETS=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
   UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
   for asset_name in "${ASSETS[@]}"; do
     ASSET_ID=$(python3 -c 'import sys, json; name=sys.argv[1]; items=json.load(sys.stdin); print(next((str(a["id"]) for a in items if a.get("name")==name), ""))' "$asset_name" <<< "$EXISTING_ASSETS")
     if [ -n "$ASSET_ID" ]; then
-      curl -fsSL -X DELETE -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/assets/${ASSET_ID}"
+      if ! [[ "$ASSET_ID" =~ ^[0-9]+$ ]]; then
+        echo "Invalid asset ID for ${asset_name}." >&2
+        exit 1
+      fi
+      curl -q -fsSL --proto-redir '=https' -X DELETE -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/assets/${ASSET_ID}"
     fi
     case "$asset_name" in
       *.apk) content_type="application/vnd.android.package-archive" ;;
       *.json) content_type="application/json" ;;
     esac
-    curl -fsSL -X POST -H "$AUTH_HEADER" -H "Content-Type: $content_type" --data-binary @"dist/$asset_name" "${UPLOAD_BASE}?name=$asset_name" >/dev/null
+    curl -q -fsSL --proto-redir '=https' -X POST -H "$AUTH_HEADER" -H "Content-Type: $content_type" --data-binary @"dist/$asset_name" "${UPLOAD_BASE}?name=$asset_name" >/dev/null
   done
+
+  # Confirm the draft contains the complete, verified pair for each channel.
+  DRAFT_ASSETS=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
+  python3 -c '
+import hashlib, json, sys
+from pathlib import Path
+assets = json.load(sys.stdin)
+if sorted(a["name"] for a in assets) != sorted(sys.argv[1:]):
+    raise ValueError("Unexpected or missing release artifacts in the draft")
+for asset in assets:
+    path = Path("dist") / asset["name"]
+    if asset["state"] != "uploaded" or asset["size"] != path.stat().st_size:
+        raise ValueError(f"Incomplete upload of {path}")
+    if asset.get("digest"):
+        h = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                h.update(block)
+        if asset["digest"] != "sha256:" + h.hexdigest():
+            raise ValueError(f"Upload digest mismatch for {path}")
+' "${ASSETS[@]}" <<< "$DRAFT_ASSETS"
 
   # Decide the latest pointer before publishing. If the current latest release
   # cannot be inspected, publishing must stop: an API hiccup is not a reason to
   # promote an older build to latest.
-  LATEST_RESPONSE=$(curl -sS -w '\n%{http_code}' -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest")
+  LATEST_RESPONSE=$(curl -q -sS -w '\n%{http_code}' -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest")
   LATEST_HTTP_STATUS=${LATEST_RESPONSE##*$'\n'}
   MAKE_LATEST="true"
   if [ "$LATEST_HTTP_STATUS" = "404" ]; then
@@ -269,14 +366,16 @@ else:
     fi
   elif [ "$LATEST_HTTP_STATUS" = "200" ]; then
     LATEST_JSON=${LATEST_RESPONSE%$'\n'*}
-    LATEST_ASSET_API_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin)["assets"]; print(next((a.get("url", "") for a in items if a["name"] == "version.json"), ""))' <<< "$LATEST_JSON")
-    LATEST_VERSION_URL=$(python3 -c 'import sys, json; items = json.load(sys.stdin)["assets"]; print(next((a["browser_download_url"] for a in items if a["name"] == "version.json"), ""))' <<< "$LATEST_JSON")
+    LATEST_ASSET_ID=$(python3 -c 'import sys, json; items=json.load(sys.stdin)["assets"]; matches=[a for a in items if a.get("name") == "version.json"]; print(matches[0].get("id", "") if len(matches) == 1 else "")' <<< "$LATEST_JSON")
     LATEST_CODE=""
-    if [ -n "$LATEST_ASSET_API_URL" ]; then
-      LATEST_CODE=$(curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "$LATEST_ASSET_API_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
+    if [[ "$LATEST_ASSET_ID" =~ ^[0-9]+$ ]]; then
+      LATEST_CODE=$(curl -q -fsSL --proto-redir '=https' -H "$AUTH_HEADER" -H "Accept: application/octet-stream" "${API_BASE}/releases/assets/${LATEST_ASSET_ID}" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
     fi
-    if [ -z "$LATEST_CODE" ] && [ -n "$LATEST_VERSION_URL" ]; then
-      LATEST_CODE=$(curl -fsSL "$LATEST_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
+    if [ -z "$LATEST_CODE" ]; then
+      LATEST_VERSION_URL=$(public_asset_url "version.json" <<< "$LATEST_JSON")
+      if [ -n "$LATEST_VERSION_URL" ]; then
+        LATEST_CODE=$(curl -q -fsSL --proto '=https' --proto-redir '=https' "$LATEST_VERSION_URL" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("versionCode", ""))' 2>/dev/null || true)
+      fi
     fi
     if ! [[ "${LATEST_CODE:-}" =~ ^[1-9][0-9]*$ ]]; then
       echo "Could not read versionCode from the current latest release. Refusing to publish ${TAG}." >&2
@@ -291,11 +390,11 @@ else:
   fi
 
   PUBLISH_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"draft": False, "name": sys.argv[1], "body": sys.argv[2], "make_latest": sys.argv[3]}))' "Dudufix Cockpit ${VERSION_NAME}" "$NOTES" "$MAKE_LATEST")
-  curl -fsSL -X PATCH -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}" -d "$PUBLISH_PAYLOAD" >/dev/null
-  echo "Published! OTA URL: https://github.com/${REPO}/releases/latest/download/version.json"
+  curl -q -fsSL --proto-redir '=https' -X PATCH -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}" -d "$PUBLISH_PAYLOAD" >/dev/null
+  echo "Published Stable and Voice OTA: https://github.com/${REPO}/releases/tag/${TAG}"
 else
   echo "[3/4] GITHUB_TOKEN not set; skipping remote upload."
   echo "[4/4] Ready files for manual upload to https://github.com/${REPO}/releases/new (tag: ${TAG}):"
   printf '  - dist/%s\n' "${ASSETS[@]}"
-  echo "  Expected OTA URL once uploaded: https://github.com/${REPO}/releases/latest/download/version.json"
+  printf '  https://github.com/%s/releases/latest/download/%s\n' "$REPO" version.json "$REPO" version-voice.json
 fi

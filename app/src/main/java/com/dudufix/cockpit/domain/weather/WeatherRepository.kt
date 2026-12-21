@@ -179,8 +179,6 @@ class WeatherRepository(context: Context) {
 
             val (tempC, code) = parsed
             val (condKo, cat) = WeatherCodeMapper.mapWmoCode(code)
-            prefs.saveWeatherCache(tempC, code, cityLabel, System.currentTimeMillis())
-
             WeatherUiState(
                 tempC = tempC,
                 weatherCode = code,
@@ -203,6 +201,11 @@ class WeatherRepository(context: Context) {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    fun saveFreshState(state: WeatherUiState) {
+        require(!state.isCached && state.errorMessage == null && state.tempC?.isFinite() == true)
+        prefs.saveWeatherCache(requireNotNull(state.tempC), state.weatherCode, state.cityLabel, System.currentTimeMillis())
     }
 
     @SuppressLint("MissingPermission")

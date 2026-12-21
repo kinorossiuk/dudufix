@@ -14,9 +14,9 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.1.0-fyt7862s"
-        buildConfigField("boolean", "PIP_DIAGNOSTICS", "false")
+        versionCode = 36
+        versionName = "1.1.1-fyt7862s"
+        buildConfigField("boolean", "VOICE_TRIAL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -50,11 +50,20 @@ android {
                 "proguard-rules.pro"
             )
         }
-        create("pipDiagnostic") {
+        create("kwsTrial") {
             initWith(getByName("release"))
             matchingFallbacks += "release"
-            versionNameSuffix = "-pip-diagnostics"
-            buildConfigField("boolean", "PIP_DIAGNOSTICS", "true")
+            applicationIdSuffix = ".voice"
+            versionNameSuffix = "-voice.2"
+            buildConfigField("boolean", "VOICE_TRIAL", "true")
+        }
+    }
+
+    // Use the original VAD + Zipformer wake path outside the voice experiment.
+    listOf("debug", "release").forEach { type ->
+        sourceSets.getByName(type).apply {
+            java.srcDir("src/standard/java")
+            manifest.srcFile("src/standard/AndroidManifest.xml")
         }
     }
 

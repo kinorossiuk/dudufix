@@ -46,6 +46,39 @@ internal data class VoiceWakeStatus(
     val isError: Boolean = false
 )
 
+internal suspend fun runVoiceWakeRetries(
+    listen: suspend (onAudioRead: () -> Unit) -> Unit,
+    shouldRetry: () -> Boolean,
+    onFailure: () -> Unit,
+    onRetry: () -> Unit,
+    onExhausted: () -> Unit,
+    wait: suspend (Long) -> Unit = { delay(it) }
+) {
+    val backoff = longArrayOf(1500L, 2500L, 4000L, 6000L)
+    var attempt = 0
+    while (shouldRetry()) {
+        try {
+            listen { attempt = 0 }
+            return
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (denied: SecurityException) {
+            throw denied
+        } catch (_: Exception) {
+            onFailure()
+            if (!shouldRetry()) return
+            val retryDelay = backoff.getOrNull(attempt)
+            if (retryDelay == null) {
+                onExhausted()
+                return
+            }
+            attempt++
+            onRetry()
+            wait(retryDelay)
+        }
+    }
+}
+
 internal class VoiceWakeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { CockpitPreferences(this) }
@@ -79,7 +112,7 @@ internal class VoiceWakeService : Service() {
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         safeRegisterReceiver(screenReceiver, filter, exported = false)
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Dudufix 음성 호출", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, getString(R.string.voice_notification_title), NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -145,18 +178,20 @@ internal class VoiceWakeService : Service() {
         var taskRef: Job? = null
         val task = scope.launch(start = CoroutineStart.LAZY) {
             var wasCancelled = false
-            var retryAttempt = 0
             try {
                 val executor = VoiceCommandExecutor(this@VoiceWakeService, prefs)
-                while (!stopping && foreground) {
-                    var pendingBackoffMillis = 0L
-                    try {
+                runVoiceWakeRetries(
+                    shouldRetry = { !stopping && foreground },
+                    onFailure = { abandonCommandAudioFocus() },
+                    onRetry = { publish("마이크 재연결을 시도하는 중입니다.") },
+                    onExhausted = { stopTransiently("음성 호출을 시작할 수 없습니다. 마이크 연결을 확인해 주세요.") },
+                    listen = { onAudioRead ->
                         KoreanVoiceRecognizer(assets).listenForWakeWord(
                             onStandby = {
-                                retryAttempt = 0
                                 abandonCommandAudioFocus()
                                 publish("‘재미나이’ 호출 대기 중")
                             },
+                            onAudioRead = onAudioRead,
                             onSilenced = {
                                 publish("다른 앱이 마이크를 사용 중입니다. 종료 후 대기합니다.")
                             },
@@ -180,38 +215,15 @@ internal class VoiceWakeService : Service() {
                                 }
                             }
                         )
-                        break
-                    } catch (cancelled: CancellationException) {
-                        abandonCommandAudioFocus()
-                        wasCancelled = true
-                        throw cancelled
-                    } catch (_: SecurityException) {
-                        abandonCommandAudioFocus()
-                        fail("마이크 권한을 허용해 주세요.")
-                        break
-                    } catch (_: LinkageError) {
-                        abandonCommandAudioFocus()
-                        fail("이 기기에서 음성 인식 라이브러리를 열 수 없습니다.")
-                        break
-                    } catch (_: Exception) {
-                        abandonCommandAudioFocus()
-                        if (stopping || !foreground) break
-                        if (retryAttempt >= MAX_TRANSIENT_RETRIES) {
-                            stopTransiently("음성 호출을 시작할 수 없습니다. 마이크 연결을 확인해 주세요.")
-                            break
-                        }
-                        pendingBackoffMillis = TRANSIENT_RETRY_BACKOFF_MILLIS[retryAttempt]
-                        retryAttempt++
-                        publish("마이크 재연결을 시도하는 중입니다.")
                     }
-                    try {
-                        delay(pendingBackoffMillis)
-                    } catch (cancelled: CancellationException) {
-                        abandonCommandAudioFocus()
-                        wasCancelled = true
-                        throw cancelled
-                    }
-                }
+                )
+            } catch (cancelled: CancellationException) {
+                wasCancelled = true
+                throw cancelled
+            } catch (_: SecurityException) {
+                fail("마이크 권한을 허용해 주세요.")
+            } catch (_: LinkageError) {
+                fail("이 기기에서 음성 인식 라이브러리를 열 수 없습니다.")
             } finally {
                 abandonCommandAudioFocus()
                 if (worker === taskRef) worker = null
@@ -273,7 +285,7 @@ internal class VoiceWakeService : Service() {
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_cockpit_launcher)
-            .setContentTitle("Dudufix 음성 호출")
+            .setContentTitle(getString(R.string.voice_notification_title))
             .setContentText(message)
             .setContentIntent(settings)
             .addAction(0, "호출 대기 끄기", stop)
@@ -315,8 +327,6 @@ internal class VoiceWakeService : Service() {
         private const val CHANNEL_ID = "dudufix_voice_wake"
         private const val NOTIFICATION_ID = 4203
         private const val ACTION_DISABLE = "com.dudufix.cockpit.action.DISABLE_VOICE_WAKE"
-        private const val MAX_TRANSIENT_RETRIES = 4
-        private val TRANSIENT_RETRY_BACKOFF_MILLIS = longArrayOf(1500L, 2500L, 4000L, 6000L)
         private val state = MutableStateFlow(VoiceWakeStatus())
         val status = state.asStateFlow()
 

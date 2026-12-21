@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dudufix 음성</string>
+    <string name="settings_launcher_label">Dudufix 음성 설정</string>
+    <string name="accessibility_service_label">Dudufix 음성판 듀얼 PIP 분할 실행 서비스</string>
+    <string name="media_listener_label">Dudufix 음성판 미디어 세션 연동</string>
+    <string name="voice_notification_title">Dudufix 음성 시험판 호출</string>
+</resources>

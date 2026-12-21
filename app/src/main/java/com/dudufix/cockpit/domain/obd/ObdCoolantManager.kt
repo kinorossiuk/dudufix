@@ -226,6 +226,18 @@ internal fun shouldAcceptPassiveObdBroadcast(
     return true
 }
 
+internal fun applyObdSimulationTransition(
+    previousMode: ObdConnectionMode?,
+    mode: ObdConnectionMode,
+    live: MutableStateFlow<ObdTelemetryState>,
+    disconnect: () -> Unit
+) {
+    if (mode == ObdConnectionMode.SIMULATION && previousMode != ObdConnectionMode.SIMULATION) {
+        disconnect()
+        live.value = ObdTelemetryState()
+    }
+}
+
 /**
  * Shared singleton managing DUDU Wireless OBD (BLE GATT UART), Classic ELM327 RFCOMM SPP,
  * passive broadcast input, and bench simulation states.
@@ -424,10 +436,10 @@ object ObdCoolantManager {
 
     @Synchronized
     fun updateConfig(config: CockpitConfig) {
+        val previousMode = cachedConfig?.obdMode
         cachedConfig = config
-        if (config.obdMode == ObdConnectionMode.SIMULATION) {
+        applyObdSimulationTransition(previousMode, config.obdMode, _telemetry) {
             disconnectInternal(clearTelemetry = false, resetBackoff = true)
-            resetDiagnosis()
         }
     }
 
@@ -470,7 +482,7 @@ object ObdCoolantManager {
 
     @Synchronized
     fun reconnectIfNeeded(context: Context, config: CockpitConfig) {
-        cachedConfig = config
+        updateConfig(config)
         if (config.obdAddress.isBlank() || config.obdMode == ObdConnectionMode.SIMULATION) return
         val now = SystemClock.elapsedRealtime()
         _telemetry.update { it.expireCoolant(now) }
@@ -633,7 +645,7 @@ object ObdCoolantManager {
         mode: ObdConnectionMode
     ) {
         val base = cachedConfig ?: CockpitPreferences(context.applicationContext).load()
-        cachedConfig = base.copy(obdAddress = address, obdName = name, obdMode = mode)
+        updateConfig(base.copy(obdAddress = address, obdName = name, obdMode = mode))
         reconnectAttempt = 0
         nextReconnectAtMillis = 0L
         connectInternal(context, address, name, mode, isAutoRetry = false)
@@ -651,8 +663,6 @@ object ObdCoolantManager {
         init(context)
         val ctx = context.applicationContext
         if (mode == ObdConnectionMode.SIMULATION) {
-            disconnectInternal(clearTelemetry = false, resetBackoff = true)
-            simulateCoolant(88)
             return
         }
         val normalizedAddress = address.trim().uppercase(Locale.US)
@@ -713,7 +723,7 @@ object ObdCoolantManager {
             ObdConnectionMode.BLE_GATT -> connectBleGatt(ctx, device, fallbackToSpp = false, id = id)
             ObdConnectionMode.AUTO_BLE_THEN_SPP -> connectBleGatt(ctx, device, fallbackToSpp = true, id = id)
             ObdConnectionMode.CLASSIC_SPP -> connectClassicSpp(device, id)
-            ObdConnectionMode.SIMULATION -> simulateCoolant(88)
+            ObdConnectionMode.SIMULATION -> Unit
         }
     }
 
@@ -775,7 +785,10 @@ object ObdCoolantManager {
     }
 
     @Synchronized
-    private fun disconnectInternal(clearTelemetry: Boolean, resetBackoff: Boolean) {
+    private fun disconnectInternal(
+        clearTelemetry: Boolean,
+        resetBackoff: Boolean
+    ) {
         connectionId.incrementAndGet()
         if (clearTelemetry) testCoolantTemp.value = null
         if (resetBackoff) {

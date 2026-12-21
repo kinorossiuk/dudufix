@@ -79,7 +79,7 @@ jobs:
           keytool -list -alias androiddebugkey -keystore "$DUDUFIX_OTA_KEYSTORE" -storepass android >/dev/null
           echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
-      - name: Test and build OTA APKs
+      - name: Test and build Stable and Voice APKs
         shell: bash
         run: |
           set -euo pipefail
@@ -108,13 +108,12 @@ jobs:
             return 1
           }
 
-          run_stage unit-tests testDebugUnitTest testPipDiagnosticUnitTest
-          run_stage lint lintDebug lintPipDiagnostic
+          run_stage unit-tests testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest
+          run_stage lint lintDebug lintRelease lintKwsTrial
           run_stage assemble-release assembleRelease
-          run_stage assemble-pip-diagnostic assemblePipDiagnostic
+          run_stage assemble-voice assembleKwsTrial
 
-      - name: Verify APKs and prepare OTA manifests
-        id: meta
+      - name: Verify both APKs and prepare Stable and Voice OTA manifests
         env:
           GITHUB_TOKEN: ""
           GITHUB_REPO: ${{ github.repository }}
@@ -142,101 +141,14 @@ jobs:
           fi
           RELEASE_NOTES=$(cat "$NOTES_FILE")
           bash scripts/publish-github-ota.sh --skip-build "$RELEASE_NOTES"
-          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=$(jq -er '.versionCode' dist/version.json)" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release assets
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+        shell: bash
         run: |
           set -euo pipefail
-          TITLE="Dudufix Cockpit ${VERSION_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
-            if [ "$IS_DRAFT" = "true" ]; then
-              # gh release create uploads assets into a draft; an interrupted
-              # upload leaves that draft behind. Recreate
-              # it so the same version can be published again.
-              echo "Replacing the draft release $TAG left by a previous failed run."
-              gh release delete "$TAG" --yes
-            else
-              # Never overwrite an already published version with a different
-              # build: devices on the same versionCode would never see it as an
-              # update. Only identical APKs are accepted as a
-              # no-op re-run.
-              EXISTING_DIR="$RUNNER_TEMP/existing-release"
-              rm -rf "$EXISTING_DIR"
-              mkdir -p "$EXISTING_DIR"
-              SAME_ASSETS=true
-              ASSETS_JSON=$(gh release view "$TAG" --json assets --jq '.assets')
-              for required_apk in dudufix-fyt7862s.apk dudufix-fyt7862s-pip-diagnostics.apk; do
-                if ! jq -e --arg name "$required_apk" 'any(.[]; .name == $name)' <<< "$ASSETS_JSON" >/dev/null; then
-                  SAME_ASSETS=false
-                  break
-                fi
-              done
-              if [ "$SAME_ASSETS" = "true" ]; then
-                for manifest in version.json version-pip-diagnostics.json; do
-                  if ! gh release download "$TAG" --pattern "$manifest" --dir "$EXISTING_DIR" 2>/dev/null ||
-                    ! EXISTING_SHA=$(jq -er '.sha256 | select(length > 0)' "$EXISTING_DIR/$manifest") ||
-                    [ "$EXISTING_SHA" != "$(jq -er '.sha256' "dist/$manifest")" ]; then
-                    SAME_ASSETS=false
-                    break
-                  fi
-                done
-              fi
-              if [ "$SAME_ASSETS" = "true" ]; then
-                echo "Release $TAG already contains both APKs; keeping the existing assets and the current latest pointer."
-                gh release view "$TAG" --json url,isDraft,tagName
-                exit 0
-              fi
-              echo "::error::Release $TAG already exists with different assets. Bump versionCode/versionName instead of overwriting."
-              exit 1
-            fi
-          fi
-          LATEST_FLAG="--latest"
-          CURRENT_LATEST_TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
-          if [ -z "${CURRENT_LATEST_TAG:-}" ]; then
-            # Fail closed: an API error is not "no releases yet". Without this
-            # check a transient failure would fall through to --latest and
-            # promote an older build.
-            if ! PUBLISHED_RELEASES=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .id') ||
-              [ -n "$PUBLISHED_RELEASES" ]; then
-              echo "::error::Could not determine the current latest release. Refusing to publish $TAG with an unknown latest pointer."
-              exit 1
-            fi
-          elif [ "$CURRENT_LATEST_TAG" != "$TAG" ]; then
-            LATEST_DIR="$RUNNER_TEMP/latest-release"
-            rm -rf "$LATEST_DIR"
-            mkdir -p "$LATEST_DIR"
-            # Fail closed: if the current latest release cannot be inspected,
-            # a retried older build must not be promoted to "latest" by
-            # accident. A transient network error is not a reason to guess.
-            if ! gh release download "$CURRENT_LATEST_TAG" --pattern version.json --dir "$LATEST_DIR" 2>/dev/null; then
-              echo "::error::Failed to read versionCode from current latest release $CURRENT_LATEST_TAG."
-              exit 1
-            fi
-            CURRENT_LATEST_CODE=$(jq -r '.versionCode // empty' "$LATEST_DIR/version.json" 2>/dev/null || true)
-            if ! [[ "${CURRENT_LATEST_CODE:-}" =~ ^[0-9]+$ ]] || [ "${CURRENT_LATEST_CODE:-0}" -le 0 ]; then
-              echo "::error::Failed to read versionCode from current latest release $CURRENT_LATEST_TAG."
-              exit 1
-            fi
-            if [ "${VERSION_CODE:-0}" -le "$CURRENT_LATEST_CODE" ]; then
-              # Publishing an older build (for example retrying a leaked
-              # draft) must not move the "latest" marker back.
-              LATEST_FLAG="--latest=false"
-            fi
-          fi
+          : "${GITHUB_TOKEN:?GITHUB_TOKEN is required to publish}"
           NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
-          if [ ! -f "$NOTES_FILE" ]; then
-            git log -1 --format=%B > "$NOTES_FILE"
-          fi
-          gh release create "$TAG" \
-            dist/dudufix-fyt7862s.apk dist/version.json \
-            dist/dudufix-fyt7862s-pip-diagnostics.apk dist/version-pip-diagnostics.json \
-            --verify-tag "$LATEST_FLAG" --title "$TITLE" --notes-file "$NOTES_FILE"
-          gh release view "$TAG" --json url,isDraft,tagName
+          bash scripts/publish-github-ota.sh --skip-build "$(cat "$NOTES_FILE")"
