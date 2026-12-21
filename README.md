@@ -2,17 +2,37 @@
 
 FYT 7862S용 Android 앱입니다. 기본 자유창 PIP는 유튜브 뮤직을 왼쪽에, 네이버지도를 오른쪽에 배치합니다. 주행 HUD에는 시간, 날씨, OBD 수온과 어댑터 입력 전압을 표시합니다. DUDU OS 260210 환경을 대상으로 개발했습니다.
 
-## 다운로드
+## [1.1.1 다운로드](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.1-fyt7862s)
 
-GitHub Releases에서 최신 공개 버전과 변경사항을 확인할 수 있습니다. [최신 릴리스](https://github.com/kinorossiuk/dudufix/releases/latest) · [일반판 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) · [PIP 진단판 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-pip-diagnostics.apk)
+| 버전 | APK | 용도 | 앱 내 업데이트 |
+|---|---|---|---|
+| **Stable 1.1.1** | [Dudufix Cockpit](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 기존 앱과 설정을 유지하며 듀얼 PIP와 HUD 사용 | [Stable OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json) |
+| **Voice 1.1.1-voice.2** | [Dudufix 음성](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 자체 학습한 ‘재미나이’ 호출어 모델 시험 | [Voice OTA](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice.json) |
 
-저장소의 프리뷰 파일로 주행 화면, 아이콘으로 분류한 설정, OBD 진단을 확인할 수 있습니다. [화면 갤러리](preview/gallery.html) · [주행 미리보기](preview/index.html?view=driving) · [OBD 진단 미리보기](preview/index.html?view=settings&category=obd#obd-diagnostics)
+기존 차량에서는 **Stable**을 업데이트하세요. ‘재미나이’ 호출을 시험하려면 Stable에서 **Voice**를 추가로 설치할 수 있습니다. 두 앱은 설정과 권한을 따로 관리합니다.
 
-![Dudufix Cockpit의 야간 주행 미리보기. 상단 메뉴 아래에 유튜브 뮤직과 네이버지도가 나란히 배치됩니다.](preview/screenshots/screen-1-driving-night.png)
+## 차량 화면 예시
 
-## 설치 및 초기 설정
+![차량 헤드유닛에 왼쪽 음악 목록과 오른쪽 길안내가 나란히 열리고 상단 바에 시각, 외기 온도, 수온, 전압이 표시된 모습](preview/screenshots/dudufix-7862s.png)
 
-1. APK를 내려받아 헤드유닛에 설치합니다. ADB를 쓰는 경우 다운로드한 APK가 있는 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행합니다.
+ChatGPT로 만든 차량 화면 예시입니다. 실제 메뉴 이름과 지도 표시는 다를 수 있습니다.
+
+[화면 갤러리](preview/gallery.html) · [주행 미리보기](preview/index.html?view=driving) · [OBD 진단 미리보기](preview/index.html?view=settings&category=obd#obd-diagnostics)
+
+## 차량에서 Voice 설치하기
+
+정차 후 헤드유닛에서 진행하세요. 이미 Stable 1.1.1을 쓰고 있다면 2단계부터 시작하세요.
+
+1. **1.1.0 PIP 진단판**에서는 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 일반판 전환**을 누르고 설치를 승인합니다. 기존 일반판은 **업데이트 확인 → 다운로드 및 설치**를 누릅니다. 진단판의 이전 업데이트 주소는 종료됐습니다. 전환 버튼이 없으면 위의 Stable APK를 기존 앱 위에 설치하세요.
+2. 새 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 음성 시험판 설치 → Voice 다운로드 및 설치**를 누릅니다. Android가 이 출처의 앱 설치 권한을 요청하면 허용한 뒤 같은 화면으로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
+3. Stable의 **재미나이 호출 대기**를 끕니다. **Dudufix 음성 설정 → 음성 → 음성 제어**에서 마이크를 허용하고 **재미나이 호출 대기**를 켭니다. 두 앱이 동시에 마이크를 사용하면 호출을 놓칠 수 있습니다.
+4. **“재미나이”**라고 부르고 안내음이 끝나면 **“미디어 볼륨”**처럼 명령을 한 번만 말합니다. 처리 후 다시 호출 대기로 돌아갑니다.
+
+Voice는 처음에 설정 화면을 열며, 홈 앱 후보에 표시되지 않습니다. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. 이후에는 **Dudufix 음성 설정 → 앱·권한 → 앱 업데이트**에서 Voice만 업데이트할 수 있습니다.
+
+## Stable 설치 및 초기 설정
+
+1. Stable APK를 내려받아 헤드유닛에 설치합니다. ADB를 쓰는 경우 다운로드한 APK가 있는 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행합니다.
 2. 앱 목록에서 **Dudufix 설정**을 엽니다. **PIP·실행 → PIP 배치 → HUD 권한 허용**에서 다른 앱 위에 표시를 허용합니다. **앱·권한 → 기기 권한·복구**에서 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켜고 OBD에 필요한 블루투스·위치 권한을 확인합니다.
 3. 자유창을 처음 켰거나 재부팅 안내가 나오면 헤드유닛을 완전히 재부팅합니다. 기본 설정에서는 **Dudufix Cockpit** 앱 아이콘으로 듀얼 PIP를 엽니다. 주행 화면에서 **설정**을 열거나 **PIP 재정렬**을 누를 수 있습니다.
 4. 절전 후 접근성이 꺼지는 FYT 기기는 PC나 무선 ADB에서 초기 설정 스크립트를 한 번 실행하면 앱이 접근성을 자동 복구할 수 있습니다. 스크립트는 오버레이·자유창 설정도 적용합니다. **앱·권한 → 기기 권한·복구** 및 **로그 바로 전송 (GitHub)** 에서 ADB 설정 명령을 **QR 코드**로 띄워 스마트폰 무선 ADB나 PC로 스캔해 실행할 수도 있습니다. [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)
@@ -49,33 +69,33 @@ Android 10 기반 7862S에서 확인한 설정입니다. 정차한 상태에서 
 - **OBD 고장코드 조회·소거**는 차량 OBD에 연결한 후 **OBD → OBD 고장코드 진단**에서 사용합니다. 소거를 확인하면 차량에 요청을 보내고 남은 코드를 재조회합니다.
 - **날씨·야간 모드**에서는 GPS 미수신 시 사용할 날씨 기준 도시와 테마를 설정합니다. Android 테마 변경이 허용된 기기는 **네이버지도 야간모드 연동**으로 밝기에 맞춰 시스템 테마를 바꿀 수 있습니다. DUDU에서 이미 전역 동기화를 쓰는 경우 이 스위치를 꺼 두세요. **화면·날씨 → 미등·야간 테스트**에서 감지 상태와 야간 디머를 확인할 수 있습니다.
 
-## 앱 내 OTA 업데이트
+## 업데이트와 진단
 
-1. **Dudufix 설정 → 앱·권한 → 앱 업데이트**에서 **업데이트 확인**을 누릅니다. 기본 주소를 바꿨다면 **OTA 서버 설정 → 기본값 복원**으로 공식 주소를 다시 사용할 수 있습니다. [기본 OTA 매니페스트](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json)
-2. 새 버전이 표시되면 **다운로드 및 설치**를 누르고 Android 설치 화면에서 업데이트를 완료합니다. Android가 설치 권한을 요청하면 Dudufix에 권한을 허용한 뒤 **내려받은 APK 설치하기**를 누릅니다.
-3. **공식 GitHub 1.0.7 이후 버전은 기존 설정을 유지한 채 업데이트할 수 있습니다.** 공식 GitHub **1.0.6은 서명이 달라** 기존 앱을 제거한 뒤 최신 APK를 설치해야 합니다. 앱을 제거하면 Dudufix 설정이 초기화됩니다.
-
-공식 PIP 진단판 APK는 처음부터 직접 설치하거나 같은 서명의 기존 Dudufix 위에 덮어 설치할 수 있습니다. 앱 내 기본 OTA는 현재 설치된 판을 업데이트합니다. 두 판을 바꾸려면 **진단판 전환** 또는 **일반판 전환**을 누르세요. 구버전에서 앱 내 설치가 막히면 공식 진단 APK를 직접 설치하세요. [PIP 진단판 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-pip-diagnostics.apk)
-
-일반판과 PIP 진단판 모두에서 배치 오류가 나거나 **앱·권한 → 로그 바로 전송 (GitHub)** 에서 Fine-Grained PAT를 1회 등록해 두면 **앱에서 바로 전송** 버튼으로 브라우저 로그인 없이 GitHub 이슈를 즉시 생성할 수 있습니다. 전체 기록은 **로그 내보내기**에서 파일 저장·블루투스 공유·브라우저 작성으로 내보낼 수 있습니다.
-
-별도의 OTA 서버를 쓰는 경우 **OTA 서버 주소**에 `version.json` 또는 APK 주소를 입력합니다.
+- **Stable**은 `com.dudufix.cockpit`, **Voice**는 `com.dudufix.cockpit.voice`입니다. 각각 **앱·권한 → 앱 업데이트 → 업데이트 확인**에서 새 버전을 확인합니다. Stable에서 사용자 지정 주소를 쓴다면 **OTA 서버 설정 → 기본값 복원**으로 공식 주소를 복원할 수 있습니다.
+- 공식 GitHub 1.0.7부터는 기존 설정을 유지하며 업데이트할 수 있습니다. 1.0.6은 서명이 달라 기존 앱을 제거해야 합니다. 제거하면 설정이 초기화됩니다.
+- **PIP 진단판은 1.1.0에서 배포를 종료했습니다.** 두 앱 모두 **앱·권한 → 고급 설정 · 진단 TC**에서 음악 재생, 집으로 길안내, 일시정지, 볼륨 조회를 시험할 수 있습니다. 실제 재생과 길안내에 영향을 주므로 정차 중에 사용하세요.
+- **로그 내보내기**에서 기록을 저장하거나 공유할 수 있습니다. **앱·권한 → 로그 바로 전송 (GitHub)** 에서 Fine-grained PAT를 등록하면 **앱에서 바로 전송**으로 이슈를 만들 수 있습니다. 공개 전 전송될 내용을 확인하세요.
 
 ## 기기 내 음성 제어
 
 - **음성 → 음성 제어 → 재미나이 호출 대기**를 켜고 마이크를 허용합니다. **재미나이 → 안내음 → 명령 한 번** 순서로 사용합니다. 예를 들어 `볼륨 삼십`, `다음 곡`, `집으로 안내`를 말할 수 있습니다.
 - 화면이 꺼지면 대기를 멈추고 화면이 켜지면 재개합니다. 대기는 설정 또는 알림에서 끌 수 있고, **마이크 테스트**에서는 명령을 말한 뒤 **말하기 완료**를 누릅니다.
 - 곡 제목이나 곡 이동·일시정지를 사용하려면 Dudufix의 **미디어 세션 연동**에 알림 접근 권한을 허용하세요. 곡 이동·일시정지에는 유튜브 뮤직 재생 세션이 필요합니다. **집 좌표**에 위도와 경도를 쉼표로 구분해 저장하면 네이버지도 또는 Google 지도에 해당 좌표를 전달합니다.
-- 음성 인식은 기기에서 실행합니다. [한국어 Zipformer](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/tree/4eecf29bd7799383116985ee57ec79239dbab8b4) · [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [Silero VAD](https://github.com/snakers4/silero-vad)
+- 음성 시험판에서는 [재미나이 전용 모델](tools/kws/README.md)이 호출어를 연속 감지합니다. 약한 후보만 한국어 인식기로 다시 확인하고 안내음 뒤에는 명령 한 번을 받습니다. 음성 처리는 기기 안에서 실행합니다. [한국어 Zipformer](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/tree/4eecf29bd7799383116985ee57ec79239dbab8b4) · [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [Silero VAD](https://github.com/snakers4/silero-vad)
 
 ## 빌드 및 검증
 
 ```sh
-./gradlew testDebugUnitTest lintDebug assembleRelease
+./gradlew testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest
+./gradlew lintDebug lintRelease lintKwsTrial
+./gradlew assembleRelease assembleKwsTrial
+python3 scripts/stage-editions.py
 ```
 
-빌드 결과는 `app/build/outputs/apk/release/app-release.apk`에 생성됩니다. 공식 OTA는 `v<versionName>` 태그가 푸시되면 GitHub Actions가 공유 키로 서명하고, 인증서가 일치하는 경우에만 APK와 `version.json`을 공개합니다. [OTA 워크플로](.github/workflows/release-ota.yml)
+`release`는 Stable, `kwsTrial`은 Voice를 빌드합니다. 분류 스크립트는 두 APK의 공식 서명, 패키지명, 버전, 설치 권한과 모델 포함 여부를 검사한 뒤 `dist/stable/`과 `dist/voice/`에 각 APK와 SHA-256 파일을 저장합니다.
 
-`scripts/publish-github-ota.sh`는 게시 전에 APK 내부 버전과 `app/build.gradle.kts` 선언이 일치하는지 확인하고, 업로드가 끝난 뒤에만 릴리스를 공개합니다. 업로드가 중단되면 드래프트가 남아 같은 명령으로 재시도할 수 있습니다.
+[릴리스 워크플로](.github/workflows/release-ota.yml)는 Stable 버전에 맞춘 `v<versionName>` 태그에서 두 앱을 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 APK 두 개와 각 앱의 OTA 매니페스트를 한 릴리스에 올립니다. 두 매니페스트는 각자 해당 태그의 APK 주소, 크기와 SHA-256을 담습니다.
 
-1.1.0 배포 전 Android 10 기반 7862S 한 대에서 유튜브 뮤직과 네이버지도의 50:50 배치, 제목 표시줄 가림, 화면 위쪽의 밝은 선 제거와 재정렬을 확인했습니다. [실기기 확인 기록](RELEASE_CHECKLIST.md)에서 시험 조건과 남은 항목을 확인할 수 있습니다. 배포할 때는 [릴리스 워크플로](https://github.com/kinorossiuk/dudufix/actions/workflows/release-ota.yml)가 서명 일치와 SHA-256을 확인합니다.
+### 확인 범위
+
+Android 10 기반 7862S 한 대에서 1.1.0의 유튜브 뮤직·네이버지도 50:50 배치, 제목 표시줄 가림과 PIP 재정렬을 확인했습니다. Voice의 호출어 감지는 합성 음성과 녹음된 소음으로 평가했습니다. 차량 마이크에서의 호출 성공률과 오호출 빈도는 추가 확인이 필요합니다. [실기기 확인 기록](RELEASE_CHECKLIST.md) · [호출어 시험 조건과 결과](tools/kws/README.md)
