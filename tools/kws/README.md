@@ -72,4 +72,4 @@ done
 python3 scripts/stage-editions.py
 ```
 
-모델은 `app/src/kwsTrial/assets/voice/jaemi.kws`에 둔다. 음성 시험판은 `com.dudufix.cockpit.voice` 패키지와 `-voice.2` 버전 이름을 사용한다. Stable과 병행 설치할 수 있고 설정과 권한은 별도로 관리한다. Stable에서 **앱·권한 → 앱 업데이트 → 음성 시험판 설치 → Voice 다운로드 및 설치**를 선택한다. 이후 음성 시험판은 자체 OTA 주소인 `version-voice.json`으로 업데이트한다. 두 앱의 호출 대기를 동시에 켜면 마이크 사용이 충돌할 수 있다. 정차 상태에서 호출 후 안내음, 명령 한 번, 대기 복귀와 화면을 껐다 켠 뒤의 재개를 각각 확인한다.
+모델은 `app/src/kwsTrial/assets/voice/jaemi.kws`에 둔다. 음성 시험판의 패키지는 `com.dudufix.cockpit.voice`이며, 1.1.2의 버전 이름은 `1.1.2-fyt7862s-voice.3`이다. Stable과 병행 설치할 수 있고 설정과 권한은 별도로 관리한다. Stable에서 **앱·권한 → 앱 업데이트 → 음성 시험판 설치 → Voice 다운로드 및 설치**를 선택한다. 이후 음성 시험판은 자체 OTA 주소인 `version-voice.json`으로 업데이트한다. 두 앱의 호출 대기를 동시에 켜면 마이크 사용이 충돌할 수 있다. 정차 상태에서 호출 후 안내음, 명령 한 번, 대기 복귀와 화면을 껐다 켠 뒤의 재개를 각각 확인한다.
