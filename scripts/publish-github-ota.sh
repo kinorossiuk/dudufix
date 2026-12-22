@@ -381,8 +381,23 @@ for asset in assets:
       echo "Could not read versionCode from the current latest release. Refusing to publish ${TAG}." >&2
       exit 1
     fi
-    if [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
+    # The Stable manifest may deliberately stay on the preceding release. Do
+    # not roll either channel back when publishing a Voice-only tag or retry.
+    STAGED_STABLE_CODE=$(python3 -c 'import json; print(json.load(open("dist/version.json"))["versionCode"])')
+    LATEST_VOICE_URL=$(public_asset_url "version-voice.json" <<< "$LATEST_JSON")
+    LATEST_VOICE_CODE=0
+    if [ -n "$LATEST_VOICE_URL" ]; then
+      LATEST_VOICE_CODE=$(curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$LATEST_VOICE_URL" |
+        python3 -c 'import sys, json; print(json.load(sys.stdin)["versionCode"])')
+      [[ "$LATEST_VOICE_CODE" =~ ^[1-9][0-9]*$ ]] || exit 1
+    fi
+    if [ "$STAGED_STABLE_CODE" -lt "$LATEST_CODE" ] || [ "$VERSION_CODE" -le "$LATEST_VOICE_CODE" ] ||
+       [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
       MAKE_LATEST="false"
+    elif [ "$STAGED_STABLE_CODE" -eq "$LATEST_CODE" ]; then
+      LATEST_STABLE_URL=$(public_asset_url "version.json" <<< "$LATEST_JSON")
+      curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$LATEST_STABLE_URL" |
+        cmp - dist/version.json || { echo "Voice-only release changed Stable metadata." >&2; exit 1; }
     fi
   else
     echo "Could not determine the current latest release (HTTP ${LATEST_HTTP_STATUS}). Refusing to publish ${TAG}." >&2

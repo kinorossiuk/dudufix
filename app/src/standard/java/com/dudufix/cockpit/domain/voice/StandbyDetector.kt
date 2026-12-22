@@ -4,7 +4,7 @@ import android.content.res.AssetManager
 import java.io.Closeable
 
 /** Stable edition. Only a standalone transcript of a short utterance can wake the app. */
-internal class StandbyDetector(assets: AssetManager) : Closeable {
+internal class StandbyDetector(assets: AssetManager, @Suppress("UNUSED_PARAMETER") diagnostics: VoiceDiagnostics?) : Closeable {
     private val vad = createVoiceVad(assets, .45f, maxSpeech = 5f)
     private val history = VoiceAudioHistory(VOICE_SAMPLE_RATE * 8)
 

@@ -13,8 +13,9 @@ import kotlinx.coroutines.ensureActive
 
 internal class VoiceMicrophone private constructor(
     private val recorder: AudioRecord,
-    val sourceLabel: String
+    val isDefaultSource: Boolean
 ) {
+    val sourceLabel: String get() = if (isDefaultSource) "기본 마이크" else "음성 인식"
     private val primed = ShortArray(VOICE_SAMPLE_RATE / 2)
     private var primedSize = 0
     private var primedOffset = 0
@@ -65,7 +66,7 @@ internal class VoiceMicrophone private constructor(
         private const val FORMAT = AudioFormat.ENCODING_PCM_16BIT
 
         suspend fun open(): VoiceMicrophone {
-            val recognitionMic = tryOpen(MediaRecorder.AudioSource.VOICE_RECOGNITION, "음성 인식")
+            val recognitionMic = tryOpen(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             if (recognitionMic != null) {
                 var keepRecognition = false
                 try {
@@ -80,13 +81,13 @@ internal class VoiceMicrophone private constructor(
                     if (!keepRecognition) recognitionMic.close()
                 }
             }
-            return tryOpen(MediaRecorder.AudioSource.MIC, "기본 마이크")
-                ?: openSource(MediaRecorder.AudioSource.VOICE_RECOGNITION, "음성 인식")
+            return tryOpen(MediaRecorder.AudioSource.MIC)
+                ?: openSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         }
 
-        private suspend fun tryOpen(source: Int, label: String): VoiceMicrophone? =
+        private suspend fun tryOpen(source: Int): VoiceMicrophone? =
             try {
-                openSource(source, label)
+                openSource(source)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (denied: SecurityException) {
@@ -96,7 +97,7 @@ internal class VoiceMicrophone private constructor(
             }
 
         @SuppressLint("MissingPermission") // Each entry point checks RECORD_AUDIO before opening.
-        private suspend fun openSource(source: Int, label: String): VoiceMicrophone {
+        private suspend fun openSource(source: Int): VoiceMicrophone {
             val minBuffer = AudioRecord.getMinBufferSize(VOICE_SAMPLE_RATE, CHANNEL, FORMAT)
             check(minBuffer > 0) { "마이크에서 16kHz 녹음을 사용할 수 없습니다." }
             val recorder = AudioRecord(source, VOICE_SAMPLE_RATE, CHANNEL, FORMAT, maxOf(minBuffer, VOICE_SAMPLE_RATE * 4))
@@ -105,7 +106,7 @@ internal class VoiceMicrophone private constructor(
                 currentCoroutineContext().ensureActive()
                 recorder.startRecording()
                 check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "녹음을 시작할 수 없습니다." }
-                return VoiceMicrophone(recorder, label)
+                return VoiceMicrophone(recorder, source == MediaRecorder.AudioSource.MIC)
             } catch (error: Throwable) {
                 recorder.release()
                 throw error

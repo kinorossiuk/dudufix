@@ -3,6 +3,7 @@ package com.dudufix.cockpit.domain.voice
 import android.content.res.AssetManager
 import android.os.SystemClock
 import com.dudufix.cockpit.BuildConfig
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Event
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -49,14 +50,23 @@ internal class VoiceWakeAudioStability {
 /** Only the new recording made after the cue can produce an action. */
 internal suspend fun listenAfterWake(
     playCue: suspend () -> Unit,
-    readOneCommand: suspend () -> String?
+    readOneCommand: suspend () -> String?,
+    diagnostics: VoiceDiagnostics? = null
 ): VoiceCommand? {
     currentCoroutineContext().ensureActive()
     playCue()
     currentCoroutineContext().ensureActive()
     val text = readOneCommand()
     currentCoroutineContext().ensureActive()
-    return text?.let { VoiceCommand.parse(it) }?.takeUnless { it == VoiceCommand.Wake }
+    val command = text?.let { VoiceCommand.parse(it) }
+    when {
+        text == null -> diagnostics?.event(Event.NO_SPEECH)
+        text.isBlank() -> diagnostics?.event(Event.EMPTY_DECODE)
+        command == VoiceCommand.Wake -> diagnostics?.event(Event.REPEATED_WAKE)
+        command == null -> diagnostics?.event(Event.UNKNOWN_COMMAND)
+        else -> diagnostics?.command(command)
+    }
+    return command?.takeUnless { it == VoiceCommand.Wake }
 }
 
 internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
@@ -139,6 +149,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
         }
 
     suspend fun listenForWakeWord(
+        diagnostics: VoiceDiagnostics?,
         onStandby: () -> Unit,
         onSilenced: () -> Unit = {},
         onAudioRead: () -> Unit = {},
@@ -150,10 +161,11 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
             if (!BuildConfig.VOICE_TRIAL && cachedRecognizer == null) cachedRecognizer = createRecognizer(Mode.MANUAL)
         }
         try {
-            StandbyDetector(assets).use { wake ->
+            StandbyDetector(assets, diagnostics).use { wake ->
                 val commandVad = createVoiceVad(assets, 1.8f, maxSpeech = 20f)
                 try {
                     withMicrophone { microphone ->
+                        diagnostics?.event(if (microphone.isDefaultSource) Event.MIC_DEFAULT else Event.MIC_RECOGNITION)
                         val history = VoiceAudioHistory(VOICE_SAMPLE_RATE * 24)
                         val stability = VoiceWakeAudioStability()
                         var confirmedRead = false
@@ -167,13 +179,22 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                                     when (val decision = wake.accept(window)) {
                                         WakeDecision.Wait -> false
                                         WakeDecision.Accept -> true
-                                        is WakeDecision.Verify -> VoiceCommand.isWakeWord(
-                                            decodeWithCachedRecognizer(decision.samples, Mode.VERIFY_WAKE)
-                                        )
+                                        is WakeDecision.Verify -> {
+                                            val text = decodeWithCachedRecognizer(decision.samples, Mode.VERIFY_WAKE)
+                                            val matched = VoiceCommand.isWakeWord(text)
+                                            diagnostics?.verification(matched, text.isBlank())
+                                            matched
+                                        }
                                     }
                                 },
-                                onSilenced = { withContext(Dispatchers.Main) { onSilenced() } },
-                                onResumed = { withContext(Dispatchers.Main) { onStandby() } },
+                                onSilenced = {
+                                    diagnostics?.event(Event.MIC_SILENCED)
+                                    withContext(Dispatchers.Main) { onSilenced() }
+                                },
+                                onResumed = {
+                                    diagnostics?.event(Event.MIC_RESUMED)
+                                    withContext(Dispatchers.Main) { onStandby() }
+                                },
                                 onAudioRead = { count ->
                                     if (!confirmedRead && stability.onRead(count, microphone.isSilenced())) {
                                         confirmedRead = true
@@ -185,11 +206,12 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                             ensureActive()
                             discardBufferedAudio(microphone)
                             val command = listenAfterWake(
+                                diagnostics = diagnostics,
                                 playCue = { withContext(Dispatchers.Main) { onWake() } },
                                 readOneCommand = {
                                     // Keep the tone out of the new command's pre-roll.
                                     discardBufferedAudio(microphone, maxSamples = VOICE_SAMPLE_RATE / 4)
-                                    nextCommand(microphone, commandVad, history)?.let {
+                                    nextCommand(microphone, commandVad, history, diagnostics)?.let {
                                         decodeWithCachedRecognizer(it, Mode.COMMAND)
                                     }
                                 }
@@ -203,6 +225,7 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
                 }
             }
         } finally {
+            diagnostics?.interruptTurn()
             close()
         }
     }
@@ -219,7 +242,8 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
     private suspend fun nextCommand(
         microphone: VoiceMicrophone,
         vad: Vad,
-        history: VoiceAudioHistory
+        history: VoiceAudioHistory,
+        diagnostics: VoiceDiagnostics?
     ): FloatArray? {
         fun reset() {
             vad.reset()
@@ -230,6 +254,8 @@ internal class KoreanVoiceRecognizer(private val assets: AssetManager) {
             microphone,
             deadline = SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS,
             reset = ::reset,
+            onSilenced = { diagnostics?.event(Event.MIC_SILENCED) },
+            onResumed = { diagnostics?.event(Event.MIC_RESUMED) },
             accept = { window ->
                 history.append(window)
                 vad.acceptWaveform(window)

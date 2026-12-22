@@ -27,6 +27,8 @@ import com.dudufix.cockpit.R
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
 import com.dudufix.cockpit.domain.voice.VoiceCommandExecutor
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Event
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -82,6 +84,7 @@ internal suspend fun runVoiceWakeRetries(
 internal class VoiceWakeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { CockpitPreferences(this) }
+    private val diagnostics by lazy { VoiceDiagnostics.forTrial(this) }
     private var worker: Job? = null
     @Volatile private var stopping = false
     @Volatile private var foreground = false
@@ -95,6 +98,7 @@ internal class VoiceWakeService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
                     if (!foreground || stopping) return
+                    diagnostics?.event(Event.SCREEN_OFF)
                     worker?.cancel()
                     publish("화면을 켜면 호출어 대기를 재개합니다.")
                 }
@@ -130,6 +134,7 @@ internal class VoiceWakeService : Service() {
             return START_NOT_STICKY
         }
         if (!hasMicrophonePermission(this)) {
+            diagnostics?.event(Event.PERMISSION_DENIED)
             if (!foreground && intent?.action != ACTION_DISABLE) {
                 runCatching { promoteToForeground("마이크 권한 확인 중") }
             }
@@ -143,6 +148,7 @@ internal class VoiceWakeService : Service() {
             try {
                 promoteToForeground("호출어 대기를 준비합니다.")
             } catch (_: RuntimeException) {
+                diagnostics?.event(Event.SERVICE_BLOCKED)
                 state.value = VoiceWakeStatus(
                     enabled = false,
                     message = "Dudufix 화면을 열어 호출어 대기를 다시 켜 주세요.",
@@ -175,6 +181,7 @@ internal class VoiceWakeService : Service() {
             return
         }
         publish("호출어 대기를 준비합니다.")
+        diagnostics?.event(Event.START)
         var taskRef: Job? = null
         val task = scope.launch(start = CoroutineStart.LAZY) {
             var wasCancelled = false
@@ -183,10 +190,17 @@ internal class VoiceWakeService : Service() {
                 runVoiceWakeRetries(
                     shouldRetry = { !stopping && foreground },
                     onFailure = { abandonCommandAudioFocus() },
-                    onRetry = { publish("마이크 재연결을 시도하는 중입니다.") },
-                    onExhausted = { stopTransiently("음성 호출을 시작할 수 없습니다. 마이크 연결을 확인해 주세요.") },
+                    onRetry = {
+                        diagnostics?.event(Event.RETRY)
+                        publish("마이크 재연결을 시도하는 중입니다.")
+                    },
+                    onExhausted = {
+                        diagnostics?.event(Event.RETRIES_EXHAUSTED)
+                        stopTransiently("음성 호출을 시작할 수 없습니다. 마이크 연결을 확인해 주세요.")
+                    },
                     listen = { onAudioRead ->
                         KoreanVoiceRecognizer(assets).listenForWakeWord(
+                            diagnostics = diagnostics,
                             onStandby = {
                                 abandonCommandAudioFocus()
                                 publish("‘재미나이’ 호출 대기 중")
@@ -198,11 +212,23 @@ internal class VoiceWakeService : Service() {
                             onWake = {
                                 requestCommandAudioFocus()
                                 publish("네, 말씀하세요.")
-                                playReadyTone()
+                                val started = playReadyTone()
+                                diagnostics?.event(if (started) Event.CUE_STARTED else Event.CUE_FAILED)
                             },
                             onCommand = { command ->
                                 val result = if (command != null) {
-                                    withContext(Dispatchers.IO) { executor.execute(command) }
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            val outcome = executor.executeWithOutcome(command)
+                                            diagnostics?.result(outcome)
+                                            outcome.message
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        diagnostics?.event(Event.COMMAND_ERROR)
+                                        throw error
+                                    }
                                 } else {
                                     "명령을 듣지 못했습니다."
                                 }
@@ -221,10 +247,13 @@ internal class VoiceWakeService : Service() {
                 wasCancelled = true
                 throw cancelled
             } catch (_: SecurityException) {
+                diagnostics?.event(Event.PERMISSION_DENIED)
                 fail("마이크 권한을 허용해 주세요.")
             } catch (_: LinkageError) {
+                diagnostics?.event(Event.LIBRARY_ERROR)
                 fail("이 기기에서 음성 인식 라이브러리를 열 수 없습니다.")
             } finally {
+                diagnostics?.event(Event.STOP)
                 abandonCommandAudioFocus()
                 if (worker === taskRef) worker = null
                 val shouldRestart = wasCancelled && !stopping && foreground &&
@@ -342,6 +371,7 @@ internal class VoiceWakeService : Service() {
             val preferences = CockpitPreferences(context)
             if (!preferences.isVoiceWakeEnabled()) return
             if (!hasMicrophonePermission(context)) {
+                VoiceDiagnostics.forTrial(context)?.event(Event.PERMISSION_DENIED)
                 preferences.setVoiceWakeEnabled(false)
                 state.value = VoiceWakeStatus(false, "마이크 권한을 허용해 주세요.", isError = true)
                 return
@@ -350,6 +380,7 @@ internal class VoiceWakeService : Service() {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, VoiceWakeService::class.java))
             } catch (_: RuntimeException) {
+                VoiceDiagnostics.forTrial(context)?.event(Event.SERVICE_BLOCKED)
                 state.value = VoiceWakeStatus(
                     enabled = false,
                     message = "Dudufix 화면을 열어 호출어 대기를 시작해 주세요.",
@@ -363,10 +394,12 @@ internal class VoiceWakeService : Service() {
     }
 }
 
-internal suspend fun playReadyTone() {
-    val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45) }.getOrNull() ?: return
-    try {
-        if (tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)) delay(150L)
+internal suspend fun playReadyTone(): Boolean {
+    val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45) }.getOrNull() ?: return false
+    return try {
+        val started = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+        if (started) delay(150L)
+        started
     } finally {
         tone.release()
     }

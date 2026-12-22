@@ -9,11 +9,11 @@ FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 
 | 버전 | 설치 파일 | 처음 열리는 화면 |
 |---|---|---|
 | **Stable 1.1.2** | [Dudufix Cockpit APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 권한 설정 후 50:50 듀얼 PIP와 HUD |
-| **Voice 1.1.2-voice.3** | [Dudufix 음성 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 음성 시험판 설정 화면. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. |
+| **Voice 1.1.3-voice.4** | [Dudufix 음성 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 음성 시험판 설정 화면. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. |
 
 **처음 설치한다면 Stable 하나로 시작하세요.** 두 앱 모두 음성 명령을 지원합니다. 자체 학습한 ‘재미나이’ 호출어 모델을 시험하려면 Voice를 추가로 설치하세요. 두 앱은 설정과 권한을 따로 관리합니다.
 
-[1.1.2 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.2-fyt7862s) · [버전별 검증 기록](#검증-범위)
+[Voice 1.1.3 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.3-fyt7862s) · [자동 호출 이력](#voice-자동-호출-이력) · [버전별 검증 기록](#검증-범위)
 
 [화면 갤러리](#화면-갤러리) · [주행 미리보기](#주행-미리보기) · [OBD 진단 미리보기](#obd-진단-미리보기)
 
@@ -34,7 +34,7 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 
 ## 기존 앱 업데이트
 
-정차 후 현재 설치된 앱에 맞는 메뉴를 사용하세요. **공식 OTA를 사용 중이면 기존 앱과 서버 주소를 그대로 두세요.** 빌드 37로 업데이트하면 저장한 실행 방식과 화면 비율이 유지됩니다. 두 앱을 함께 사용한다면 각각 업데이트하세요.
+정차 후 현재 설치된 앱에 맞는 메뉴를 사용하세요. **공식 OTA를 사용 중이면 기존 앱과 서버 주소를 그대로 두세요.** 이번에는 Voice만 빌드 38로 업데이트합니다. Stable 1.1.2(빌드 37)를 이미 설치했다면 그대로 사용하세요.
 
 | 지금 사용하는 앱 | 헤드유닛에서 누를 메뉴 |
 |---|---|
@@ -42,7 +42,7 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 | 일반판 또는 Stable | **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
 | Voice | **Dudufix 음성 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
 
-[Stable 1.1.1의 업데이트 화면](preview/screenshots/ota-stable-1.1.2.png)에서 **다운로드 및 설치 (1.1.2-fyt7862s)**를 누르고 Android 설치 화면에서 업데이트를 승인하세요. Voice에서는 버전 끝에 `-voice.3`이 붙습니다.
+[Stable 1.1.1의 업데이트 화면](preview/screenshots/ota-stable-1.1.2.png)에서 **다운로드 및 설치 (1.1.2-fyt7862s)**를 누르고 Android 설치 화면에서 업데이트를 승인하세요. Voice의 업데이트 버전은 `1.1.3-fyt7862s-voice.4`입니다.
 
 PIP 진단판은 1.1.0에서 배포를 종료했습니다. **일반판 전환**을 누르면 공식 Stable을 내려받습니다. **내려받은 일반판 설치**가 보이면 저장된 일반판을 먼저 설치하고 일반판에서 **업데이트 확인**을 누르세요. 두 버튼이 모두 없으면 [Stable APK](#다운로드)를 기존 앱 위에 설치하세요. 진단 기능은 [두 버전에서 모두 사용](#로그와-진단)할 수 있습니다.
 
@@ -82,6 +82,24 @@ Stable은 짧은 발화를 인식해 호출어를 확인합니다. Voice는 [전
 1. **음성 → 음성 제어**에서 **재미나이 호출 대기**를 끄면 **마이크 테스트** 버튼이 나타납니다.
 2. **마이크 테스트**를 누르고 “미디어 볼륨”을 말한 뒤 **말하기 완료**를 누릅니다. 입력 신호가 없으면 마이크 연결을, 입력이 차단됐다면 통화나 다른 음성 앱의 마이크 사용 여부를 확인합니다.
 3. 수동 테스트에서 볼륨이 표시되면 마이크와 명령 인식이 동작한 것입니다. 호출 감지까지 확인하려면 대기를 다시 켜고 “재미나이”만 말한 뒤 안내음을 기다립니다.
+
+### Voice 자동 호출 이력
+
+**Dudufix 음성 설정 → 음성 → 음성 제어 → 재미나이 호출 대기**를 켜 두면 Voice 빌드 38부터 자동으로 기록합니다. 주행 후 매번 파일을 저장할 필요가 없습니다. 수동 마이크 테스트와 진단 TC는 자동 호출 횟수에 포함되지 않습니다.
+
+- 호출마다 감지 시각과 연속 점수 두 개, 즉시 감지 또는 재확인 경로, 안내음 시작 여부, 명령 종류와 처리 결과를 기록합니다. 명령을 듣지 못했거나, 해석하지 못했거나, 처리 중 중단된 경우도 구분합니다. 음악과 지도 앱에 전달한 요청의 실제 수행 여부는 해당 앱에서 확인해야 합니다.
+- 대기 중에는 마이크 차단·재개·재시도와 재확인 탈락 사유를 기록합니다. 점수 미달, 연속 감지 부족, 발화 지속 등은 약 1분 분량의 입력마다 또는 대기 구간이 끝날 때 집계합니다. 한 발화가 여러 판정 구간에 걸칠 수 있습니다. 이력만으로 실제 호출 누락률이나 오호출률을 계산할 수 없습니다.
+- 원음·발화 문장·집 좌표는 이력에 저장하지 않습니다. 앱 전용 공간에 호출 이력과 대기 통계를 각각 최대 4 MiB씩 보관하며 한도가 차면 이전 파일부터 교체합니다. 저장된 이력은 앱 재시작, 재부팅, 기존 앱 위에 업데이트할 때 유지됩니다. 앱 삭제나 데이터 초기화 시 사라집니다.
+- 음성 이력은 PIP 로그와 GitHub 이슈 전송에 포함되지 않습니다. 필요하면 **음성 → 음성 제어 → 음성 이력 내보내기**에서 TSV 파일로 저장할 수 있습니다.
+
+정차 중 ADB 연결이 승인된 기기에서 아래 명령으로 이력을 읽습니다. 기기에 저장된 원본은 그대로 유지됩니다.
+
+```sh
+python3 scripts/voice-history.py --serial DEVICE
+python3 scripts/voice-history.py --input dudufix-voice.tsv
+```
+
+첫 명령은 `adb devices`에 표시된 기기 식별자를 사용합니다. 연결된 기기가 한 대면 `--serial DEVICE`를 생략할 수 있습니다. 수집본은 저장소에서 제외된 `dist/voice-history/`에 보관합니다. 두 번째 명령은 기존 파일만 읽습니다. 원본 시각은 UTC, 요약은 한국 표준시(KST)입니다. TSV의 `session`과 `turn`을 함께 사용해 호출별 기록을 연결하며, 여러 번 수집한 파일은 같은 호출을 포함할 수 있습니다.
 
 ## 7862S에서 듀얼 PIP 열기
 
@@ -212,7 +230,7 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 | [Android 10 기반 7862S 한 대](RELEASE_CHECKLIST.md) | 1.1.0에서 유튜브 뮤직과 네이버지도 50:50 배치, 창 제목 가림, PIP 재정렬 확인 |
 | [Voice 호출어 시험](tools/kws/README.md) | 합성 음성과 녹음된 소음으로 호출 감지와 오호출 비교 |
 
-1.1.2의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
+Voice 1.1.3의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
 
 <details>
 <summary>개발자용 빌드 명령과 OTA 주소</summary>
@@ -232,7 +250,7 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 로컬 APK는 `app/build/outputs/apk/` 아래 빌드 유형별 폴더에 생성됩니다. `DUDUFIX_OTA_KEYSTORE`를 지정하지 않으면 로컬 디버그 키로 서명합니다. 공식 서명으로 빌드한 뒤 `python3 scripts/stage-editions.py`를 실행하면 서명, 패키지, 버전, 설치 권한과 모델 포함 여부를 확인하고 APK와 SHA-256 파일을 `dist/stable/`, `dist/voice/`에 저장합니다.
 
-[릴리스 워크플로](.github/workflows/release-ota.yml)는 Stable의 `v<versionName>` 태그에서 두 앱을 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 각 APK와 해당 태그의 파일 주소, 크기, SHA-256을 담은 매니페스트를 한 릴리스에 올립니다.
+[릴리스 워크플로](.github/workflows/release-ota.yml)는 `v<versionName>` 태그에서 두 앱을 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 각 APK와 해당 태그의 파일 주소, 크기, SHA-256을 담은 매니페스트를 한 릴리스에 올립니다. Voice 전용 릴리스는 `scripts/stage-editions.py`의 `VOICE_ONLY`에 기존 Stable 버전과 매니페스트의 SHA-256을 지정해 기존 Stable APK 및 매니페스트를 그대로 포함합니다.
 
 [한국어 Zipformer](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/tree/4eecf29bd7799383116985ee57ec79239dbab8b4) · [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [Silero VAD](https://github.com/snakers4/silero-vad)
 

@@ -1,6 +1,7 @@
 package com.dudufix.cockpit
 
 import com.dudufix.cockpit.domain.voice.JaemiKws
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
 import com.dudufix.cockpit.domain.voice.WakeDecision
 import com.dudufix.cockpit.domain.voice.VOICE_SAMPLE_RATE
 import com.dudufix.cockpit.domain.voice.VOICE_WINDOW_SAMPLES
@@ -66,5 +67,49 @@ class JaemiKwsTest {
     @Test(expected = IllegalArgumentException::class)
     fun refusesUnexpectedModelFormat() {
         JaemiKws(model.also { it[0] = 0 })
+    }
+
+    @Test
+    fun trialLogsTheActualScorePairWithoutChangingDetections() {
+        val events = mutableListOf<String>()
+        val trace = VoiceDiagnostics({ _, line -> events.add(line) }) { 42L }
+        val observed = JaemiKws(model, trace)
+        val control = JaemiKws(model)
+        for (name in listOf("similar", "joined", "wake", "weak")) {
+            observed.reset()
+            control.reset()
+            events.clear()
+            for (block in blocks(name)) {
+                val decision = observed.accept(block)
+                assertEquals(control.accept(block).javaClass, decision.javaClass)
+                if (decision == WakeDecision.Accept || decision is WakeDecision.Verify) {
+                    val line = events.last { it.contains("\tWAKE\t") || it.contains("\tVERIFY\t") }
+                    val pair = Regex("(?:first|second)=([^ ]+)").findAll(line).map { it.groupValues[1].toFloat() }.toList()
+                    assertEquals(2, pair.size)
+                    assertTrue(pair.min() >= -3f)
+                    assertEquals(decision == WakeDecision.Accept, pair.min() >= 2.75f)
+                    if (decision == WakeDecision.Accept) break
+                    trace.verification(accepted = false, empty = true)
+                }
+            }
+            observed.reset()
+            assertEquals(name, if (name == "wake") 1 else 0, events.count { it.contains("\tWAKE\t") })
+            if (name == "weak") assertEquals(1, events.count { it.contains("reason=empty") })
+            assertTrue(events.any { it.contains("\tSTANDBY\t") })
+        }
+    }
+
+    @Test
+    fun silenceIsAggregatedAndTheFinalPartialWindowIsFlushedOnlyOnce() {
+        val events = mutableListOf<String>()
+        val trace = VoiceDiagnostics({ monitor, line -> assertTrue(monitor); events.add(line) }) { 0L }
+        val detector = JaemiKws(model, trace)
+        repeat(470 * 4) { detector.accept(FloatArray(VOICE_WINDOW_SAMPLES)) }
+        assertEquals(1, events.size)
+        assertTrue(events.first().contains("windows=469 no_energy=469"))
+        detector.reset()
+        detector.reset()
+        assertEquals(2, events.size)
+        assertTrue(events.last().contains("windows=1 no_energy=1"))
     }
 }

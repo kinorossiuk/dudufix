@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,11 @@ DIST = ROOT / "dist"
 OUTPUT = ROOT / "app/build/outputs/apk"
 MODEL = "assets/voice/jaemi.kws"
 BASE = "com.dudufix.cockpit"
+# A Voice-only tag still needs both latest/download URLs. Pin the entire original
+# Stable manifest, including the signed APK digest and its original download URL.
+VOICE_ONLY = {
+    "1.1.3-fyt7862s": ("1.1.2-fyt7862s", "c935b36983651c428499cdd85f9451a94a29468fd7bb3358129c7c752f305192"),
+}
 
 
 def find_aapt():
@@ -59,6 +65,39 @@ def stage(apk, edition, version):
     print(dest.relative_to(ROOT), flush=True)
 
 
+def carry_stable(version, manifest_digest, release_assets):
+    repo = os.environ.get("GITHUB_REPO", "kinorossiuk/dudufix")
+    base = f"https://github.com/{repo}/releases/download/v{version}/"
+    name = "dudufix-fyt7862s.apk"
+    with TemporaryDirectory() as temp:
+        def fetch(filename, digest):
+            cached = DIST / filename
+            if cached.is_file() and digest_of(cached) == digest:
+                return cached
+            path = Path(temp) / filename
+            subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                            "--retry", "3", "--max-time", "300", "-o", path, base + filename], check=True)
+            if digest_of(path) != digest:
+                raise ValueError(f"Pinned Stable digest mismatch: {filename}")
+            return path
+
+        manifest = fetch("version.json", manifest_digest)
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+        if (metadata["versionName"] != version or metadata["apkFile"] != name
+                or metadata["apkUrl"] != base + name):
+            raise ValueError("Pinned Stable metadata mismatch")
+        apk = fetch(name, metadata["sha256"])
+        if apk.stat().st_size != metadata["apkSizeBytes"]:
+            raise ValueError("Pinned Stable size mismatch")
+        verify(apk, metadata["versionCode"], version, voice=False)
+        if release_assets:
+            for source in (apk, manifest):
+                if source.parent != DIST:
+                    shutil.copyfile(source, DIST / source.name)
+        else:
+            stage(apk, "stable", version)
+
+
 def release_asset(apk, code, version, tag, *, voice):
     suffix = "-voice" if voice else ""
     filename = f"dudufix-fyt7862s{suffix}.apk"
@@ -93,13 +132,17 @@ def main():
     # --skip-build must not mix a stale APK with a new tag or model.
     verify(stable, code, version, voice=False)
     verify(voice, code, version + suffix, voice=True)
-    if args.release_assets:
-        DIST.mkdir(exist_ok=True)
+    DIST.mkdir(exist_ok=True)
+    if version in VOICE_ONLY:
+        carry_stable(*VOICE_ONLY[version], args.release_assets)
+    elif args.release_assets:
         release_asset(stable, code, version, f"v{version}", voice=False)
-        release_asset(voice, code, version + suffix, f"v{version}", voice=True)
         shutil.copyfile(stable, DIST / f"dudufix-fyt7862s-{version}.apk")
     else:
         stage(stable, "stable", version)
+    if args.release_assets:
+        release_asset(voice, code, version + suffix, f"v{version}", voice=True)
+    else:
         stage(voice, "voice", version + suffix)
 
 

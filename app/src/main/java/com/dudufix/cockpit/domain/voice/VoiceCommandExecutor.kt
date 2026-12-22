@@ -18,9 +18,12 @@ import com.dudufix.cockpit.service.MediaSessionNotificationService
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
 import kotlin.math.roundToInt
 
+internal enum class CommandStatus { COMPLETED, REQUESTED, PRECONDITION, BLOCKED, FAILED, UNSUPPORTED }
+
 internal data class VoiceCommandOutcome(
     val message: String,
-    val preconditionMissing: Boolean = false
+    val preconditionMissing: Boolean = false,
+    val status: CommandStatus = if (preconditionMissing) CommandStatus.PRECONDITION else CommandStatus.COMPLETED
 )
 
 internal class VoiceCommandExecutor(private val context: Context, private val prefs: CockpitPreferences) {
@@ -29,7 +32,7 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
     fun executeWithOutcome(command: VoiceCommand): VoiceCommandOutcome = when (command) {
         VoiceCommand.Wake -> VoiceCommandOutcome("네, 말씀하세요.")
         VoiceCommand.NavigateHome -> navigateHome()
-        VoiceCommand.UnsupportedDestination -> VoiceCommandOutcome("음성 길안내는 ‘집으로 안내’를 지원합니다.")
+        VoiceCommand.UnsupportedDestination -> VoiceCommandOutcome("음성 길안내는 ‘집으로 안내’를 지원합니다.", status = CommandStatus.UNSUPPORTED)
         VoiceCommand.GetVolume -> changeVolume { current, _, _ -> current }
         is VoiceCommand.SetVolume -> changeVolume { _, minimum, maximum ->
             minimum + ((maximum - minimum) * command.percent / 100f).roundToInt()
@@ -61,10 +64,10 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
             if (actual == target) {
                 VoiceCommandOutcome("미디어 볼륨 ${percent}%")
             } else {
-                VoiceCommandOutcome("볼륨이 적용되지 않았습니다. 현재 ${percent}%")
+                VoiceCommandOutcome("볼륨이 적용되지 않았습니다. 현재 ${percent}%", status = CommandStatus.FAILED)
             }
         } catch (_: SecurityException) {
-            VoiceCommandOutcome("볼륨을 변경할 권한이 없습니다.")
+            VoiceCommandOutcome("볼륨을 변경할 권한이 없습니다.", status = CommandStatus.BLOCKED)
         }
     }
 
@@ -82,7 +85,8 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
                 VoiceCommand.Music.PAUSE -> "유튜브 뮤직에 일시정지를 요청했습니다."
                 VoiceCommand.Music.NEXT -> "유튜브 뮤직에 다음 곡을 요청했습니다."
                 VoiceCommand.Music.PREVIOUS -> "유튜브 뮤직에 이전 곡을 요청했습니다."
-            }
+            },
+            status = CommandStatus.REQUESTED
         )
     }
 
@@ -99,8 +103,8 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, "")
         return when (startActivityForVoice(play)) {
-            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("유튜브 뮤직에 재생을 요청했습니다.")
-            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.")
+            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("유튜브 뮤직에 재생을 요청했습니다.", status = CommandStatus.REQUESTED)
+            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.", status = CommandStatus.BLOCKED)
             LaunchOutcome.FAILED -> openYouTubeMusic(musicPackage)
         }
     }
@@ -110,9 +114,9 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } ?: return VoiceCommandOutcome("유튜브 뮤직 앱을 열 수 없습니다.", preconditionMissing = true)
         return when (startActivityForVoice(intent)) {
-            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("유튜브 뮤직을 열었습니다. 앱에서 곡을 선택해 주세요.")
-            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.")
-            LaunchOutcome.FAILED -> VoiceCommandOutcome("유튜브 뮤직 앱을 열 수 없습니다.")
+            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("유튜브 뮤직을 열었습니다. 앱에서 곡을 선택해 주세요.", status = CommandStatus.REQUESTED)
+            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.", status = CommandStatus.BLOCKED)
+            LaunchOutcome.FAILED -> VoiceCommandOutcome("유튜브 뮤직 앱을 열 수 없습니다.", status = CommandStatus.FAILED)
         }
     }
 
@@ -138,9 +142,9 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
         val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(map.packageName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return when (startActivityForVoice(intent)) {
-            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("${map.label} 앱에 집으로 가는 길안내를 요청했습니다.")
-            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.")
-            LaunchOutcome.FAILED -> VoiceCommandOutcome("${map.label} 앱을 설치하거나 업데이트해 주세요.")
+            LaunchOutcome.LAUNCHED -> VoiceCommandOutcome("${map.label} 앱에 집으로 가는 길안내를 요청했습니다.", status = CommandStatus.REQUESTED)
+            LaunchOutcome.BLOCKED -> VoiceCommandOutcome("백그라운드에서 앱을 열려면 접근성 또는 다른 앱 위에 표시 권한을 허용해 주세요.", status = CommandStatus.BLOCKED)
+            LaunchOutcome.FAILED -> VoiceCommandOutcome("${map.label} 앱을 설치하거나 업데이트해 주세요.", status = CommandStatus.FAILED)
         }
     }
 

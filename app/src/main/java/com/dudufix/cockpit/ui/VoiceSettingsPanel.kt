@@ -38,11 +38,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.domain.voice.HomeCoordinates
 import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
 import com.dudufix.cockpit.domain.voice.VoiceCommand
 import com.dudufix.cockpit.domain.voice.VoiceCommandExecutor
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
+import com.dudufix.cockpit.domain.voice.VoiceHistory
 import com.dudufix.cockpit.domain.voice.VoiceMap
 import com.dudufix.cockpit.domain.voice.VoiceTestResult
 import com.dudufix.cockpit.service.VoiceWakeService
@@ -162,7 +165,10 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed && enableWakeWhenGranted) VoiceWakeService.setEnabled(context, true)
         else if (allowed) startListening()
-        else response = "마이크 권한을 허용해 주세요."
+        else {
+            if (enableWakeWhenGranted) VoiceDiagnostics.forTrial(context)?.event(VoiceDiagnostics.Event.PERMISSION_DENIED)
+            response = "마이크 권한을 허용해 주세요."
+        }
         enableWakeWhenGranted = false
     }
 
@@ -242,6 +248,8 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         )
     }
 
+    if (BuildConfig.VOICE_TRIAL) VoiceHistoryPanel()
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(tokens.space2),
@@ -297,4 +305,39 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
         )
     }
+}
+
+@Composable
+private fun VoiceHistoryPanel() {
+    val tokens = LocalDsTokens.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val writeFailed by VoiceHistory.writeFailed.collectAsStateWithLifecycle()
+    var status by remember { mutableStateOf("") }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/tab-separated-values")) { uri ->
+        if (uri != null) scope.launch {
+            status = try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                        VoiceHistory.export(context.applicationContext, it)
+                    }
+                }
+                "음성 진단 이력을 저장했습니다."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                "이력을 저장하지 못했습니다. 저장 공간을 확인해 주세요."
+            }
+        }
+    }
+    Text("호출 대기 중 감지 시각과 점수, 명령 종류와 결과를 기기에 자동 보관합니다. " +
+        "오래된 기록부터 교체합니다. 원음과 발화 문장은 저장하지 않습니다.", color = tokens.textSecondary)
+    if (writeFailed) Text("일부 음성 이력을 저장하지 못했습니다. 기기 저장 공간을 확인해 주세요.", color = tokens.errorText)
+    OutlinedButton(onClick = {
+        runCatching { save.launch("dudufix-voice.tsv") }
+            .onFailure { status = "파일 저장 화면을 열 수 없습니다." }
+    }, modifier = Modifier.heightIn(min = tokens.controlMd)) {
+        Text("음성 이력 내보내기")
+    }
+    if (status.isNotEmpty()) Text(status, color = tokens.textSecondary)
 }

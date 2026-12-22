@@ -13,7 +13,8 @@ import kotlin.math.sin
  * tools/kws/train.py exports a temporal CNN with batch normalization folded into
  * its weights. No microphone data or intermediate features are written to disk.
  */
-internal class JaemiKws(model: ByteArray) {
+internal class JaemiKws(model: ByteArray, diagnostics: VoiceDiagnostics? = null) {
+    private val monitor = diagnostics?.let { Monitor(it) }
     private val threshold: Float
     private val layers: List<Layer>
     private val output: FloatArray
@@ -50,6 +51,7 @@ internal class JaemiKws(model: ByteArray) {
     }
 
     fun reset() {
+        monitor?.reset()
         next = 0
         phase = 0
         hits = 0
@@ -88,6 +90,7 @@ internal class JaemiKws(model: ByteArray) {
         hits = (hits ushr 1) or (if (score >= threshold) 4 else 0)
         candidates = (candidates ushr 1) or (if (score >= VERIFY_THRESHOLD) 4 else 0)
         if (cooldown > 0) cooldown--
+        monitor?.observe(score, threshold, quiet, strong, weak, cooldown)
         if (quiet && strong) return WakeDecision.Accept
         if (quiet && weak && cooldown == 0) {
             // Do not transcribe multiple overlapping windows of the same candidate.
@@ -95,6 +98,52 @@ internal class JaemiKws(model: ByteArray) {
             return WakeDecision.Verify(history.recent())
         }
         return WakeDecision.Wait
+    }
+
+    /** Observe the existing decision without changing the detector or logging every frame. */
+    private class Monitor(private val trace: VoiceDiagnostics) {
+        private val previous = FloatArray(3) { Float.NEGATIVE_INFINITY }
+        private var windows = 0
+        private var noEnergy = 0
+        private var below = 0
+        private var single = 0
+        private var continuing = 0
+        private var suppressed = 0
+        private var best = Float.NEGATIVE_INFINITY
+
+        fun observe(score: Float, threshold: Float, quiet: Boolean, strong: Boolean, weak: Boolean, cooldown: Int) {
+            // At step t, bits 0 and 1 are the scores from t-3 and t-2, not t-1 and t.
+            if (score.isFinite()) best = maxOf(best, score) else noEnergy++
+            when {
+                (strong || weak) && !quiet -> continuing++
+                quiet && (strong || (weak && cooldown == 0)) ->
+                    trace.candidate(previous[0], previous[1], threshold, direct = strong)
+                weak -> suppressed++
+                previous[0] >= VERIFY_THRESHOLD -> single++
+                previous[0].isFinite() -> below++
+            }
+            previous[0] = previous[1]
+            previous[1] = previous[2]
+            previous[2] = score
+            if (++windows == 469) flush() // approximately one minute of standby audio
+        }
+
+        fun reset() {
+            flush()
+            previous.fill(Float.NEGATIVE_INFINITY)
+        }
+
+        private fun flush() {
+            if (windows == 0) return
+            trace.standby(windows, noEnergy, below, single, continuing, suppressed, best, VERIFY_THRESHOLD)
+            windows = 0
+            noEnergy = 0
+            below = 0
+            single = 0
+            continuing = 0
+            suppressed = 0
+            best = Float.NEGATIVE_INFINITY
+        }
     }
 
     private fun score(): Float {
