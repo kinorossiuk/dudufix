@@ -4,11 +4,26 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
+from time import sleep
 
 KST = timezone(timedelta(hours=9))
 URI = "content://com.dudufix.cockpit.voice.diagnostics/history"
 HEADER = "utc\telapsed_ms\tversion\tsession\tturn\tevent\tdetails"
 TERMINAL = {"NO_SPEECH", "EMPTY_DECODE", "REPEATED_WAKE", "UNKNOWN_COMMAND", "COMMAND_ERROR", "INTERRUPTED"}
+
+
+def collect(serial):
+    target = ["-s", serial] if serial else []
+    command = ["adb", *target, "exec-out", "content", "read", "--uri", URI]
+    # Android can time out waiting for a cold provider even as the app starts.
+    # 'content read' may then return exit code zero and a Java error on stdout.
+    for delay in (0, 2, 5):
+        if delay:
+            sleep(delay)
+        data = subprocess.check_output(command, timeout=90)
+        if data and b"Could not find provider" not in data[:256]:
+            return data
+    raise ValueError("음성 이력을 열 수 없습니다. Voice 빌드 38 이상이 설치됐는지 확인하세요.")
 
 
 def summarize(data):
@@ -57,11 +72,7 @@ def main():
     if args.recent < 0:
         parser.error("--recent must be nonnegative")
     try:
-        if args.input:
-            data = args.input.read_bytes()
-        else:
-            target = ["-s", args.serial] if args.serial else []
-            data = subprocess.check_output(["adb", *target, "exec-out", "content", "read", "--uri", URI], timeout=90)
+        data = args.input.read_bytes() if args.input else collect(args.serial)
         turns, counts, rejects, windows, mic = summarize(data)
         if not args.input:
             directory = Path(__file__).resolve().parents[1] / "dist" / "voice-history"
