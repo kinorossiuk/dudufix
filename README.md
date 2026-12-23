@@ -228,6 +228,9 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 | 환경 | 확인한 내용 |
 |---|---|
+| [1.1.4 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51365233733) | Stable 1.1.2와 1.1.4의 업데이트 코드로 공개 파일을 내려받아 패키지, 공식 서명, 빌드 39, 크기와 SHA-256을 확인했습니다. 이 문서의 APK 링크도 같은 파일을 제공합니다. |
+| Android 14 에뮬레이터 · 1.1.4 | Stable 1.1.2 → Stable 1.1.4 → Voice → Stable → Voice 순서로 ADB 덮어 설치를 시험했습니다. 앱 ID와 최초 설치 시각, 35:65 비율, PIP 자동 실행 세 항목, HUD 표시·위치 설정, 마이크·오버레이 권한, 사용자 지정 OTA 주소가 유지됐습니다. |
+| Voice 이력 보존 · 1.1.4 | 합성 호출 세 건에 대해 볼륨 조회 완료, 무응답, 미등록 명령을 기록했습니다. 공개 Stable APK를 설치하고 공개 Voice APK로 돌아온 뒤 ADB로 읽은 이력이 전환 전 파일과 바이트 단위로 일치했습니다. |
 | [1.1.2 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/50747452869) | 1.1.0의 일반판 전환과 1.1.1의 Stable·Voice 업데이트 코드로 공개 APK 다운로드. 두 APK의 버전, 크기, SHA-256과 기존 앱 서명 일치 확인 |
 | Android 14 에뮬레이터에서 1.1.2 확인 | Stable 1.1.1에서 공식 OTA로 빌드 37 조회와 다운로드 시작 확인. Stable과 Voice의 공개 APK를 각각 ADB로 덮어 설치해 빌드 36에서 37로 업데이트한 뒤 앱 ID와 최초 설치 시각 유지 확인 |
 | [1.1.1 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/50724891001) | 두 APK의 패키지와 서명, 각 OTA 주소의 버전·크기·SHA-256 확인 |
