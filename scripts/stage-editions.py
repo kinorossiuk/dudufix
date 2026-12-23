@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,10 +14,17 @@ DIST = ROOT / "dist"
 OUTPUT = ROOT / "app/build/outputs/apk"
 MODEL = "assets/voice/jaemi.kws"
 BASE = "com.dudufix.cockpit"
-# A Voice-only tag still needs both latest/download URLs. Pin the entire original
-# Stable manifest, including the signed APK digest and its original download URL.
-VOICE_ONLY = {
-    "1.1.3-fyt7862s": ("1.1.2-fyt7862s", "c935b36983651c428499cdd85f9451a94a29468fd7bb3358129c7c752f305192"),
+# Existing .voice clients reject the main package. Keep their last compatible
+# update pinned to its immutable release URL, including for older Stable clients
+# with the "install separate Voice app" button.
+LEGACY_VOICE = {
+    "versionCode": 38,
+    "versionName": "1.1.3-fyt7862s-voice.4",
+    "apkFile": "dudufix-fyt7862s-voice.apk",
+    "apkUrl": "https://github.com/kinorossiuk/dudufix/releases/download/v1.1.3-fyt7862s/dudufix-fyt7862s-voice.apk",
+    "apkSizeBytes": 108841098,
+    "sha256": "132b02d95c6b44fdc31902651084ac97643dfdc65bf4af3a6943a4b431dc51a3",
+    "notes": "별도 앱의 마지막 버전입니다. 새 Voice는 Dudufix Cockpit을 1.1.4 이상으로 업데이트한 뒤 앱 업데이트에서 ‘Voice로 전환’을 선택하세요. 구형 앱을 삭제하면 구형 이력이 사라집니다.",
 }
 
 
@@ -32,20 +38,29 @@ def find_aapt():
 
 
 def verify(apk, code, version, *, voice):
-    package = BASE + ".voice" if voice else BASE
     badging = subprocess.check_output([find_aapt(), "dump", "badging", apk], text=True)
-    expected = f"package: name='{package}' versionCode='{code}' versionName='{version}'"
+    expected = f"package: name='{BASE}' versionCode='{code}' versionName='{version}'"
     if not badging.startswith(expected + " "):
         raise ValueError(f"Unexpected APK metadata at {apk}, expected {expected}")
     if "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" not in badging:
         raise ValueError(f"Missing OTA installation permission in {apk}")
+    manifest = subprocess.check_output(
+        [find_aapt(), "dump", "xmltree", apk, "--file", "AndroidManifest.xml"], text=True
+    )
+    application = manifest.partition("E: application ")[2]
+    for component in ("android.intent.category.HOME", BASE + ".SettingsActivity",
+                      BASE + ".service.DudufixSplitAccessibilityService"):
+        if f'"{component}"' not in application:
+            raise ValueError(f"Missing {component} in {apk}")
+    if (f'"{BASE}.diagnostics"' in application) != voice:
+        raise ValueError(f"Unexpected voice history authority in {apk}")
     with ZipFile(apk) as archive:
         if (MODEL in archive.namelist()) != voice:
             raise ValueError(f"Unexpected wake model in {apk}")
         if voice and archive.read(MODEL) != (ROOT / "app/src/kwsTrial" / MODEL).read_bytes():
             raise ValueError("The voice APK does not contain the current model")
     subprocess.run(["bash", ROOT / "scripts/verify-ota-signer.sh", apk], check=True)
-    print(f"Verified {package} {version} (code {code})", flush=True)
+    print(f"Verified {BASE} {version} (code {code})", flush=True)
 
 
 def digest_of(apk):
@@ -65,39 +80,6 @@ def stage(apk, edition, version):
     print(dest.relative_to(ROOT), flush=True)
 
 
-def carry_stable(version, manifest_digest, release_assets):
-    repo = os.environ.get("GITHUB_REPO", "kinorossiuk/dudufix")
-    base = f"https://github.com/{repo}/releases/download/v{version}/"
-    name = "dudufix-fyt7862s.apk"
-    with TemporaryDirectory() as temp:
-        def fetch(filename, digest):
-            cached = DIST / filename
-            if cached.is_file() and digest_of(cached) == digest:
-                return cached
-            path = Path(temp) / filename
-            subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-                            "--retry", "3", "--max-time", "300", "-o", path, base + filename], check=True)
-            if digest_of(path) != digest:
-                raise ValueError(f"Pinned Stable digest mismatch: {filename}")
-            return path
-
-        manifest = fetch("version.json", manifest_digest)
-        metadata = json.loads(manifest.read_text(encoding="utf-8"))
-        if (metadata["versionName"] != version or metadata["apkFile"] != name
-                or metadata["apkUrl"] != base + name):
-            raise ValueError("Pinned Stable metadata mismatch")
-        apk = fetch(name, metadata["sha256"])
-        if apk.stat().st_size != metadata["apkSizeBytes"]:
-            raise ValueError("Pinned Stable size mismatch")
-        verify(apk, metadata["versionCode"], version, voice=False)
-        if release_assets:
-            for source in (apk, manifest):
-                if source.parent != DIST:
-                    shutil.copyfile(source, DIST / source.name)
-        else:
-            stage(apk, "stable", version)
-
-
 def release_asset(apk, code, version, tag, *, voice):
     suffix = "-voice" if voice else ""
     filename = f"dudufix-fyt7862s{suffix}.apk"
@@ -113,7 +95,8 @@ def release_asset(apk, code, version, tag, *, voice):
         "sha256": digest_of(dest),
         "notes": os.environ["RELEASE_NOTES"],
     }
-    (DIST / f"version{suffix}.json").write_text(
+    feed = "version-voice-swap.json" if voice else "version.json"
+    (DIST / feed).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
@@ -133,16 +116,15 @@ def main():
     verify(stable, code, version, voice=False)
     verify(voice, code, version + suffix, voice=True)
     DIST.mkdir(exist_ok=True)
-    if version in VOICE_ONLY:
-        carry_stable(*VOICE_ONLY[version], args.release_assets)
-    elif args.release_assets:
+    if args.release_assets:
         release_asset(stable, code, version, f"v{version}", voice=False)
+        release_asset(voice, code, version + suffix, f"v{version}", voice=True)
         shutil.copyfile(stable, DIST / f"dudufix-fyt7862s-{version}.apk")
+        (DIST / "version-voice.json").write_text(
+            json.dumps(LEGACY_VOICE, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     else:
         stage(stable, "stable", version)
-    if args.release_assets:
-        release_asset(voice, code, version + suffix, f"v{version}", voice=True)
-    else:
         stage(voice, "voice", version + suffix)
 
 

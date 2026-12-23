@@ -7,14 +7,15 @@ import subprocess
 from time import sleep
 
 KST = timezone(timedelta(hours=9))
-URI = "content://com.dudufix.cockpit.voice.diagnostics/history"
+URI = "content://com.dudufix.cockpit.diagnostics/history"
+LEGACY_URI = "content://com.dudufix.cockpit.voice.diagnostics/history"
 HEADER = "utc\telapsed_ms\tversion\tsession\tturn\tevent\tdetails"
 TERMINAL = {"NO_SPEECH", "EMPTY_DECODE", "REPEATED_WAKE", "UNKNOWN_COMMAND", "COMMAND_ERROR", "INTERRUPTED"}
 
 
-def collect(serial):
+def collect(serial, legacy=False):
     target = ["-s", serial] if serial else []
-    command = ["adb", *target, "exec-out", "content", "read", "--uri", URI]
+    command = ["adb", *target, "exec-out", "content", "read", "--uri", LEGACY_URI if legacy else URI]
     # Android can time out waiting for a cold provider even as the app starts.
     # 'content read' may then return exit code zero and a Java error on stdout.
     for delay in (0, 2, 5):
@@ -23,7 +24,9 @@ def collect(serial):
         data = subprocess.check_output(command, timeout=90)
         if data and b"Could not find provider" not in data[:256]:
             return data
-    raise ValueError("음성 이력을 열 수 없습니다. Voice 빌드 38 이상이 설치됐는지 확인하세요.")
+    if legacy:
+        raise ValueError("구형 Dudufix 음성 1.1.3-voice.4가 설치됐는지 확인하세요.")
+    raise ValueError("Voice로 전환한 뒤 다시 시도하세요. 구형 Dudufix 음성의 이력은 --legacy로 읽으세요.")
 
 
 def summarize(data):
@@ -67,17 +70,21 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--serial", help="adb devices에 표시되는 기기")
     source.add_argument("--input", type=Path, help="기존에 저장한 TSV 파일")
+    parser.add_argument("--legacy", action="store_true", help="구형 별도 앱 Dudufix 음성의 이력만 수집")
     parser.add_argument("--recent", type=int, default=10, help="최근 호출 표시 건수")
     args = parser.parse_args()
+    if args.legacy and args.input:
+        parser.error("--legacy는 ADB 수집 시에만 사용하세요.")
     if args.recent < 0:
         parser.error("--recent must be nonnegative")
     try:
-        data = args.input.read_bytes() if args.input else collect(args.serial)
+        data = args.input.read_bytes() if args.input else collect(args.serial, args.legacy)
         turns, counts, rejects, windows, mic = summarize(data)
         if not args.input:
             directory = Path(__file__).resolve().parents[1] / "dist" / "voice-history"
             directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-            dest = directory / (datetime.now(KST).strftime("%Y%m%d-%H%M%S-%f-KST") + ".tsv")
+            suffix = "-legacy.tsv" if args.legacy else ".tsv"
+            dest = directory / (datetime.now(KST).strftime("%Y%m%d-%H%M%S-%f-KST") + suffix)
             with dest.open("xb") as stream:
                 stream.write(data)
             print(f"스냅샷 저장  {dest}")

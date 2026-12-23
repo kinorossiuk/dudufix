@@ -1,19 +1,19 @@
 # Dudufix Cockpit
 
-FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 앱입니다. **Stable의 기본 배치는 DUDU 자유창 PIP 50:50입니다.** 왼쪽에는 음악, 오른쪽에는 지도가 열리고 상단 HUD에는 시각, 날씨 지역명과 아이콘, 기온, OBD 수온과 전압이 표시됩니다.
+FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 앱입니다. **Stable과 Voice 모두 DUDU 자유창 PIP 50:50과 주행 HUD가 기본으로 켜져 있습니다.** 왼쪽에는 음악, 오른쪽에는 지도가 열리고 상단 HUD에는 시각, 날씨 지역명과 아이콘, 기온, OBD 수온과 전압이 표시됩니다.
 
-[Stable 설치](#stable-처음-설치하기) · [기존 앱 업데이트](#기존-앱-업데이트) · [Voice 추가 설치](#차량에서-voice-설치하기) · [호출어 테스트](#재미나이-호출하기) · [화면 비율 변경](#7862s에서-듀얼-pip-열기) · [문제 해결](#문제-해결)
+[처음 설치](#처음-설치하기) · [기존 앱 업데이트](#기존-앱-업데이트) · [Stable ↔ Voice 전환](#stable과-voice-전환하기) · [호출어 테스트](#재미나이-호출하기) · [화면 비율 변경](#7862s에서-듀얼-pip-열기) · [문제 해결](#문제-해결)
 
 ## 다운로드
 
-| 버전 | 설치 파일 | 처음 열리는 화면 |
+**1.1.4부터 한 앱에서 Stable과 Voice를 바꿔 쓸 수 있습니다.** 처음에는 아래 두 파일 중 하나만 설치하세요. 이미 Dudufix Cockpit을 쓰고 있다면 [앱 업데이트 메뉴에서 전환](#stable과-voice-전환하기)할 수 있습니다.
+
+| 버전 | 설치 파일 | 음성 기능 |
 |---|---|---|
-| **Stable 1.1.2** | [Dudufix Cockpit APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 권한 설정 후 50:50 듀얼 PIP와 HUD |
-| **Voice 1.1.3-voice.4** | [Dudufix 음성 APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 음성 시험판 설정 화면. PIP 자동 실행과 HUD는 기본으로 꺼져 있습니다. |
+| **Stable 1.1.4** | [Stable APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s.apk) | 기존 ‘재미나이’ 호출 감지와 음성 명령 |
+| **Voice 1.1.4-voice.5** | [Voice APK](https://github.com/kinorossiuk/dudufix/releases/latest/download/dudufix-fyt7862s-voice.apk) | 전용 ‘재미나이’ 호출어 모델과 [자동 호출 이력](#voice-자동-호출-이력) |
 
-**처음 설치한다면 Stable 하나로 시작하세요.** 두 앱 모두 음성 명령을 지원합니다. 자체 학습한 ‘재미나이’ 호출어 모델을 시험하려면 Voice를 추가로 설치하세요. 두 앱은 설정과 권한을 따로 관리합니다.
-
-[Voice 1.1.3 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.3-fyt7862s) · [자동 호출 이력](#voice-자동-호출-이력) · [버전별 검증 기록](#검증-범위)
+[1.1.4 변경 사항과 배포 파일](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.4-fyt7862s) · [구형 음성 앱 사용자 안내](#구형-dudufix-음성이-설치된-경우) · [버전별 검증 기록](#검증-범위)
 
 [화면 갤러리](#화면-갤러리) · [주행 미리보기](#주행-미리보기) · [OBD 진단 미리보기](#obd-진단-미리보기)
 
@@ -21,11 +21,11 @@ FYT 7862S에서 유튜브 뮤직과 네이버지도를 나란히 여는 Android 
 
 *ChatGPT로 만든 차량 화면 예시입니다. 실제 메뉴 이름과 지도 표시는 다를 수 있습니다.*
 
-## Stable 처음 설치하기
+## 처음 설치하기
 
 DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하세요.
 
-1. 차량에 유튜브 뮤직과 네이버지도가 설치돼 있는지 확인하고 [다운로드](#다운로드)에서 **Dudufix Cockpit APK**를 설치합니다.
+1. 차량에 유튜브 뮤직과 네이버지도가 설치돼 있는지 확인하고 [다운로드](#다운로드)에서 **Stable APK** 또는 **Voice APK**를 설치합니다.
 2. 앱 목록에서 **Dudufix 설정**을 엽니다. **PIP·실행 → PIP 배치 → HUD 권한 허용**을 눌러 다른 앱 위에 표시를 허용합니다.
 3. **앱·권한 → 기기 권한·복구 → 접근성 분할 서비스 켜기**를 누릅니다. Android 접근성 설정에서 **Dudufix 듀얼 PIP 분할 실행 서비스**를 켭니다. 기존 DUDU 접근성 서비스는 그대로 둡니다.
 4. **Dudufix Cockpit**을 엽니다. 자유창을 새로 켜서 재부팅 안내가 나오면 헤드유닛을 완전히 재부팅한 뒤 다시 엽니다.
@@ -34,33 +34,37 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 
 ## 기존 앱 업데이트
 
-정차 후 현재 설치된 앱에 맞는 메뉴를 사용하세요. **공식 OTA를 사용 중이면 기존 앱과 서버 주소를 그대로 두세요.** 이번에는 Voice만 빌드 38로 업데이트합니다. Stable 1.1.2(빌드 37)를 이미 설치했다면 그대로 사용하세요.
+정차 후 **Dudufix 설정 → 앱·권한 → 앱 업데이트**를 엽니다. 앱을 지우면 설정과 기기에 저장한 호출 이력이 사라집니다.
 
-| 지금 사용하는 앱 | 헤드유닛에서 누를 메뉴 |
+| 현재 버전 | 진행 순서 |
 |---|---|
-| 1.1.0 PIP 진단판 | **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 일반판 전환** |
-| 일반판 또는 Stable | **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
-| Voice | **Dudufix 음성 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인 → 다운로드 및 설치** |
+| Stable 1.1.1 또는 1.1.2 | **업데이트 확인 → 다운로드 및 설치**로 Stable 1.1.4 이상으로 먼저 업데이트합니다. 구버전의 **음성 시험판 설치**는 구형 별도 앱을 설치하는 버튼입니다. |
+| Stable 또는 Voice 1.1.4 이상 | **업데이트 확인 → 다운로드 및 설치**로 현재 사용 중인 버전을 업데이트합니다. |
+| 1.1.0 PIP 진단판 | **일반판 전환**으로 Stable을 설치한 뒤 업데이트를 확인합니다. |
+| 1.1.0 이하 일반판 | **업데이트 확인** 후 설치하거나 [Stable APK](#다운로드)를 받습니다. 1.0.6은 아래 서명 안내를 먼저 확인하세요. |
+| 구형 별도 앱 ‘Dudufix 음성’ | [구형 앱 안내](#구형-dudufix-음성이-설치된-경우)에 따라 기존 이력을 보관하고 Dudufix Cockpit에서 전환합니다. |
 
-[Stable 1.1.1의 업데이트 화면](preview/screenshots/ota-stable-1.1.2.png)에서 **다운로드 및 설치 (1.1.2-fyt7862s)**를 누르고 Android 설치 화면에서 업데이트를 승인하세요. Voice의 업데이트 버전은 `1.1.3-fyt7862s-voice.4`입니다.
+- Android 설치 화면에서 **업데이트**를 승인합니다. 설치 권한을 요청하면 해당 출처를 허용하고 같은 메뉴로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
+- 서버를 직접 지정한 경우 **OTA 서버 설정 → 기본값 복원**으로 공식 Stable 주소를 쓸 수 있습니다. 앱에서 업데이트하기 어렵다면 [다운로드](#다운로드)에서 원하는 APK를 받아 기존 Dudufix Cockpit 위에 설치하세요.
+- GitHub 배포판 1.0.7부터 같은 서명을 사용합니다. 1.0.6은 서명이 달라 기존 앱을 제거해야 하며 설정이 초기화됩니다.
 
-PIP 진단판은 1.1.0에서 배포를 종료했습니다. **일반판 전환**을 누르면 공식 Stable을 내려받습니다. **내려받은 일반판 설치**가 보이면 저장된 일반판을 먼저 설치하고 일반판에서 **업데이트 확인**을 누르세요. 두 버튼이 모두 없으면 [Stable APK](#다운로드)를 기존 앱 위에 설치하세요. 진단 기능은 [두 버전에서 모두 사용](#로그와-진단)할 수 있습니다.
+## Stable과 Voice 전환하기
 
-- Android에서 설치 권한을 요청하면 해당 출처의 앱 설치를 허용합니다. 같은 업데이트 화면으로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
-- 이전 Voice 시험판에 업데이트 버튼이 없으면 [Dudufix 음성 APK](#다운로드)를 기존 음성판 위에 설치합니다.
-- Stable에 별도 서버 주소가 저장돼 있으면 **OTA 서버 설정 → 기본값 복원**으로 공식 주소를 사용할 수 있습니다.
-- 공식 GitHub 1.0.7부터는 기존 앱 위에 설치할 수 있습니다. 1.0.6은 서명이 달라 기존 앱을 제거해야 하며 이때 설정이 초기화됩니다.
+1. **Dudufix 설정 → 앱·권한 → 앱 업데이트**에서 현재 버전을 확인합니다.
+2. Stable에서는 **Voice로 전환**, Voice에서는 **Stable로 전환**을 누릅니다. 다운로드가 끝나면 Android 설치 화면에서 업데이트를 승인합니다. 설치 권한을 새로 허용했다면 같은 메뉴의 **내려받은 Voice 설치** 또는 **내려받은 Stable 설치**를 누릅니다.
+3. **Dudufix 설정**을 다시 열어 앱 업데이트 제목에 원하는 버전이 표시되는지 확인합니다. 두 버전 모두 빌드 39이며 전환해도 **Dudufix Cockpit**과 **Dudufix 설정** 아이콘은 같습니다.
 
-## 차량에서 Voice 설치하기
+**PIP 자동 실행, 주행 HUD, 화면 비율, 좌우 앱, 호출 대기 설정이 유지됩니다.** 이전에 직접 끈 항목은 꺼진 상태로 남습니다. 다시 켜려면 **PIP·실행 → 자동 실행**에서 원하는 항목을 켜고 **PIP 배치 → 주행 HUD 꺼짐**을 눌러 **주행 HUD 켜짐**으로 바꾸세요. 전환은 공식 서버에서 진행하며 Stable에 저장한 사용자 지정 OTA 주소는 유지됩니다.
 
-정차한 상태에서 진행하세요. Android가 설치 권한을 요청하면 해당 출처를 허용하고 업데이트 화면으로 돌아와 **내려받은 APK 설치하기**를 누릅니다.
+### PIP와 HUD를 켜고 음성 시험하기
 
-1. **Stable 1.1.1 이상**에서 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 음성 시험판 설치**를 누릅니다. 구버전을 쓰고 있다면 [Stable로 먼저 업데이트](#기존-앱-업데이트)하세요.
-2. **Voice 다운로드 및 설치**를 누르고 Android 설치 화면에서 승인합니다. 앱 목록에 **Dudufix 음성**과 **Dudufix 음성 설정**이 추가됩니다. 이후에는 **Dudufix 음성 설정**에서 Voice만 업데이트할 수 있습니다.
-3. Stable에서 **재미나이 호출 대기**를 사용 중이면 끕니다. 마이크를 두 앱이 동시에 사용하면 호출을 놓칠 수 있습니다.
-4. **Dudufix 음성 설정 → 음성 → 음성 제어**에서 **재미나이 호출 대기**를 켜고 마이크 권한을 허용합니다. 화면에 **‘재미나이’ 호출 대기 중**이 표시되는지 확인합니다.
+Voice에서 **음성 → 음성 제어 → 재미나이 호출 대기**를 처음 한 번 켜고 마이크 권한을 허용합니다. **‘재미나이’ 호출 대기 중**이 보이면 **Dudufix Cockpit**을 열어 음악과 지도, 상단 HUD가 보이는 상태에서 [호출어를 시험](#재미나이-호출하기)하세요. Stable로 돌아가면 기존 호출 감지 방식을 사용합니다. Voice의 이력은 보관되며 Voice로 다시 전환하면 확인할 수 있습니다.
 
-Voice는 홈 앱 후보에 표시되지 않습니다. 기존 화면 구성을 유지하면서 음성만 시험하려면 Stable에서 PIP를 실행하고 Voice에서 호출 대기만 켜 두세요. Stable의 호출 감지로 돌아갈 때는 Voice의 대기를 먼저 끕니다.
+### 구형 Dudufix 음성이 설치된 경우
+
+**Dudufix 음성 설정** 아이콘이 따로 있다면 구형 별도 앱입니다. 마이크와 화면이 겹치지 않도록 구형 앱의 호출 대기와 직접 켜 둔 PIP 자동 실행·HUD를 끕니다. 상단 메뉴가 두 겹으로 보이면 구형 앱의 **다른 앱 위에 표시** 권한도 끄세요. 이후 **Dudufix 설정**에서 Stable을 업데이트하고 **Voice로 전환**하세요. 구형 앱만 있다면 [Voice APK](#다운로드)를 설치합니다.
+
+구형 앱의 설정·권한·이력은 새 앱에 자동 이전되지 않습니다. **구형 앱을 삭제하기 전에** 1.1.3-voice.4의 **음성 → 음성 제어 → 음성 이력 내보내기** 또는 아래 ADB 명령으로 필요한 이력을 저장하세요.
 
 ## 재미나이 호출하기
 
@@ -85,7 +89,7 @@ Stable은 짧은 발화를 인식해 호출어를 확인합니다. Voice는 [전
 
 ### Voice 자동 호출 이력
 
-**Dudufix 음성 설정 → 음성 → 음성 제어 → 재미나이 호출 대기**를 켜 두면 Voice 빌드 38부터 자동으로 기록합니다. 주행 후 매번 파일을 저장할 필요가 없습니다. 수동 마이크 테스트와 진단 TC는 자동 호출 횟수에 포함되지 않습니다.
+Voice에서 **Dudufix 설정 → 음성 → 음성 제어 → 재미나이 호출 대기**를 켜 두면 자동으로 기록합니다. 주행 후 매번 파일을 저장할 필요가 없습니다. 수동 마이크 테스트와 진단 TC는 자동 호출 횟수에 포함되지 않습니다.
 
 - 호출마다 감지 시각과 연속 점수 두 개, 즉시 감지 또는 재확인 경로, 안내음 시작 여부, 명령 종류와 처리 결과를 기록합니다. 명령을 듣지 못했거나, 해석하지 못했거나, 처리 중 중단된 경우도 구분합니다. 음악과 지도 앱에 전달한 요청의 실제 수행 여부는 해당 앱에서 확인해야 합니다.
 - 대기 중에는 마이크 차단·재개·재시도와 재확인 탈락 사유를 기록합니다. 점수 미달, 연속 감지 부족, 발화 지속 등은 약 1분 분량의 입력마다 또는 대기 구간이 끝날 때 집계합니다. 한 발화가 여러 판정 구간에 걸칠 수 있습니다. 이력만으로 실제 호출 누락률이나 오호출률을 계산할 수 없습니다.
@@ -96,10 +100,11 @@ Stable은 짧은 발화를 인식해 호출어를 확인합니다. Voice는 [전
 
 ```sh
 python3 scripts/voice-history.py --serial DEVICE
+python3 scripts/voice-history.py --serial DEVICE --legacy
 python3 scripts/voice-history.py --input dudufix-voice.tsv
 ```
 
-첫 명령은 `adb devices`에 표시된 기기 식별자를 사용합니다. 연결된 기기가 한 대면 `--serial DEVICE`를 생략할 수 있습니다. 수집본은 저장소에서 제외된 `dist/voice-history/`에 보관합니다. 두 번째 명령은 기존 파일만 읽습니다. 원본 시각은 UTC, 요약은 한국 표준시(KST)입니다. TSV의 `session`과 `turn`을 함께 사용해 호출별 기록을 연결하며, 여러 번 수집한 파일은 같은 호출을 포함할 수 있습니다.
+첫 명령은 전환형 Voice, 두 번째 명령은 구형 별도 앱 1.1.3-voice.4에서 수집합니다. `DEVICE`에는 `adb devices`에 표시된 기기 식별자를 넣습니다. 연결된 기기가 한 대면 `--serial DEVICE`를 생략할 수 있습니다. 수집본은 저장소에서 제외된 `dist/voice-history/`에 보관합니다. 세 번째 명령은 기존 TSV 파일만 읽습니다. 원본 시각은 UTC, 요약은 한국 표준시(KST)입니다. TSV의 `session`과 `turn`을 함께 사용해 호출별 기록을 연결하며, 여러 번 수집한 파일은 같은 호출을 포함할 수 있습니다.
 
 ## 7862S에서 듀얼 PIP 열기
 
@@ -111,7 +116,7 @@ python3 scripts/voice-history.py --input dudufix-voice.tsv
 | 두 창을 같은 너비로 복원 | **비율 35:65**를 누르고 50:50 변경을 확인합니다. |
 | 저장한 비율 바로 적용 | 상단의 **PIP 재정렬**을 누릅니다. 자동 실행 시 이미 두 창이 정상적으로 열려 있으면 현재 배치를 우선 유지합니다. |
 | 앱 위치나 종류 변경 | **PIP 배치 → 좌우 전환**으로 위치를 바꿉니다. 앱을 바꾸려면 **PIP·실행 → 좌우 앱 패키지**에서 저장합니다. |
-| 자동 실행 조절 | **PIP·실행 → 자동 실행**에서 앱을 열 때, 기기 부팅 후, 절전 복귀 후를 각각 설정합니다. Stable은 세 항목 모두 기본으로 켜져 있습니다. |
+| 자동 실행 조절 | **PIP·실행 → 자동 실행**에서 앱을 열 때, 기기 부팅 후, 절전 복귀 후를 각각 설정합니다. 두 버전 모두 세 항목이 기본으로 켜져 있습니다. |
 | 수동 실행 | **PIP·실행 → 듀얼 PIP 실행**을 누릅니다. |
 | Android 시스템 분할 사용 | **PIP·실행 → PIP 실행 방식 → Android 시스템 분할**을 선택하고 Android 분할선을 움직입니다. 이 모드에서는 시계 HUD가 지도 검색창을 일부 가릴 수 있습니다. |
 
@@ -125,7 +130,7 @@ python3 scripts/voice-history.py --input dudufix-voice.tsv
 
 ### 주행 미리보기
 
-Stable은 처음에 음악과 지도를 같은 너비로 엽니다. 지도를 더 넓게 보려면 [PIP 배치에서 비율을 변경](#7862s에서-듀얼-pip-열기)하세요. 화면 비율과 주야간 테마는 따로 설정합니다.
+처음에는 음악과 지도를 같은 너비로 엽니다. 지도를 더 넓게 보려면 [PIP 배치에서 비율을 변경](#7862s에서-듀얼-pip-열기)하세요. 화면 비율과 주야간 테마는 따로 설정합니다.
 
 | 기본 50:50 · 야간 예시 | 선택 35:65 · 주간 예시 |
 |---|---|
@@ -160,7 +165,7 @@ Android가 이전 창 크기와 위치를 유지할 수 있습니다. 정차 후
 Android 접근성 설정에서 Dudufix 분할 서비스를 껐다가 다시 켭니다. 반복되면 **앱·권한 → 기기 권한·복구 → ADB 명령 QR 보기**에서 자동 복구 권한을 등록하는 명령을 확인하세요. QR 코드를 스캔하거나 명령을 복사한 뒤 차량에 연결된 무선 ADB나 PC에서 실행합니다.
 
 <details>
-<summary>Stable용 ADB 명령과 FYT 초기 설정</summary>
+<summary>Stable·Voice 공통 ADB 명령과 FYT 초기 설정</summary>
 
 PC에 헤드유닛이 연결된 상태에서 실행합니다. Stable APK를 PC에서 직접 설치하려면 파일을 받은 폴더에서 `adb install -r dudufix-fyt7862s.apk`를 실행하세요.
 
@@ -178,7 +183,7 @@ adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS
 
 설정 화면을 다시 열고 **앱·권한 → 기기 권한·복구**에서 초록색 등록 표시를 확인합니다.
 
-오버레이, 배터리 최적화 제외, 자유창, 앱 크기 조정과 접근성 설정을 함께 적용하려면 [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)를 사용합니다. 이 스크립트는 Stable 패키지를 대상으로 합니다.
+오버레이, 배터리 최적화 제외, 자유창, 앱 크기 조정과 접근성 설정을 함께 적용하려면 [FYT 초기 설정 스크립트](scripts/grant-fyt-permissions.sh)를 사용합니다. 두 버전의 패키지는 같습니다. 앱이 없으면 스크립트가 로컬 Stable APK를 설치합니다.
 
 ```sh
 ./scripts/grant-fyt-permissions.sh
@@ -216,7 +221,7 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 ## 로그와 진단
 
-- 두 앱 모두 **앱·권한 → 고급 설정 · 진단 TC**에서 음악 재생, 집으로 길안내, 일시정지, 볼륨 조회를 시험할 수 있습니다. 실제 재생과 길안내에 영향을 주므로 정차 중에 사용하세요.
+- 두 버전 모두 **앱·권한 → 고급 설정 · 진단 TC**에서 음악 재생, 집으로 길안내, 일시정지, 볼륨 조회를 시험할 수 있습니다. 실제 재생과 길안내에 영향을 주므로 정차 중에 사용하세요.
 - **로그 내보내기**에서 기록을 저장하거나 공유할 수 있습니다. **앱·권한 → 로그 바로 전송 (GitHub)** 에서 Fine-grained PAT를 등록하면 **앱에서 바로 전송**으로 이슈를 만들 수 있습니다. 공개 전 전송 내용을 확인하세요.
 
 ## 검증 범위
@@ -230,7 +235,7 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 | [Android 10 기반 7862S 한 대](RELEASE_CHECKLIST.md) | 1.1.0에서 유튜브 뮤직과 네이버지도 50:50 배치, 창 제목 가림, PIP 재정렬 확인 |
 | [Voice 호출어 시험](tools/kws/README.md) | 합성 음성과 녹음된 소음으로 호출 감지와 오호출 비교 |
 
-Voice 1.1.3의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
+1.1.4의 차량 내 양방향 OTA 전환, PIP·HUD와 음성 대기의 동시 실행, 차량 마이크에서의 호출 성공률·오호출 빈도는 아직 확인하지 않았습니다.
 
 <details>
 <summary>개발자용 빌드 명령과 OTA 주소</summary>
@@ -246,11 +251,11 @@ Voice 1.1.3의 차량 내 OTA 설치와 실제 차량 마이크에서의 호출 
 | 구분 | 빌드 유형 | 패키지 | OTA 매니페스트 |
 |---|---|---|---|
 | Stable | `release` | `com.dudufix.cockpit` | [version.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json) |
-| Voice | `kwsTrial` | `com.dudufix.cockpit.voice` | [version-voice.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice.json) |
+| Voice | `kwsTrial` | `com.dudufix.cockpit` | [version-voice-swap.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice-swap.json) |
 
 로컬 APK는 `app/build/outputs/apk/` 아래 빌드 유형별 폴더에 생성됩니다. `DUDUFIX_OTA_KEYSTORE`를 지정하지 않으면 로컬 디버그 키로 서명합니다. 공식 서명으로 빌드한 뒤 `python3 scripts/stage-editions.py`를 실행하면 서명, 패키지, 버전, 설치 권한과 모델 포함 여부를 확인하고 APK와 SHA-256 파일을 `dist/stable/`, `dist/voice/`에 저장합니다.
 
-[릴리스 워크플로](.github/workflows/release-ota.yml)는 `v<versionName>` 태그에서 두 앱을 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 각 APK와 해당 태그의 파일 주소, 크기, SHA-256을 담은 매니페스트를 한 릴리스에 올립니다. Voice 전용 릴리스는 `scripts/stage-editions.py`의 `VOICE_ONLY`에 기존 Stable 버전과 매니페스트의 SHA-256을 지정해 기존 Stable APK 및 매니페스트를 그대로 포함합니다.
+[릴리스 워크플로](.github/workflows/release-ota.yml)는 같은 패키지·서명·빌드 번호의 Stable과 Voice를 함께 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 두 APK와 각 매니페스트를 한 릴리스에 올립니다. 구형 별도 앱용 `version-voice.json`은 기존 1.1.3-voice.4 APK를 가리킵니다.
 
 [한국어 Zipformer](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/tree/4eecf29bd7799383116985ee57ec79239dbab8b4) · [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [Silero VAD](https://github.com/snakers4/silero-vad)
 

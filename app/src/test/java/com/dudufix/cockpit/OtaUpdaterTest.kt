@@ -229,34 +229,54 @@ class OtaUpdaterTest {
     }
 
     @Test
-    fun onlyOfficialVoiceFeedAllowsInstallingVoiceFromStable() {
-        val stable = OtaUpdater.STABLE_PACKAGE
-        val voice = OtaUpdater.VOICE_PACKAGE
-        val feed = OtaUpdater.VOICE_MANIFEST_URL
-        val version = "1.1.1-fyt7862s-voice.2"
-        assertEquals(voice, OtaUpdater.targetPackage(stable, feed))
-        assertEquals(voice, OtaUpdater.targetPackage(voice, feed))
-        assertTrue(OtaUpdater.acceptsArchive(stable, feed, voice, version))
-        assertTrue(OtaUpdater.acceptsArchive(voice, feed, voice, version))
-        assertFalse(OtaUpdater.acceptsArchive(stable, feed, stable, version))
-        assertFalse(OtaUpdater.acceptsArchive(stable, feed, voice, "1.1.1-fyt7862s"))
-        assertFalse(OtaUpdater.acceptsArchive(voice, feed, "com.example.other", version))
-        assertFalse(OtaUpdater.acceptsArchive(voice, CockpitConfig.DEFAULT_OTA_URL, stable, "1.1.1-fyt7862s"))
-        for (url in listOf(CockpitConfig.DEFAULT_OTA_URL, feed.replace("github.com", "example.com"),
-            "https://example.com/dudufix-fyt7862s-voice.apk", "$feed?other=1")) {
-            assertEquals(stable, OtaUpdater.targetPackage(stable, url))
-            assertFalse(OtaUpdater.acceptsArchive(stable, url, voice, version))
-            assertTrue(OtaUpdater.acceptsArchive(stable, url, stable, "1.1.1-fyt7862s"))
+    fun switchingTargetsTheOtherOfficialFeedAndPreservesTheStableServer() {
+        val stable = CockpitConfig.DEFAULT_OTA_URL
+        val voice = stable.replace("version.json", "version-voice-swap.json")
+        val oldFeed = stable.replace("version.json", "version-voice.json")
+        val custom = "https://example.com/stable.json"
+        assertEquals(voice, OtaUpdater.officialSource(voice = true))
+        assertEquals(stable, OtaUpdater.officialSource(voice = false))
+        assertEquals(custom, OtaUpdater.updateSource(false, custom))
+        assertEquals(voice, OtaUpdater.updateSource(true, custom))
+        assertEquals(voice, OtaUpdater.updateSource(true, ""))
+        assertEquals(stable, OtaUpdater.updateSource(false, oldFeed))
+        assertNull(OtaUpdater.updateSource(false, voice))
+        assertNull(OtaUpdater.updateSource(false, ""))
+    }
+
+    @Test
+    fun bothFeedsRequireTheSamePackageAndTheirOwnVersionName() {
+        val pkg = BuildConfig.APPLICATION_ID
+        val stable = CockpitConfig.DEFAULT_OTA_URL
+        val voice = OtaUpdater.VOICE_MANIFEST_URL
+        val version = "1.1.4-fyt7862s"
+        val trial = "$version-voice.5"
+        assertTrue(OtaUpdater.acceptsArchive(pkg, stable, pkg, version))
+        assertTrue(OtaUpdater.acceptsArchive(pkg, voice, pkg, trial))
+        assertFalse(OtaUpdater.acceptsArchive(pkg, stable, pkg, trial))
+        assertFalse(OtaUpdater.acceptsArchive(pkg, voice, pkg, version))
+        for (url in listOf(stable, voice, "https://example.com/app.apk", "$voice?other=1")) {
+            for (other in listOf(OtaUpdater.LEGACY_VOICE_PACKAGE, "com.example.other")) {
+                assertFalse(OtaUpdater.acceptsArchive(pkg, url, other, trial))
+                assertFalse(OtaUpdater.acceptsArchive(pkg, url, other, version))
+            }
         }
+    }
+
+    @Test
+    fun switchingAllowsEqualBuildsButRejectsDowngrades() {
+        OtaUpdater.checkInstallVersion(39, 39)
+        OtaUpdater.checkInstallVersion(39, 37)
+        assertThrows(IllegalStateException::class.java) { OtaUpdater.checkInstallVersion(38, 39) }
     }
 
     @Test
     fun voiceManifestIsPinnedToTheVoiceApkOnTheBaseReleaseTag() {
         val voice = OtaReleaseInfo(
-            versionCode = 36L,
-            versionName = "1.1.1-fyt7862s-voice.2",
+            versionCode = 39L,
+            versionName = "1.1.4-fyt7862s-voice.5",
             apkUrl = "https://github.com/kinorossiuk/dudufix/releases/download/" +
-                "v1.1.1-fyt7862s/dudufix-fyt7862s-voice.apk",
+                "v1.1.4-fyt7862s/dudufix-fyt7862s-voice.apk",
             apkSizeBytes = 107_000_000,
             sha256 = "b".repeat(64),
             notes = ""
@@ -266,10 +286,10 @@ class OtaUpdaterTest {
             OtaUpdater.validateOfficialRelease(voice, CockpitConfig.DEFAULT_OTA_URL)
         }
         for (bad in listOf(
-            voice.copy(versionName = "1.1.1-fyt7862s"),
-            voice.copy(versionName = "1.1.1-fyt7862s-voice.0-extra"),
+            voice.copy(versionName = "1.1.4-fyt7862s"),
+            voice.copy(versionName = "1.1.4-fyt7862s-voice.0-extra"),
             voice.copy(apkUrl = voice.apkUrl.replace("-voice.apk", ".apk")),
-            voice.copy(apkUrl = voice.apkUrl.replace("v1.1.1", "v1.1.0")),
+            voice.copy(apkUrl = voice.apkUrl.replace("v1.1.4", "v1.1.0")),
             voice.copy(apkUrl = voice.apkUrl.replace("github.com", "example.com")),
             voice.copy(sha256 = ""),
             voice.copy(apkSizeBytes = 0)

@@ -79,6 +79,7 @@ import com.dudufix.cockpit.service.spansFreeformLayout
 import com.dudufix.cockpit.ui.checkedOtaReleaseForInstall
 import com.dudufix.cockpit.ui.installableCachedOtaApk
 import com.dudufix.cockpit.ui.isReinstallMarkerValid
+import com.dudufix.cockpit.ui.pendingOtaSource
 import com.dudufix.cockpit.ui.reusableOtaRelease
 import com.dudufix.cockpit.ui.shouldClearOtaServerResult
 import kotlinx.coroutines.runBlocking
@@ -208,6 +209,24 @@ class ReviewRegressionTest {
                 nextRetryAtMillis = 0L
             )
         )
+    }
+
+    @Test
+    fun sameBuildSwitchSurvivesInstallerPermissionInBothDirections() {
+        val custom = "https://example.com/stable.json"
+        for (voice in listOf(false, true)) {
+            val current = OtaUpdater.updateSource(voice, custom)
+            val target = OtaUpdater.officialSource(!voice)
+            val marker = OtaReinstallMarker(39, 39, target, 1000)
+            val pending = pendingOtaSource(marker, current, target)
+            assertEquals(target, pending)
+            val apk = File("other-edition.apk")
+            val allowEqual = isReinstallMarkerValid(marker, 39, pending, 1001)
+            assertEquals(apk, installableCachedOtaApk(apk, target, pending, 39, 39, allowSameVersion = allowEqual))
+            assertNull(installableCachedOtaApk(apk, current, pending, 39, 39, allowSameVersion = true))
+            assertEquals(current, pendingOtaSource(null, current, target))
+            assertEquals(current, pendingOtaSource(marker.copy(serverUrl = "https://other.example/"), current, target))
+        }
     }
 
     @Test
@@ -428,7 +447,7 @@ class ReviewRegressionTest {
     fun launcherOpensPipAndSettingsAndFailureRequestsDoNotRelaunch() {
         val main = "android.intent.action.MAIN"
         assertEquals(
-            if (BuildConfig.VOICE_TRIAL) CockpitEntry.SETTINGS else CockpitEntry.PIP,
+            CockpitEntry.PIP,
             resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = CockpitConfig().autoLaunchOnAppOpen)
         )
         assertEquals(CockpitEntry.PIP, resolveCockpitEntry(main, openedSettingsAlias = false, autoLaunchPip = true))

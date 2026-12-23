@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
-import com.dudufix.cockpit.BuildConfig
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -41,10 +40,10 @@ data class CockpitConfig(
     val rightPackage: String = DEFAULT_RIGHT_PACKAGE,
     val splitRatio: SplitRatioPreset = SplitRatioPreset.RATIO_50_50,
     val pipLaunchMode: PipLaunchMode = PipLaunchMode.FREEFORM_PIP,
-    val autoLaunchOnBoot: Boolean = !BuildConfig.VOICE_TRIAL,
-    val autoLaunchOnWake: Boolean = !BuildConfig.VOICE_TRIAL,
-    val autoLaunchOnAppOpen: Boolean = !BuildConfig.VOICE_TRIAL,
-    val hudEnabled: Boolean = !BuildConfig.VOICE_TRIAL,
+    val autoLaunchOnBoot: Boolean = true,
+    val autoLaunchOnWake: Boolean = true,
+    val autoLaunchOnAppOpen: Boolean = true,
+    val hudEnabled: Boolean = true,
     val hudOffsetX: Int = 24,
     val themeMode: ThemeMode = ThemeMode.AUTO_HEADLIGHT,
     val fytBrightnessDetect: Boolean = true,
@@ -121,10 +120,10 @@ class CockpitPreferences(context: Context) {
             rightPackage = stringVal(KEY_RIGHT_PKG).orEmpty().ifBlank { CockpitConfig.DEFAULT_RIGHT_PACKAGE },
             splitRatio = SplitRatioPreset.entries[ratioOrdinal],
             pipLaunchMode = PipLaunchMode.entries[pipModeOrdinal],
-            autoLaunchOnBoot = boolVal(KEY_AUTO_BOOT, !BuildConfig.VOICE_TRIAL),
-            autoLaunchOnWake = boolVal(KEY_AUTO_WAKE, !BuildConfig.VOICE_TRIAL),
-            autoLaunchOnAppOpen = boolVal(KEY_AUTO_APP_OPEN, !BuildConfig.VOICE_TRIAL),
-            hudEnabled = boolVal(KEY_HUD_ENABLED, !BuildConfig.VOICE_TRIAL),
+            autoLaunchOnBoot = boolVal(KEY_AUTO_BOOT, true),
+            autoLaunchOnWake = boolVal(KEY_AUTO_WAKE, true),
+            autoLaunchOnAppOpen = boolVal(KEY_AUTO_APP_OPEN, true),
+            hudEnabled = boolVal(KEY_HUD_ENABLED, true),
             hudOffsetX = intVal(KEY_HUD_OFFSET_X, 24),
             themeMode = ThemeMode.entries[themeOrdinal],
             fytBrightnessDetect = boolVal(KEY_FYT_BRIGHTNESS_DETECT, true),

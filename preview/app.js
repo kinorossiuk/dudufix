@@ -1245,8 +1245,20 @@
   const otaForm = document.getElementById("ota-form");
   const otaUrl = document.getElementById("ota-url");
   const otaStatus = document.getElementById("ota-status");
+  const otaSwap = document.getElementById("ota-swap-btn");
+  let voiceEdition = false;
+  otaSwap.addEventListener("click", function () {
+    voiceEdition = !voiceEdition;
+    document.getElementById("ota-edition").textContent = voiceEdition
+      ? "Voice 1.1.4-fyt7862s-voice.5 (빌드 39)" : "Stable 1.1.4-fyt7862s (빌드 39)";
+    otaSwap.textContent = voiceEdition ? "Stable로 전환" : "Voice로 전환";
+    otaUrl.closest("details").hidden = voiceEdition;
+    otaUrl.disabled = voiceEdition;
+    otaStatus.textContent = "미리보기에서 전환했습니다. 기기에서는 Android 설치 화면에서 업데이트를 승인하세요.";
+  });
 
   function validateOtaAddress() {
+    if (voiceEdition) return true;
     const valid = /^https?:\/\//i.test(otaUrl.value.trim()) && otaUrl.validity.valid;
     otaUrl.setAttribute("aria-invalid", String(!valid));
     if (!valid) otaStatus.textContent = "http 또는 https 로 시작하는 올바른 OTA 서버 주소를 입력해 주세요.";

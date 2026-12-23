@@ -27,11 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,29 +150,28 @@ internal fun isReinstallMarkerValid(
 internal fun shouldClearOtaServerResult(reflectedUrl: String?, newUrl: String): Boolean =
     reflectedUrl != null && reflectedUrl != newUrl
 
-@Composable
-internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
-    var voiceSelected by rememberSaveable { mutableStateOf(BuildConfig.VOICE_TRIAL) }
-    // Changing the target discards checked versions, progress and buttons for the other app.
-    key(voiceSelected) {
-        OtaUpdateControls(prefs, voiceSelected) { voiceSelected = !voiceSelected }
-    }
-}
+// Restore only a pending switch to the official opposite edition. A custom
+// Stable address must still match the current input to reuse its cached APK.
+internal fun pendingOtaSource(
+    marker: OtaReinstallMarker?,
+    currentUrl: String?,
+    switchUrl: String
+): String? = if (marker?.serverUrl == switchUrl) switchUrl else currentUrl
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchTarget: () -> Unit) {
+internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val tokens = LocalDsTokens.current
-    val targetPackage = if (voice) OtaUpdater.VOICE_PACKAGE else context.packageName
-    var installed by remember(context, targetPackage) {
-        mutableStateOf(OtaUpdater.installedVersionInfo(context, targetPackage))
-    }
-    val (currentCode, currentName) = installed
+    val voice = BuildConfig.VOICE_TRIAL
+    val otherEdition = if (voice) "Stable" else "Voice"
+    val switchServerUrl = OtaUpdater.officialSource(!voice)
+    val currentCode = BuildConfig.VERSION_CODE.toLong()
+    val currentName = BuildConfig.VERSION_NAME
     var otaUrlInput by remember(prefs) {
-        mutableStateOf(if (voice) OtaUpdater.VOICE_MANIFEST_URL else OtaUpdater.stableSource(prefs.loadOtaUrl()))
+        mutableStateOf(OtaUpdater.stableSource(prefs.loadOtaUrl()))
     }
     var urlError by remember { mutableStateOf(false) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -202,13 +199,15 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
 
     // Keep the "install downloaded APK" button in sync with the URL field: a
     // server whose APK is still cached shows the button again when selected.
-    val currentServerUrl = OtaUpdater.validateOtaUrl(otaUrlInput)?.let(OtaUpdater::stableSource)
-        ?.takeIf { voice == (it == OtaUpdater.VOICE_MANIFEST_URL) }
-    LaunchedEffect(currentServerUrl, currentCode, isDownloading) {
+    val currentServerUrl = OtaUpdater.updateSource(voice, otaUrlInput)
+    // A download replaces the previous cache. The marker tells us whether the
+    // user left for the installer permission while switching or updating.
+    val pendingUrl = pendingOtaSource(reinstallMarker, currentServerUrl, switchServerUrl)
+    LaunchedEffect(pendingUrl, isDownloading) {
         if (isDownloading) return@LaunchedEffect
         delay(150L)
         cachedApk = withContext(Dispatchers.IO) {
-            currentServerUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
+            pendingUrl?.let { OtaUpdater.cachedApk(context, it, currentCode) }
         }
     }
 
@@ -226,9 +225,6 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 activeJob?.cancel()
-            } else if (event == Lifecycle.Event.ON_RESUME) {
-                // Installing Voice from Stable leaves the Stable process alive.
-                installed = OtaUpdater.installedVersionInfo(context, targetPackage)
             }
         }
         lifecycle.addObserver(observer)
@@ -241,15 +237,17 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
             urlError = true
             statusTone = OtaStatusTone.ERROR
             statusMessage = if (otaUrlInput.trim() == OtaUpdater.VOICE_MANIFEST_URL) {
-                "음성 시험판 설치 버튼을 눌러 Voice를 선택하세요."
+                "음성 시험판은 ‘Voice로 전환’을 눌러 설치하세요."
             } else {
                 "http 또는 https 로 시작하는 올바른 OTA 서버 주소를 입력해 주세요."
             }
             null
         } else {
             urlError = false
-            otaUrlInput = valid
-            if (!voice) prefs.setOtaUrl(valid)
+            if (!voice) {
+                otaUrlInput = valid
+                prefs.setOtaUrl(valid)
+            }
             valid.also(clearStaleServerResult)
         }
     }
@@ -290,7 +288,7 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
                         statusMessage = "새 버전 ${release.versionName} (빌드 ${release.versionCode}$sizeText) 사용 가능$notePart"
                     } else {
                         statusTone = OtaStatusTone.INFO
-                        statusMessage = "현재 최신 버전(${currentName.ifBlank { currentCode.toString() }})을 사용 중입니다."
+                        statusMessage = "현재 최신 버전($currentName)을 사용 중입니다."
                     }
                 } catch (cancelled: CancellationException) {
                     statusTone = OtaStatusTone.INFO
@@ -314,14 +312,23 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
             reflectedServerUrl = url
             isDownloading = true
             statusTone = OtaStatusTone.INFO
-            statusMessage = "업데이트 파일을 준비하는 중입니다..."
+            statusMessage = if (url == switchServerUrl) {
+                "$otherEdition 전환 파일을 준비하고 있습니다."
+            } else {
+                "업데이트 파일을 준비하는 중입니다..."
+            }
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 val progressJobRef = AtomicReference<Job?>(null)
                 try {
-                    val release = reusableOtaRelease(availableRelease, availableReleaseUrl, url)
-                        ?: OtaUpdater.fetchReleaseInfo(url, currentCode)
-                    availableRelease = release
-                    availableReleaseUrl = url
+                    val release = if (url == switchServerUrl) {
+                        OtaUpdater.fetchReleaseInfo(url, currentCode)
+                    } else {
+                        reusableOtaRelease(availableRelease, availableReleaseUrl, url)
+                            ?: OtaUpdater.fetchReleaseInfo(url, currentCode).also {
+                                availableRelease = it
+                                availableReleaseUrl = url
+                            }
+                    }
                     val downloadedApk = OtaUpdater.downloadApk(context, release, url) { downloaded, total ->
                         val mbDown = formatBytesAsMb(downloaded)
                         val progressMsg = if (total > 0L) {
@@ -366,6 +373,19 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
         }
     }
 
+    val readyApk = installableCachedOtaApk(
+        cachedApk = cachedApk?.file,
+        cachedUrl = cachedApk?.serverUrl,
+        currentUrl = pendingUrl,
+        cachedVersionCode = cachedApk?.versionCode ?: 0L,
+        currentVersionCode = currentCode,
+        checkedRelease = checkedOtaReleaseForInstall(availableRelease, availableReleaseUrl, pendingUrl),
+        allowSameVersion = isReinstallMarkerValid(
+            reinstallMarker, currentCode, pendingUrl, System.currentTimeMillis()
+        )
+    )
+    val readySwitch = readyApk?.takeIf { pendingUrl == switchServerUrl }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -380,30 +400,23 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
             color = tokens.textPrimary
         )
         Text(
-            text = if (voice && currentCode == 0L) {
-                "Voice를 별도 앱으로 설치합니다. Stable 설정은 유지됩니다."
-            } else {
-                "설치 버전 ${currentName.ifBlank { "-" }} (빌드 $currentCode)"
-            },
+            text = "설치 버전 $currentName (빌드 $currentCode)",
             style = MaterialTheme.typography.bodyMedium,
             color = tokens.textSecondary
         )
+
+        Text(
+            text = "전환하면 이 앱에 $otherEdition 버전을 설치합니다. PIP·HUD 설정과 호출 대기 설정은 유지됩니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.textSecondary
+        )
+        LegacyVoiceNotice()
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(tokens.space2),
             verticalArrangement = Arrangement.spacedBy(tokens.space2)
         ) {
-            if (!BuildConfig.VOICE_TRIAL) {
-                OutlinedButton(
-                    onClick = switchTarget,
-                    enabled = !isChecking && !isDownloading,
-                    modifier = Modifier.heightIn(min = tokens.controlMd),
-                    border = BorderStroke(tokens.borderThin, tokens.borderStrong)
-                ) {
-                    Text(if (voice) "Stable 업데이트로 돌아가기" else "음성 시험판 설치", color = tokens.textPrimary)
-                }
-            }
             OutlinedButton(
                 onClick = startCheckOnly,
                 enabled = !isChecking && !isDownloading,
@@ -430,7 +443,6 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
             val release = reusableOtaRelease(availableRelease, availableReleaseUrl, currentServerUrl)
             val installButtonLabel = when {
                 isDownloading -> "다운로드 중..."
-                voice && currentCode == 0L -> "Voice 다운로드 및 설치"
                 release == null -> "업데이트 설치"
                 release.versionCode > currentCode -> "다운로드 및 설치 (${release.versionName})"
                 else -> "최신 버전 다시 설치"
@@ -458,6 +470,18 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
                 Text(installButtonLabel)
             }
 
+            OutlinedButton(
+                onClick = {
+                    if (readySwitch != null) launchInstaller(readySwitch)
+                    else startDownloadAndInstall(switchServerUrl)
+                },
+                enabled = !isChecking && !isDownloading,
+                modifier = Modifier.heightIn(min = tokens.controlMd),
+                border = BorderStroke(tokens.borderThin, tokens.borderStrong)
+            ) {
+                Text(if (readySwitch == null) "${otherEdition}로 전환" else "내려받은 $otherEdition 설치", color = tokens.textPrimary)
+            }
+
             if (isDownloading) {
                 OutlinedButton(
                     onClick = { activeJob?.cancel() },
@@ -468,28 +492,10 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
                 }
             }
 
-            val cachedCurrent = cachedApk
-            val readyApk = installableCachedOtaApk(
-                cachedApk = cachedCurrent?.file,
-                cachedUrl = cachedCurrent?.serverUrl,
-                currentUrl = currentServerUrl,
-                cachedVersionCode = cachedCurrent?.versionCode ?: 0L,
-                currentVersionCode = currentCode,
-                checkedRelease = checkedOtaReleaseForInstall(
-                    availableRelease,
-                    availableReleaseUrl,
-                    currentServerUrl
-                ),
-                allowSameVersion = isReinstallMarkerValid(
-                    marker = reinstallMarker,
-                    currentVersionCode = currentCode,
-                    currentUrl = currentServerUrl,
-                    nowMillis = System.currentTimeMillis()
-                )
-            )
-            if (readyApk != null && !isDownloading) {
+            if (readyApk != null && pendingUrl == currentServerUrl && !isDownloading) {
                 Button(
                     onClick = { launchInstaller(readyApk) },
+                    enabled = !isChecking,
                     modifier = Modifier.heightIn(min = tokens.controlMd),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.actionPrimary,
@@ -537,7 +543,7 @@ private fun OtaUpdateControls(prefs: CockpitPreferences, voice: Boolean, switchT
         }
         if (voice) {
             Text(
-                "공식 Voice OTA를 사용합니다. 마이크가 겹치지 않도록 Stable의 호출 대기를 끄고 Dudufix 음성 설정에서 호출 대기를 켜세요.",
+                "Voice에서 ‘재미나이 호출 대기’를 켜면 호출 이력이 기록됩니다. Stable로 전환해도 이력은 보관되며 Voice에서 다시 확인할 수 있습니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = tokens.textSecondary
             )

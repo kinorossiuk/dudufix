@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitPreferences
+import com.dudufix.cockpit.domain.ota.OtaUpdater
 import com.dudufix.cockpit.domain.voice.HomeCoordinates
 import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
 import com.dudufix.cockpit.domain.voice.VoiceCommand
@@ -61,6 +62,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun LegacyVoiceNotice() {
+    val context = LocalContext.current
+    val installed = remember(context) {
+        OtaUpdater.installedVersionInfo(context, OtaUpdater.LEGACY_VOICE_PACKAGE).first > 0
+    }
+    if (installed) {
+        Text(
+            "구형 ‘Dudufix 음성’이 따로 설치돼 있습니다. 중복 실행을 막으려면 구형 앱의 호출 대기와 PIP·HUD를 꺼 주세요. 이전 이력은 구형 앱에 남습니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalDsTokens.current.warningText
+        )
+    }
+}
 
 @Composable
 internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
@@ -192,6 +208,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
             }
         )
     }
+    LegacyVoiceNotice()
     if (wake.enabled) {
         Text(wake.message, color = tokens.textPrimary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Text("‘재미나이’라고 부르고 안내음이 나면 명령을 말하세요.", color = tokens.textSecondary)

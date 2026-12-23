@@ -45,7 +45,7 @@ GITHUB_REPO="$REPO" RELEASE_NOTES="$NOTES" python3 scripts/stage-editions.py --r
 TARGET_APK="dist/dudufix-fyt7862s.apk"
 TARGET_VOICE_APK="dist/dudufix-fyt7862s-voice.apk"
 TAG="v${VERSION_NAME}"
-MANIFESTS=("version.json" "version-voice.json")
+MANIFESTS=("version.json" "version-voice-swap.json" "version-voice.json")
 ASSETS=("${TARGET_APK##*/}" "${TARGET_VOICE_APK##*/}" "${MANIFESTS[@]}")
 
 if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -313,7 +313,7 @@ PY
     exit 1
   fi
 
-  echo "[4/4] Uploading Stable, Voice and both OTA manifests to release ${RELEASE_ID}..."
+  echo "[4/4] Uploading Stable, Voice and OTA manifests to release ${RELEASE_ID}..."
   EXISTING_ASSETS=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
   UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
   for asset_name in "${ASSETS[@]}"; do
@@ -381,23 +381,20 @@ for asset in assets:
       echo "Could not read versionCode from the current latest release. Refusing to publish ${TAG}." >&2
       exit 1
     fi
-    # The Stable manifest may deliberately stay on the preceding release. Do
-    # not roll either channel back when publishing a Voice-only tag or retry.
-    STAGED_STABLE_CODE=$(python3 -c 'import json; print(json.load(open("dist/version.json"))["versionCode"])')
-    LATEST_VOICE_URL=$(public_asset_url "version-voice.json" <<< "$LATEST_JSON")
+    # The final side-by-side release has Stable 37 and Voice 38. New releases
+    # ship an equal-code pair and must advance past both previous editions.
+    LATEST_VOICE_URL=$(public_asset_url "version-voice-swap.json" <<< "$LATEST_JSON")
+    if [ -z "$LATEST_VOICE_URL" ]; then
+      LATEST_VOICE_URL=$(public_asset_url "version-voice.json" <<< "$LATEST_JSON")
+    fi
     LATEST_VOICE_CODE=0
     if [ -n "$LATEST_VOICE_URL" ]; then
       LATEST_VOICE_CODE=$(curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$LATEST_VOICE_URL" |
         python3 -c 'import sys, json; print(json.load(sys.stdin)["versionCode"])')
       [[ "$LATEST_VOICE_CODE" =~ ^[1-9][0-9]*$ ]] || exit 1
     fi
-    if [ "$STAGED_STABLE_CODE" -lt "$LATEST_CODE" ] || [ "$VERSION_CODE" -le "$LATEST_VOICE_CODE" ] ||
-       [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
+    if [ "$VERSION_CODE" -le "$LATEST_VOICE_CODE" ] || [ "$VERSION_CODE" -le "$LATEST_CODE" ]; then
       MAKE_LATEST="false"
-    elif [ "$STAGED_STABLE_CODE" -eq "$LATEST_CODE" ]; then
-      LATEST_STABLE_URL=$(public_asset_url "version.json" <<< "$LATEST_JSON")
-      curl -q -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$LATEST_STABLE_URL" |
-        cmp - dist/version.json || { echo "Voice-only release changed Stable metadata." >&2; exit 1; }
     fi
   else
     echo "Could not determine the current latest release (HTTP ${LATEST_HTTP_STATUS}). Refusing to publish ${TAG}." >&2
@@ -411,5 +408,5 @@ else
   echo "[3/4] GITHUB_TOKEN not set; skipping remote upload."
   echo "[4/4] Ready files for manual upload to https://github.com/${REPO}/releases/new (tag: ${TAG}):"
   printf '  - dist/%s\n' "${ASSETS[@]}"
-  printf '  https://github.com/%s/releases/latest/download/%s\n' "$REPO" version.json "$REPO" version-voice.json
+  printf '  https://github.com/%s/releases/latest/download/%s\n' "$REPO" version.json "$REPO" version-voice-swap.json
 fi

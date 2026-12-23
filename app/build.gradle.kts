@@ -14,8 +14,8 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.1.3-fyt7862s"
+        versionCode = 39
+        versionName = "1.1.4-fyt7862s"
         buildConfigField("boolean", "VOICE_TRIAL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -53,8 +53,8 @@ android {
         create("kwsTrial") {
             initWith(getByName("release"))
             matchingFallbacks += "release"
-            applicationIdSuffix = ".voice"
-            versionNameSuffix = "-voice.4"
+            // Both editions replace the same app, including at equal versionCode.
+            versionNameSuffix = "-voice.5"
             buildConfigField("boolean", "VOICE_TRIAL", "true")
         }
     }
@@ -63,7 +63,6 @@ android {
     listOf("debug", "release").forEach { type ->
         sourceSets.getByName(type).apply {
             java.srcDir("src/standard/java")
-            manifest.srcFile("src/standard/AndroidManifest.xml")
         }
     }
 

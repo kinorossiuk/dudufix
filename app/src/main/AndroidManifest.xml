@@ -31,6 +31,7 @@
         tools:ignore="ProtectedPermissions" />
 
     <queries>
+        <package android:name="com.dudufix.cockpit.voice" />
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="app.revanced.android.apps.youtube.music" />
         <package android:name="com.nhn.android.nmap" />
@@ -65,6 +66,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

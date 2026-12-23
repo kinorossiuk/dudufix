@@ -357,10 +357,12 @@
                 <summary>앱 업데이트</summary>
                 <div class="settings-detail-body">
                   <form class="setting-block" id="ota-form" novalidate>
-                    <h3 class="setting-heading">설치 버전 1.0.32-fyt7862s (빌드 34)</h3>
+                    <h3 class="setting-heading" id="ota-edition">Stable 1.1.4-fyt7862s (빌드 39)</h3>
+                    <p class="settings-hint">전환 후에도 PIP·HUD와 호출 대기 설정은 유지됩니다.</p>
                     <div class="chip-row">
                       <button type="button" class="btn btn-secondary" id="ota-check-btn">업데이트 확인</button>
                       <button type="button" class="btn btn-primary" id="ota-install-btn">업데이트 설치</button>
+                      <button type="button" class="btn btn-secondary" id="ota-swap-btn">Voice로 전환</button>
                     </div>
                     <p class="settings-hint" id="ota-status" role="status">업데이트 확인을 누르면 서버의 새 버전을 조회합니다.</p>
                     <details class="settings-disclosure">
@@ -450,6 +452,6 @@
   </div>
 
   <script src="../app/src/main/assets/weather/regions.js"></script>
-  <script src="./app.js?v=weather"></script>
+  <script src="./app.js?v=1.1.4"></script>
 </body>
 </html>

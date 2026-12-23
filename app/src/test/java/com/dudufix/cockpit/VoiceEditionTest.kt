@@ -12,16 +12,16 @@ import org.junit.Test
 
 class VoiceEditionTest {
     @Test
-    fun onlyTrialHasSeparateIdAndConservativeLaunchDefaults() {
+    fun bothEditionsShareAnApplicationIdAndDrivingDefaults() {
         val voice = BuildConfig.BUILD_TYPE == "kwsTrial"
         assertEquals(voice, BuildConfig.VOICE_TRIAL)
-        assertEquals(if (voice) "com.dudufix.cockpit.voice" else "com.dudufix.cockpit", BuildConfig.APPLICATION_ID)
+        assertEquals("com.dudufix.cockpit", BuildConfig.APPLICATION_ID)
         assertEquals(voice, BuildConfig.VERSION_NAME.contains("-voice."))
         val defaults = CockpitConfig()
-        assertEquals(!voice, defaults.autoLaunchOnBoot)
-        assertEquals(!voice, defaults.autoLaunchOnWake)
-        assertEquals(!voice, defaults.autoLaunchOnAppOpen)
-        assertEquals(!voice, defaults.hudEnabled)
+        assertTrue(defaults.autoLaunchOnBoot)
+        assertTrue(defaults.autoLaunchOnWake)
+        assertTrue(defaults.autoLaunchOnAppOpen)
+        assertTrue(defaults.hudEnabled)
     }
 
     @Test

@@ -47,7 +47,8 @@ class VoiceHistoryTest {
 
     @Test
     fun adbReaderIsOnlyAvailableAtOneExactReadOnlyUri() {
-        val uri = "content://com.dudufix.cockpit.voice.diagnostics/history"
+        val uri = "content://com.dudufix.cockpit.diagnostics/history"
+        assertFalse(allowsVoiceRead(2000, "r", "content://com.dudufix.cockpit.voice.diagnostics/history"))
         assertTrue(allowsVoiceRead(2000, "r", uri))
         assertTrue(allowsVoiceRead(0, "r", uri))
         for (uid in listOf(1000, 10001, 102000)) assertFalse(allowsVoiceRead(uid, "r", uri))
