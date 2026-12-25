@@ -57,10 +57,17 @@ android {
             versionNameSuffix = "-voice.6"
             buildConfigField("boolean", "VOICE_TRIAL", "true")
         }
+        // The old PIP updater checks the archive version name as well as the
+        // manifest and URL. Run Stable, including its normal OTA client, after install.
+        create("pipMigration") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            versionNameSuffix = "-pip-diagnostics"
+        }
     }
 
     // Use the original VAD + Zipformer wake path outside the voice experiment.
-    listOf("debug", "release").forEach { type ->
+    listOf("debug", "release", "pipMigration").forEach { type ->
         sourceSets.getByName(type).apply {
             java.srcDir("src/standard/java")
         }

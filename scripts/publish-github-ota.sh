@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Stable, Voice and their separate OTA manifests,
+# Build Stable, Voice, the PIP migration APK and their OTA manifests,
 # and optionally publish to GitHub Releases (kinorossiuk/dudufix) when GITHUB_TOKEN is set.
 # Usage:
 #   ./scripts/publish-github-ota.sh [--skip-build] ["Release notes"]
@@ -34,19 +34,45 @@ if [ -z "$NOTES" ]; then
 fi
 
 if [ "$SKIP_BUILD" = false ]; then
-  echo "[1/4] Building Stable and Voice APKs (${VERSION_NAME}, code ${VERSION_CODE})..."
-  ./gradlew assembleRelease assembleKwsTrial
+  echo "[1/4] Building Stable, Voice and PIP migration APKs (${VERSION_NAME}, code ${VERSION_CODE})..."
+  ./gradlew assembleRelease assembleKwsTrial assemblePipMigration
 else
   echo "[1/4] Skipping Gradle build (--skip-build)"
 fi
 
-echo "[2/4] Verifying both APKs and writing their OTA manifests..."
+echo "[2/4] Verifying APKs and writing their OTA manifests..."
 GITHUB_REPO="$REPO" RELEASE_NOTES="$NOTES" python3 scripts/stage-editions.py --release-assets
-TARGET_APK="dist/dudufix-fyt7862s.apk"
-TARGET_VOICE_APK="dist/dudufix-fyt7862s-voice.apk"
+APKS=("dudufix-fyt7862s.apk" "dudufix-fyt7862s-voice.apk" "dudufix-fyt7862s-pip-diagnostics.apk")
 TAG="v${VERSION_NAME}"
-MANIFESTS=("version.json" "version-voice-swap.json" "version-voice.json")
-ASSETS=("${TARGET_APK##*/}" "${TARGET_VOICE_APK##*/}" "${MANIFESTS[@]}")
+MANIFESTS=("version.json" "version-voice-swap.json" "version-voice.json" "version-pip-diagnostics.json")
+ASSETS=("${APKS[@]}" "${MANIFESTS[@]}")
+
+# 1.1.0 reads the diagnostic feed on /latest/ and requires a tag-specific APK URL.
+# Check the upload list even when an older copy is still in dist/.
+python3 - "$REPO" "$VERSION_NAME" "$VERSION_CODE" "${ASSETS[@]}" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+repo, version, code, *assets = sys.argv[1:]
+feed = "version-pip-diagnostics.json"
+apk = "dudufix-fyt7862s-pip-diagnostics.apk"
+if feed not in assets or apk not in assets:
+    raise ValueError("Missing PIP diagnostic update in the release upload list")
+info = json.loads(Path("dist", feed).read_bytes())
+path = Path("dist", apk)
+if (info["versionName"] != version + "-pip-diagnostics" or info["versionCode"] != int(code)
+        or info["apkUrl"] != f"https://github.com/{repo}/releases/download/v{version}/{apk}"
+        or info["apkFile"] != apk or info["apkSizeBytes"] != path.stat().st_size):
+    raise ValueError("Incompatible PIP diagnostic manifest")
+with path.open("rb") as source:
+    digest = sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(block)
+if info["sha256"] != digest.hexdigest():
+    raise ValueError("PIP diagnostic APK digest mismatch")
+PY
 
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   if [[ ! "$REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] ||
@@ -180,7 +206,8 @@ if parts.scheme == "https" and parts.netloc == "github.com" and parts.path.start
   # devices already on that versionCode would never see it as an update.
   if [ -n "$RELEASE_ID" ] && [ "$RELEASE_DRAFT" = "false" ]; then
     EXISTING_ASSETS=$(curl -q -fsS --connect-timeout 30 --max-time 60 -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
-    for apk in "$TARGET_APK" "$TARGET_VOICE_APK"; do
+    for filename in "${APKS[@]}"; do
+      apk="dist/$filename"
       if ! REMOTE_DIGEST=$(python3 -c '
 import json, re, sys
 items = json.load(sys.stdin)
@@ -296,7 +323,7 @@ PY
         exit 1
       fi
     done
-    echo "Release ${TAG} already contains both APKs; keeping the published assets."
+    echo "Release ${TAG} already contains the verified APKs and manifests."
     exit 0
   fi
 
@@ -313,7 +340,7 @@ PY
     exit 1
   fi
 
-  echo "[4/4] Uploading Stable, Voice and OTA manifests to release ${RELEASE_ID}..."
+  echo "[4/4] Uploading the APKs and OTA manifests to release ${RELEASE_ID}..."
   EXISTING_ASSETS=$(curl -q -fsS -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" "${API_BASE}/releases/${RELEASE_ID}/assets")
   UPLOAD_BASE="https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets"
   for asset_name in "${ASSETS[@]}"; do
@@ -408,5 +435,7 @@ else
   echo "[3/4] GITHUB_TOKEN not set; skipping remote upload."
   echo "[4/4] Ready files for manual upload to https://github.com/${REPO}/releases/new (tag: ${TAG}):"
   printf '  - dist/%s\n' "${ASSETS[@]}"
-  printf '  https://github.com/%s/releases/latest/download/%s\n' "$REPO" version.json "$REPO" version-voice-swap.json
+  for manifest in "${MANIFESTS[@]}"; do
+    printf '  https://github.com/%s/releases/latest/download/%s\n' "$REPO" "$manifest"
+  done
 fi

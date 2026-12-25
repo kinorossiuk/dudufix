@@ -6,11 +6,13 @@
 - 이미 공개된 릴리스는 다른 APK로 덮어쓰지 않는지 (동일 sha256 재실행만 허용)
 - 업로드가 끊겨 남은 초안(draft)은 재실행 시 재생성되는지
 - 현재 latest보다 낮은 버전을 게시할 때 latest 표시를 되돌리지 않는지
-- Debug, Stable(release), Voice(kwsTrial)의 단위 테스트와 Lint가 통과하는지
-- 두 APK의 패키지명이 `com.dudufix.cockpit`이고 공식 서명과 빌드 번호가 같은지
-- 두 APK에 같은 홈 인텐트, 설정 아이콘, 접근성 서비스가 있으며 Voice에만 버전 이름의 `-voice.N` 접미사와 이력 제공자가 있는지
-- 두 APK에 설치 권한이 있고 Voice에만 학습한 `jaemi.kws`가 포함되는지
+- Debug, Stable(release), Voice(kwsTrial), 진단판용 Stable 호환판(pipMigration)의 단위 테스트와 Lint가 통과하는지
+- 배포 APK 3개의 패키지명이 `com.dudufix.cockpit`이고 공식 서명과 빌드 번호가 같은지
+- 세 APK에 같은 홈 인텐트, 설정 아이콘, 접근성 서비스가 있으며 Voice에만 버전 이름의 `-voice.N` 접미사와 이력 제공자가 있는지
+- 세 APK에 설치 권한이 있고 Voice에만 학습한 `jaemi.kws`가 포함되는지
 - `version.json`은 Stable, `version-voice-swap.json`은 Voice를 가리키고 각 APK의 파일명, 크기, SHA-256이 일치하는지
+- `version-pip-diagnostics.json`이 같은 릴리스의 `dudufix-fyt7862s-pip-diagnostics.apk`를 가리키고 매니페스트와 APK의 버전명이 모두 `-pip-diagnostics`로 끝나는지
+- 진단판용 호환판이 설치 후 공식 진단판 주소로 다시 업데이트를 요청하지 않고 Stable 주소를 사용하는지
 - 구형 별도 앱용 `version-voice.json`이 1.1.3-voice.4(빌드 38)의 기존 다운로드 주소, 크기, SHA-256을 유지하는지
 
 ## 7862S 실기기 확인 기록
@@ -36,7 +38,7 @@
 ## 남은 실기기 확인 항목
 
 - [ ] 1.1.5 Stable과 Voice에서 부팅 및 수동 재시도 시 뮤직에 해당 팝업이 열려 있어도 네이버지도가 한 번 열리고 두 자유창과 HUD가 유지되는지
-- [ ] 1.1.0 PIP 진단판에서 **일반판 전환** 후 기존 설정과 권한이 유지되는지
+- [ ] 1.1.0 PIP 진단판에서 **업데이트 확인 → 다운로드 및 설치** 또는 **일반판 전환** 후 기존 설정과 권한이 유지되고 **앱 업데이트 · Stable**이 표시되는지
 - [ ] 구형 Stable을 업데이트한 뒤 **Voice로 전환 → Stable로 전환**으로 앱 삭제 없이 같은 빌드 번호에서 왕복하는지
 - [ ] 설치 권한을 허용한 뒤 **내려받은 Voice 설치** 또는 **내려받은 Stable 설치**가 올바른 버전을 여는지
 - [ ] 전환 후 PIP 비율, 자동 실행, HUD, 접근성 서비스, 마이크 권한, 호출 대기 설정과 Stable 사용자 지정 서버 주소가 유지되는지

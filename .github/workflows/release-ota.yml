@@ -79,7 +79,7 @@ jobs:
           keytool -list -alias androiddebugkey -keystore "$DUDUFIX_OTA_KEYSTORE" -storepass android >/dev/null
           echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
-      - name: Test and build Stable and Voice APKs
+      - name: Test and build Stable, Voice and the PIP migration APK
         shell: bash
         run: |
           set -euo pipefail
@@ -108,12 +108,13 @@ jobs:
             return 1
           }
 
-          run_stage unit-tests testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest
-          run_stage lint lintDebug lintRelease lintKwsTrial
+          run_stage unit-tests testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest testPipMigrationUnitTest
+          run_stage lint lintDebug lintRelease lintKwsTrial lintPipMigration
           run_stage assemble-release assembleRelease
           run_stage assemble-voice assembleKwsTrial
+          run_stage assemble-pip-migration assemblePipMigration
 
-      - name: Verify both APKs and prepare Stable and Voice OTA manifests
+      - name: Verify APKs and prepare the current and legacy OTA manifests
         env:
           GITHUB_TOKEN: ""
           GITHUB_REPO: ${{ github.repository }}

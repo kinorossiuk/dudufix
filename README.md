@@ -40,7 +40,7 @@ DUDU OS 260210을 기준으로 설명합니다. 정차한 상태에서 진행하
 |---|---|
 | Stable 1.1.1 또는 1.1.2 | **업데이트 확인 → 다운로드 및 설치**로 Stable 1.1.4 이상으로 먼저 업데이트합니다. 구버전의 **음성 시험판 설치**는 구형 별도 앱을 설치하는 버튼입니다. |
 | Stable 또는 Voice 1.1.4 이상 | **업데이트 확인 → 다운로드 및 설치**로 현재 사용 중인 버전을 업데이트합니다. |
-| 1.1.0 PIP 진단판 | **일반판 전환**을 눌러 Stable 1.1.5를 설치합니다. 설치 권한을 허용하러 설정에 다녀왔다면 **내려받은 일반판 설치**를 누릅니다. **업데이트 확인**은 구형 진단판 전용 주소를 조회합니다. |
+| 1.1.0 PIP 진단판 | **업데이트 확인 → 다운로드 및 설치**를 누릅니다. `1.1.5-fyt7862s-pip-diagnostics`로 표시돼도 설치 후에는 **앱 업데이트 · Stable**에서 다음 업데이트를 받거나 Voice로 전환할 수 있습니다. |
 | 1.1.0 이하 일반판 | **업데이트 확인** 후 설치하거나 [Stable APK](#다운로드)를 받습니다. 1.0.6은 아래 서명 안내를 먼저 확인하세요. |
 | 구형 별도 앱 ‘Dudufix 음성’ | [구형 앱 안내](#구형-dudufix-음성이-설치된-경우)에 따라 기존 이력을 보관하고 Dudufix Cockpit에서 전환합니다. |
 
@@ -152,6 +152,12 @@ python3 scripts/voice-history.py --input dudufix-voice.tsv
 
 ## 문제 해결
 
+**1.1.0 PIP 진단판에서 업데이트 확인을 누르면 404가 표시됩니다.**
+
+구형 진단판이 찾는 업데이트 파일을 1.1.5 릴리스에 추가했습니다. 정차 후 **Dudufix 설정 → 앱·권한 → 앱 업데이트 → 업데이트 확인**을 다시 누르세요. **다운로드 및 설치**를 누른 뒤 설치 권한을 허용했다면 돌아와 **내려받은 APK 설치하기**를 누릅니다.
+
+같은 화면의 **일반판 전환**으로도 Stable을 설치할 수 있습니다. 이 경로에서 설치 권한을 허용했다면 **내려받은 일반판 설치**를 누르세요. 두 경로 모두 기존 앱 위에 설치합니다. 앱을 지우거나 서버 주소를 바꿀 필요는 없습니다.
+
 **유튜브 뮤직은 왼쪽에 열리는데 네이버지도가 실행되지 않습니다.**
 
 7862S에서 유튜브 뮤직 팝업만 감지되면 왼쪽 창의 위치를 확인하지 못해 지도 실행 전에 멈출 수 있습니다. 이때 구버전은 “앱 화면을 확인하지 못했습니다 (네이버지도)”라고 표시하기도 합니다. 정차 후 뮤직에 팝업이 있는지 확인하고 닫은 뒤 **PIP 재정렬**을 눌러 보세요.
@@ -234,8 +240,10 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 | 환경 | 확인한 내용 |
 |---|---|
+| [1.1.5 진단판 OTA 복구](https://github.com/kinorossiuk/dudufix/actions/runs/51723122392) | 1.1.0 PIP 진단판이 요청하는 매니페스트와 APK를 추가했습니다. 두 주소 모두 HTTP 200을 반환했습니다. 1.1.0의 업데이트 코드로 내려받은 APK의 크기, SHA-256과 공식 서명을 확인했습니다. |
+| Android 14 에뮬레이터 · 1.1.5 | 1.1.0 PIP 진단판에서 **업데이트 확인**으로 설치를 시작했습니다. 설치 권한 허용 후 **내려받은 APK 설치하기**로 Stable 호환판을 설치하고 **Voice로 전환 → Stable로 전환**까지 앱에서 진행했습니다. 앱 ID, 최초 설치 시각, 35:65 비율과 자동 실행 세 항목이 유지됐습니다. 오버레이 권한을 허용한 뒤 Voice와 Stable 모두 **주행 HUD 켜짐**을 표시했습니다. |
 | [1.1.5 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51711468362) | PC에서 1.1.0 진단판의 업데이트 코드로 Stable을, 1.1.5의 전환 코드로 Voice를 내려받았습니다. 두 APK 모두 빌드 40이며 기존 진단판과 패키지명 및 서명이 같습니다. 위 다운로드 링크와 OTA 파일의 크기와 SHA-256도 각각 일치했습니다. |
-| 설정 호환성 · 1.1.5 | 1.1.0 진단판의 설정 코드로 좌우 앱, 화면 비율, 자동 실행, HUD, 호출 대기, OTA 주소를 조합한 테스트 데이터 256건을 만들었습니다. Stable과 Voice가 모두 같은 값을 읽었습니다. |
+| 설정 호환성 · 1.1.5 | 1.1.0 진단판의 설정 코드로 좌우 앱, 화면 비율, 자동 실행, HUD, 호출 대기, OTA 주소를 조합한 테스트 데이터 256건을 만들었습니다. Stable, Voice와 진단판용 Stable 호환판 모두 같은 값을 읽었습니다. |
 | [7862S PIP 로그 재현 · 1.1.5](RELEASE_CHECKLIST.md) | 1.1.0 진단판에서 저장한 부팅과 수동 재시도 좌표로 [단위 테스트](app/src/test/java/com/dudufix/cockpit/FytMusicDialogTest.kt)를 실행했습니다. 두 경우 모두 지도 실행 단계까지 진행했습니다. 수정판을 차량에 설치한 뒤 실제 두 창과 HUD가 표시되는지는 아직 확인하지 않았습니다. |
 | [1.1.4 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51365233733) | Stable 1.1.2와 1.1.4의 업데이트 코드로 공개 파일을 내려받아 패키지, 공식 서명, 빌드 39, 크기와 SHA-256을 확인했습니다. |
 | Android 14 에뮬레이터 · 1.1.4 | Stable 1.1.2 → Stable 1.1.4 → Voice → Stable → Voice 순서로 ADB 덮어 설치를 시험했습니다. 앱 ID와 최초 설치 시각, 35:65 비율, PIP 자동 실행 세 항목, HUD 표시·위치 설정, 마이크·오버레이 권한, 사용자 지정 OTA 주소가 유지됐습니다. |
@@ -255,19 +263,22 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 ### 빌드 및 검증
 
 ```sh
-./gradlew testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest
-./gradlew lintDebug lintRelease lintKwsTrial
-./gradlew assembleRelease assembleKwsTrial
+./gradlew testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest testPipMigrationUnitTest
+./gradlew lintDebug lintRelease lintKwsTrial lintPipMigration
+./gradlew assembleRelease assembleKwsTrial assemblePipMigration
 ```
 
 | 구분 | 빌드 유형 | 패키지 | OTA 매니페스트 |
 |---|---|---|---|
 | Stable | `release` | `com.dudufix.cockpit` | [version.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version.json) |
 | Voice | `kwsTrial` | `com.dudufix.cockpit` | [version-voice-swap.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-voice-swap.json) |
+| 1.1.0 PIP 진단판 → Stable | `pipMigration` | `com.dudufix.cockpit` | [version-pip-diagnostics.json](https://github.com/kinorossiuk/dudufix/releases/latest/download/version-pip-diagnostics.json) |
 
 로컬 APK는 `app/build/outputs/apk/` 아래 빌드 유형별 폴더에 생성됩니다. `DUDUFIX_OTA_KEYSTORE`를 지정하지 않으면 로컬 디버그 키로 서명합니다. 공식 서명으로 빌드한 뒤 `python3 scripts/stage-editions.py`를 실행하면 서명, 패키지, 버전, 설치 권한과 모델 포함 여부를 확인하고 APK와 SHA-256 파일을 `dist/stable/`, `dist/voice/`에 저장합니다.
 
-[릴리스 워크플로](.github/workflows/release-ota.yml)는 같은 패키지·서명·빌드 번호의 Stable과 Voice를 함께 빌드합니다. [배포 스크립트](scripts/publish-github-ota.sh)는 두 APK와 각 매니페스트를 한 릴리스에 올립니다. 구형 별도 앱용 `version-voice.json`은 기존 1.1.3-voice.4 APK를 가리킵니다.
+[릴리스 워크플로](.github/workflows/release-ota.yml)는 같은 패키지·서명·빌드 번호로 Stable, Voice와 진단판용 Stable 호환판을 빌드합니다. 1.1.0 진단판은 매니페스트와 APK 내부 버전명에 모두 `-pip-diagnostics`가 있어야 설치를 진행합니다. 호환판은 이 이름을 유지하면서 설치 후 Stable의 업데이트 경로를 사용합니다.
+
+[배포 스크립트](scripts/publish-github-ota.sh)는 APK 3개와 매니페스트 4개를 한 릴리스에 올립니다. 구형 별도 앱용 `version-voice.json`은 기존 1.1.3-voice.4 APK를 가리킵니다.
 
 [한국어 Zipformer](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/tree/4eecf29bd7799383116985ee57ec79239dbab8b4) · [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [Silero VAD](https://github.com/snakers4/silero-vad)
 
