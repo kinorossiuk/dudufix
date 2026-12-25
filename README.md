@@ -234,6 +234,8 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 | 환경 | 확인한 내용 |
 |---|---|
+| [1.1.5 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51711468362) | PC에서 1.1.0 진단판의 업데이트 코드로 Stable을, 1.1.5의 전환 코드로 Voice를 내려받았습니다. 두 APK 모두 빌드 40이며 기존 진단판과 패키지명 및 서명이 같습니다. 위 다운로드 링크와 OTA 파일의 크기와 SHA-256도 각각 일치했습니다. |
+| 설정 호환성 · 1.1.5 | 1.1.0 진단판의 설정 코드로 좌우 앱, 화면 비율, 자동 실행, HUD, 호출 대기, OTA 주소를 조합한 테스트 데이터 256건을 만들었습니다. Stable과 Voice가 모두 같은 값을 읽었습니다. |
 | [7862S PIP 로그 재현 · 1.1.5](RELEASE_CHECKLIST.md) | 1.1.0 진단판에서 저장한 부팅과 수동 재시도 좌표로 [단위 테스트](app/src/test/java/com/dudufix/cockpit/FytMusicDialogTest.kt)를 실행했습니다. 두 경우 모두 지도 실행 단계까지 진행했습니다. 수정판을 차량에 설치한 뒤 실제 두 창과 HUD가 표시되는지는 아직 확인하지 않았습니다. |
 | [1.1.4 릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51365233733) | Stable 1.1.2와 1.1.4의 업데이트 코드로 공개 파일을 내려받아 패키지, 공식 서명, 빌드 39, 크기와 SHA-256을 확인했습니다. |
 | Android 14 에뮬레이터 · 1.1.4 | Stable 1.1.2 → Stable 1.1.4 → Voice → Stable → Voice 순서로 ADB 덮어 설치를 시험했습니다. 앱 ID와 최초 설치 시각, 35:65 비율, PIP 자동 실행 세 항목, HUD 표시·위치 설정, 마이크·오버레이 권한, 사용자 지정 OTA 주소가 유지됐습니다. |
