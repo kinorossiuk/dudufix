@@ -1,4 +1,4 @@
-"""Verify the two signed Dudufix builds before staging local or public APKs."""
+"""Verify Stable, Voice and the Stable update for old PIP diagnostic clients."""
 import argparse
 from hashlib import sha256
 import json
@@ -14,6 +14,12 @@ DIST = ROOT / "dist"
 OUTPUT = ROOT / "app/build/outputs/apk"
 MODEL = "assets/voice/jaemi.kws"
 BASE = "com.dudufix.cockpit"
+PIP_SUFFIX = "-pip-diagnostics"
+PIP_NOTES = (
+    "PIP 진단판을 Stable로 업데이트합니다. 앱과 설정을 유지합니다. "
+    "설치 후 버전명에 -pip-diagnostics가 남아도 다음 업데이트는 Stable에서 받습니다. "
+    "음성 시험은 앱 업데이트에서 ‘Voice로 전환’을 누르세요."
+)
 # Existing .voice clients reject the main package. Keep their last compatible
 # update pinned to its immutable release URL, including for older Stable clients
 # with the "install separate Voice app" button.
@@ -80,8 +86,7 @@ def stage(apk, edition, version):
     print(dest.relative_to(ROOT), flush=True)
 
 
-def release_asset(apk, code, version, tag, *, voice):
-    suffix = "-voice" if voice else ""
+def release_asset(apk, code, version, tag, *, suffix, feed, notes):
     filename = f"dudufix-fyt7862s{suffix}.apk"
     repo = os.environ["GITHUB_REPO"]
     dest = DIST / filename
@@ -93,12 +98,21 @@ def release_asset(apk, code, version, tag, *, voice):
         "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{filename}",
         "apkSizeBytes": dest.stat().st_size,
         "sha256": digest_of(dest),
-        "notes": os.environ["RELEASE_NOTES"],
+        "notes": notes,
     }
-    feed = "version-voice-swap.json" if voice else "version.json"
     (DIST / feed).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+
+
+def stage_pip_migration(code, version):
+    # Diagnostic clients check all three names, including the version embedded
+    # in the signed APK. Only the release tag omits the diagnostic suffix.
+    apk = OUTPUT / "pipMigration/app-pipMigration.apk"
+    verify(apk, code, version + PIP_SUFFIX, voice=False)
+    DIST.mkdir(exist_ok=True)
+    release_asset(apk, code, version + PIP_SUFFIX, f"v{version}",
+                  suffix=PIP_SUFFIX, feed="version-pip-diagnostics.json", notes=PIP_NOTES)
 
 
 def main():
@@ -117,8 +131,12 @@ def main():
     verify(voice, code, version + suffix, voice=True)
     DIST.mkdir(exist_ok=True)
     if args.release_assets:
-        release_asset(stable, code, version, f"v{version}", voice=False)
-        release_asset(voice, code, version + suffix, f"v{version}", voice=True)
+        stage_pip_migration(code, version)
+        notes = os.environ["RELEASE_NOTES"]
+        release_asset(stable, code, version, f"v{version}",
+                      suffix="", feed="version.json", notes=notes)
+        release_asset(voice, code, version + suffix, f"v{version}",
+                      suffix="-voice", feed="version-voice-swap.json", notes=notes)
         shutil.copyfile(stable, DIST / f"dudufix-fyt7862s-{version}.apk")
         (DIST / "version-voice.json").write_text(
             json.dumps(LEGACY_VOICE, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

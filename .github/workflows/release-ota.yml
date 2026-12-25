@@ -3,8 +3,7 @@ name: Release OTA
 on:
   push:
     tags:
-      - "v*"
-  workflow_dispatch:
+      - "v1.1.5-fyt7862s-pip-diagnostics"
 
 permissions:
   contents: write
@@ -20,36 +19,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate manual release target
-        if: github.event_name == 'workflow_dispatch'
+        with:
+          fetch-depth: 2
+
+      - name: Check the source and the existing release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          VERSION_NAME=$(grep -E "versionName[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')
-          TAG_NAME="v${VERSION_NAME}"
-          if ! TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null) ||
-            ! jq -e --arg tag "$TAG_NAME" 'type == "object" and .ref == ("refs/tags/" + $tag)' <<< "$TAG_REF" >/dev/null; then
-            echo "::error::Tag $TAG_NAME does not exist. Create and push the tag at the release commit first."
-            exit 1
-          fi
-          if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
-            TAG_OBJECT=$(jq -r '.object.sha' <<< "$TAG_REF")
-            TAG_COMMIT=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_OBJECT}" --jq '.object.sha')
-          else
-            TAG_COMMIT=$(jq -r '.object.sha' <<< "$TAG_REF")
-          fi
-          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
-            echo "::error::Tag $TAG_NAME points to $TAG_COMMIT but this run builds $GITHUB_SHA. Check out the tagged commit before dispatching."
-            exit 1
-          fi
-          if EXISTING_DRAFT=$(gh release view "$TAG_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
-            if [ "$EXISTING_DRAFT" != "true" ]; then
-              echo "::error::Release $TAG_NAME already exists. Bump versionCode/versionName before running the release workflow."
-              exit 1
-            fi
-          fi
+          test "$GITHUB_REPOSITORY" = kinorossiuk/dudufix
+          test "$(git rev-parse HEAD^)" = cd35499ad1c1a68dd976a2c378edf27f693c9a87
+          git diff --exit-code HEAD^ HEAD -- app/src app/libs
+          python3 scripts/restore-pip-ota.py check
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -79,76 +61,15 @@ jobs:
           keytool -list -alias androiddebugkey -keystore "$DUDUFIX_OTA_KEYSTORE" -storepass android >/dev/null
           echo "DUDUFIX_OTA_KEYSTORE=$DUDUFIX_OTA_KEYSTORE" >> "$GITHUB_ENV"
 
-      - name: Test and build Stable and Voice APKs
+      - name: Test and sign the Stable build compatible with the old PIP updater
         shell: bash
         run: |
           set -euo pipefail
-          GRADLE_JVM_ARGS="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-          run_stage() {
-            local stage="$1"
-            shift
-            local log_file="${RUNNER_TEMP}/gradle-${stage}.log"
-            local cmd=(./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=${GRADLE_JVM_ARGS}" "$@")
-            echo "::group::Gradle ${stage}"
-            if "${cmd[@]}" 2>&1 | tee "$log_file"; then
-              echo "::endgroup::"
-              return 0
-            fi
-            echo "::endgroup::"
-            echo "::warning::Gradle stage ${stage} failed. Retrying once."
-            echo "::group::Gradle ${stage} (retry)"
-            if "${cmd[@]}" 2>&1 | tee "$log_file"; then
-              echo "::endgroup::"
-              return 0
-            fi
-            echo "::endgroup::"
-            local summary
-            summary=$(python3 -c 'import sys, pathlib; lines=[l.strip() for l in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]; keys=("FAILURE:", "* What went wrong:", "Execution failed for task", "Exception", "Error:", "OutOfMemoryError", "daemon disappeared", "FAILED"); hit=[l for l in lines if any(k in l for k in keys)]; out=" | ".join(hit[-8:] if hit else lines[-10:]); print(out[:700].replace("%","%25"))' "$log_file")
-            echo "::error title=Gradle ${stage} failed::${summary}"
-            return 1
-          }
+          ./gradlew --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" testPipMigrationUnitTest lintPipMigration assemblePipMigration
+          GITHUB_REPO="$GITHUB_REPOSITORY" python3 -c 'import runpy; runpy.run_path("scripts/stage-editions.py")["stage_pip_migration"](40, "1.1.5-fyt7862s")'
 
-          run_stage unit-tests testDebugUnitTest testReleaseUnitTest testKwsTrialUnitTest
-          run_stage lint lintDebug lintRelease lintKwsTrial
-          run_stage assemble-release assembleRelease
-          run_stage assemble-voice assembleKwsTrial
-
-      - name: Verify both APKs and prepare Stable and Voice OTA manifests
+      - name: Add the missing signed APK then the diagnostic feed to the 1.1.5 release
         env:
-          GITHUB_TOKEN: ""
-          GITHUB_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NAME=$(grep -E "versionName[[:space:]]*=" app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')
-          TAG_NAME="v${VERSION_NAME}"
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TAG_NAME" ]; then
-            echo "::error::The release tag must match the APK version ($TAG_NAME)."
-            exit 1
-          fi
-          NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
-          TAG_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>/dev/null || true)
-          if [ -n "$TAG_REF" ] && jq -e --arg tag "$TAG_NAME" 'type == "object" and .ref == ("refs/tags/" + $tag)' <<< "$TAG_REF" >/dev/null 2>&1; then
-            if [ "$(jq -r '.object.type' <<< "$TAG_REF")" = "tag" ]; then
-              TAG_SHA=$(jq -r '.object.sha' <<< "$TAG_REF")
-              gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.message' > "$NOTES_FILE"
-            else
-              git log -1 --format=%B > "$NOTES_FILE"
-            fi
-          else
-            git log -1 --format=%B > "$NOTES_FILE"
-          fi
-          RELEASE_NOTES=$(cat "$NOTES_FILE")
-          bash scripts/publish-github-ota.sh --skip-build "$RELEASE_NOTES"
-
-      - name: Publish GitHub Release assets
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${GITHUB_TOKEN:?GITHUB_TOKEN is required to publish}"
-          NOTES_FILE="$RUNNER_TEMP/dudufix-release-notes.md"
-          bash scripts/publish-github-ota.sh --skip-build "$(cat "$NOTES_FILE")"
+        run: python3 scripts/restore-pip-ota.py publish
