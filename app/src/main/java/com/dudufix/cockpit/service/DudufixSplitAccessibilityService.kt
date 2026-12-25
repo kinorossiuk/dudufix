@@ -10,12 +10,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.dudufix.cockpit.MainActivity
+import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -350,7 +352,6 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
         return runCatching {
             val interactiveWindows = windows ?: return@runCatching null
             var focusedPkg: String? = null
-            val layeredByPkg = HashMap<String, MutableList<LayeredWindowRect>>(targetPackages.size)
             val allWindows = mutableListOf<LayeredWindowRect>()
             val observations = mutableMapOf<String, MutableList<FreeformWindowBounds>>()
             for (window in interactiveWindows) {
@@ -369,43 +370,21 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
                     if (focusedPkg == null && window.isFocused) {
                         focusedPkg = pkg
                     }
-                    val bounds = readFreeformWindowBounds(window, root, expectedByPackage?.get(pkg))
+                    val expected = expectedByPackage?.get(pkg)
+                    val bounds = readFreeformWindowBounds(window, root, expected)
                     if (bounds.raw.right <= bounds.raw.left || bounds.raw.bottom <= bounds.raw.top) continue
                     if (includeDiagnostics && pkg in targetPackages) {
                         observations.getOrPut(pkg) { mutableListOf() }.add(bounds.copy(layer = window.layer))
                     }
-                    val candidate = LayeredWindowRect(
-                        layer = window.layer,
-                        rect = bounds.selected,
-                        packageName = pkg
+                    allWindows.add(
+                        bounds.asFreeformWindow(window.layer, pkg, expected, Build.VERSION.SDK_INT, Build.DEVICE)
                     )
-                    allWindows.add(candidate)
-                    if (pkg in targetPackages) {
-                        layeredByPkg.getOrPut(pkg) { mutableListOf() }.add(
-                            candidate
-                        )
-                    }
                 } finally {
                     @Suppress("DEPRECATION")
                     root.recycle()
                 }
             }
-            val boundsByPkg = HashMap<String, FreeformWindowRect>(layeredByPkg.size)
-            for ((pkg, candidates) in layeredByPkg) {
-                val selected = selectBestLayeredWindowRect(candidates, expectedByPackage?.get(pkg), tolerancePx)
-                if (selected != null) boundsByPkg[pkg] = selected
-            }
-            val obscured = layeredByPkg.mapNotNull { (pkg, candidates) ->
-                val selected = boundsByPkg[pkg] ?: return@mapNotNull null
-                val layer = candidates.filter { it.rect == selected }.maxOf { it.layer }
-                pkg.takeIf { isFreeformPaneObscured(selected, layer, allWindows, pkg) }
-            }.toSet()
-            FreeformWindowSnapshot(
-                focusedPackage = focusedPkg,
-                visibleBoundsByPackage = boundsByPkg,
-                obscuredPackages = obscured,
-                windowBounds = observations
-            )
+            buildFreeformWindowSnapshot(focusedPkg, allWindows, targetPackages, expectedByPackage, tolerancePx, observations)
         }.getOrNull()
     }
 
@@ -560,7 +539,8 @@ internal data class FreeformWindowSnapshot(
     val focusedPackage: String?,
     val visibleBoundsByPackage: Map<String, FreeformWindowRect>,
     val obscuredPackages: Set<String> = emptySet(),
-    val windowBounds: Map<String, List<FreeformWindowBounds>> = emptyMap()
+    val windowBounds: Map<String, List<FreeformWindowBounds>> = emptyMap(),
+    val musicDialogRoot: FreeformWindowRect? = null
 )
 
 internal data class FreeformWindowBounds(
@@ -599,8 +579,86 @@ internal data class LayeredWindowRect @JvmOverloads constructor(
     val layer: Int,
     val rect: FreeformWindowRect,
     val packageName: String? = null,
-    val isApplication: Boolean = true
+    val isApplication: Boolean = true,
+    val dialogPane: FreeformWindowRect? = null
 )
+
+/**
+ * On the FYT a modal Music window can be the only accessible window for its task.
+ * WindowManager showed a 40 px surface inset and a full-height root centered in
+ * the task. During boot its touch region was also clipped vertically about the
+ * same center. Keep the measured root separate from the inferred task bounds.
+ */
+internal fun FreeformWindowBounds.asFreeformWindow(
+    layer: Int,
+    pkg: String,
+    expected: FreeformWindowRect?,
+    sdk: Int,
+    device: String
+): LayeredWindowRect {
+    if (pkg == CockpitConfig.DEFAULT_LEFT_PACKAGE && isFyt7862sAndroid10(sdk, device) &&
+        expected != null && root != null && selected != root && isCenteredMusicDialog(raw, root, expected)
+    ) {
+        return LayeredWindowRect(layer, root, pkg, dialogPane = expected)
+    }
+    return LayeredWindowRect(layer, selected, pkg)
+}
+
+private fun isCenteredMusicDialog(
+    raw: FreeformWindowRect,
+    root: FreeformWindowRect,
+    pane: FreeformWindowRect
+): Boolean {
+    if (root.top != pane.top || root.bottom != pane.bottom || root.bottom <= root.top) return false
+    val leftInset = root.left.toLong() - pane.left
+    val rightInset = pane.right.toLong() - root.right
+    // Require a symmetric inset and at least 90% of the pane width. A normal
+    // translated app window or a small confirmation dialog cannot stand in for it.
+    if (root.left >= root.right || leftInset <= 0 || rightInset <= 0 || kotlin.math.abs(leftInset - rightInset) > 1 ||
+        (root.right.toLong() - root.left) * 10 < (pane.right.toLong() - pane.left) * 9
+    ) return false
+    val surfaceInset = 40L
+    if (raw.left + surfaceInset != root.left.toLong() || raw.right + surfaceInset != root.right.toLong() ||
+        (raw.bottom.toLong() - raw.top) * 4 < root.bottom.toLong() - root.top
+    ) return false
+    val topClip = raw.top + surfaceInset - root.top
+    val bottomClip = root.bottom - (raw.bottom + surfaceInset)
+    return topClip >= 0 && bottomClip >= 0 && kotlin.math.abs(topClip - bottomClip) <= 1
+}
+
+internal fun buildFreeformWindowSnapshot(
+    focusedPackage: String?,
+    windows: List<LayeredWindowRect>,
+    targetPackages: Set<String>,
+    expectedByPackage: Map<String, FreeformWindowRect>?,
+    tolerancePx: Int = FREEFORM_LAYOUT_TOLERANCE_PX,
+    observations: Map<String, List<FreeformWindowBounds>> = emptyMap()
+): FreeformWindowSnapshot {
+    val boundsByPkg = mutableMapOf<String, FreeformWindowRect>()
+    val obscured = mutableSetOf<String>()
+    var musicDialogRoot: FreeformWindowRect? = null
+    for (pkg in targetPackages) {
+        val candidates = windows.filter { it.packageName == pkg && it.dialogPane == null }
+        val expected = expectedByPackage?.get(pkg)
+        val selected = selectBestLayeredWindowRect(candidates, expected, tolerancePx)
+        val pane: FreeformWindowRect
+        val layer: Int
+        if (selected != null) {
+            pane = selected
+            layer = candidates.filter { it.rect == selected }.maxOf { it.layer }
+        } else {
+            // Never override a visible task, even when it is misplaced or fullscreen.
+            if (expected == null) continue
+            val dialog = windows.singleOrNull { it.packageName == pkg && it.dialogPane == expected } ?: continue
+            pane = expected
+            layer = dialog.layer
+            musicDialogRoot = dialog.rect
+        }
+        boundsByPkg[pkg] = pane
+        if (isFreeformPaneObscured(pane, layer, windows, pkg)) obscured.add(pkg)
+    }
+    return FreeformWindowSnapshot(focusedPackage, boundsByPkg, obscured, observations, musicDialogRoot)
+}
 
 internal data class SystemSplitEntrySnapshot(
     val snapshot: FreeformWindowSnapshot,
@@ -615,6 +673,7 @@ internal fun isFreeformPaneObscured(
     packageName: String? = null
 ): Boolean = windows.any {
     it.layer > layer &&
+        !(it.packageName == packageName && it.dialogPane != null && rectCovers(pane, it.rect)) &&
         !isContainedSmallOwnPopup(pane, packageName, it) &&
         minOf(pane.right, it.rect.right) - maxOf(pane.left, it.rect.left) > FREEFORM_LAYOUT_TOLERANCE_PX &&
         minOf(pane.bottom, it.rect.bottom) - maxOf(pane.top, it.rect.top) > FREEFORM_LAYOUT_TOLERANCE_PX

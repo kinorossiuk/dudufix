@@ -14,8 +14,8 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.1.4-fyt7862s"
+        versionCode = 40
+        versionName = "1.1.5-fyt7862s"
         buildConfigField("boolean", "VOICE_TRIAL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -54,7 +54,7 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += "release"
             // Both editions replace the same app, including at equal versionCode.
-            versionNameSuffix = "-voice.5"
+            versionNameSuffix = "-voice.6"
             buildConfigField("boolean", "VOICE_TRIAL", "true")
         }
     }

@@ -19,7 +19,7 @@ private const val WINDOWING_MODE_FREEFORM = 5
 private const val WINDOWING_MODE_SPLIT_SCREEN_SECONDARY = 4
 internal const val FREEFORM_TOP_BAR_HEIGHT_DP = 46
 
-private fun isFyt7862sAndroid10(sdk: Int, device: String): Boolean =
+internal fun isFyt7862sAndroid10(sdk: Int, device: String): Boolean =
     sdk == 29 && device == "ums512_1h10"
 
 // On the Android 10 FYT 7862S the framework's decor_caption row uses 32dp

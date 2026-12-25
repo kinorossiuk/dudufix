@@ -701,6 +701,7 @@ object SplitScreenOrchestrator {
             if (existingRatio == null && cockpitInMultiWindow && service.triggerSplitScreen()) {
                 delay(SPLIT_EXIT_SETTLE_MILLIS)
             }
+            var rightPlacementStarted = false
             suspend fun placePair(panes: Map<String, FreeformWindowRect>): Boolean {
                 var leftNeededSeparateTask = false
                 val separateBoundsRequested = mutableListOf<FreeformWindowRect>()
@@ -714,8 +715,12 @@ object SplitScreenOrchestrator {
                             onSeparateTaskPlaced = { leftNeededSeparateTask = true })
                     },
                     placeRight = {
+                        rightPlacementStarted = true
                         val current = withContext(Dispatchers.Default) {
                             service.captureFreeformWindowSnapshot(panes.keys, panes)
+                        }
+                        current?.musicDialogRoot?.let {
+                            pipDiagnostics?.record("Music pane inferred from centered dialog: root=$it")
                         }
                         val firstPlaced = current != null &&
                             matchesFreeformPaneGeometry(current, leftPkg, panes.getValue(leftPkg))
@@ -778,7 +783,10 @@ object SplitScreenOrchestrator {
             }
             if (!pairPlaced && (finalSnapshot == null || !doesSnapshotMatchFreeformLayout(finalSnapshot, expected))) {
                 val visible = finalSnapshot
-                pipDiagnostics?.record("Pair placement mismatch: windows=${visible?.visibleBoundsByPackage}")
+                pipDiagnostics?.record("Pair placement mismatch: rightPlacementStarted=$rightPlacementStarted windows=${visible?.visibleBoundsByPackage}")
+                if (!rightPlacementStarted) {
+                    pipDiagnostics?.record("Skipped $rightPkg because the first pane was not placed: $leftPkg")
+                }
                 Log.w(TAG, "Freeform pair placement failed: expected=$expected, visible=$visible")
                 val missingApps = expected.keys.filter { packageName ->
                     visible?.visibleBoundsByPackage?.containsKey(packageName) != true
@@ -790,6 +798,8 @@ object SplitScreenOrchestrator {
                 val message = when {
                     visible?.visibleBoundsByPackage?.values?.any { spansFreeformLayout(it, layout) } == true ->
                         "헤드유닛이 앱을 전체화면으로 열어 자유창에 배치하지 못했습니다. 자유창·활동 크기 조정 설정을 확인하고, ADB 설정 직후라면 완전히 재부팅한 뒤 다시 시도하세요."
+                    !rightPlacementStarted ->
+                        "왼쪽 앱(${getAppLabel(service, leftPkg)})의 창 위치를 확인하지 못해 오른쪽 앱(${getAppLabel(service, rightPkg)}) 배치를 시작하지 못했습니다."
                     missingApps.isNotBlank() -> "앱 화면을 확인하지 못했습니다 ($missingApps)."
                     failedApps.isNotBlank() -> "자유창 배치 실패 ($failedApps)."
                     else -> "두 앱을 상단 메뉴 아래에 나란히 배치하지 못했습니다."
@@ -847,7 +857,7 @@ object SplitScreenOrchestrator {
                 service.captureFreeformWindowSnapshot(expected.keys, expected)
             }
             val focusedPackage = placedWindows?.focusedPackage
-            pipDiagnostics?.record("Top bar verified: windows=${placedWindows?.visibleBoundsByPackage}")
+            pipDiagnostics?.record("Top bar verified: windows=${placedWindows?.visibleBoundsByPackage} musicDialogRoot=${placedWindows?.musicDialogRoot}")
             retainRatio(effectiveRatio)
             _launchResult.value = SplitLaunchResult.Requested(leftPkg, rightPkg)
             lastLaunchWasSystemSplit = false
