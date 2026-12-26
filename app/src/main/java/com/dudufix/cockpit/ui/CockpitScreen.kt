@@ -156,7 +156,8 @@ fun CockpitScreen(
                         height = telemetryHeight,
                         nowText = nowText,
                         weatherState = weatherState,
-                        obdState = obdState
+                        obdState = obdState,
+                        gasoline = config.gasolineEstimate
                     )
                     DiagnosticsAndSettingsPanel(
                         config = config,
@@ -211,7 +212,7 @@ fun CockpitScreen(
             textContentColor = tokens.textSecondary,
             title = { Text("DUDU OBD 연결을 해제하시겠습니까?") },
             text = {
-                Text("연결을 해제하면 우측 상단 HUD의 실시간 엔진 수온 표시가 중단됩니다.")
+                Text("수온과 전압 표시, 연비 측정이 중단됩니다. 트립 기록은 유지됩니다.")
             },
             dismissButton = {
                 OutlinedButton(
@@ -249,7 +250,8 @@ private fun CockpitTopTelemetryBar(
     height: Dp,
     nowText: String,
     weatherState: WeatherUiState,
-    obdState: ObdTelemetryState
+    obdState: ObdTelemetryState,
+    gasoline: Boolean
 ) {
     val tokens = LocalDsTokens.current
     val coolantColor = if (obdState.coolantTempC == null) tokens.textSecondary else tokens.textPrimary
@@ -302,6 +304,7 @@ private fun CockpitTopTelemetryBar(
             style = MaterialTheme.typography.titleSmall,
             color = tokens.textSecondary
         )
+        FuelTripValue(gasoline)
     }
 }
 
@@ -855,6 +858,12 @@ private fun DiagnosticsAndSettingsPanel(
             }
             SettingsCategory.OBD -> {
                 obdSettings(Modifier.fillMaxWidth())
+                FuelTripPanel(config) { gasoline, cc ->
+                    prefs.setTripCalculation(gasoline, cc)
+                    val updated = prefs.load()
+                    ObdCoolantManager.updateConfig(updated)
+                    onConfigChanged(updated)
+                }
                 SettingsDisclosure("OBD 연결·수온 테스트") {
                     Text("OBD 연결 모드", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                     FlowRow(
@@ -1403,7 +1412,7 @@ private fun DiagnosticsAndSettingsPanel(
 }
 
 @Composable
-private fun SettingsCard(
+internal fun SettingsCard(
     title: String,
     subtitle: String? = null,
     modifier: Modifier,
@@ -1466,7 +1475,7 @@ internal fun SettingsDisclosure(title: String, content: @Composable () -> Unit) 
  * the screen reader does not announce two separate controls.
  */
 @Composable
-private fun LabeledSwitchRow(
+internal fun LabeledSwitchRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit

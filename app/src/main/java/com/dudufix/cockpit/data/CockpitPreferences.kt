@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
+import com.dudufix.cockpit.domain.obd.FuelTripTotals
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -54,6 +55,8 @@ data class CockpitConfig(
     val obdAddress: String = "",
     val obdName: String = "",
     val obdMode: ObdConnectionMode = ObdConnectionMode.AUTO_BLE_THEN_SPP,
+    val gasolineEstimate: Boolean = true,
+    val engineCc: Int = 0,
     val fallbackCityKey: String = "SEOUL",
     val cachedWeatherTempC: Float? = null,
     val cachedWeatherCode: Int = -1,
@@ -135,6 +138,8 @@ class CockpitPreferences(context: Context) {
             obdAddress = stringVal(KEY_OBD_ADDR).orEmpty(),
             obdName = stringVal(KEY_OBD_NAME).orEmpty(),
             obdMode = ObdConnectionMode.entries[obdModeOrdinal],
+            gasolineEstimate = boolVal(KEY_GASOLINE_ESTIMATE, true),
+            engineCc = intVal(KEY_ENGINE_CC, 0),
             fallbackCityKey = stringVal(KEY_CITY_KEY).orEmpty().ifBlank { "SEOUL" },
             cachedWeatherTempC = cachedTemp,
             cachedWeatherCode = intVal(KEY_WEATHER_CODE, -1),
@@ -225,6 +230,33 @@ class CockpitPreferences(context: Context) {
 
     fun setObdMode(mode: ObdConnectionMode) {
         prefs.edit().putInt(KEY_OBD_MODE, mode.ordinal).apply()
+    }
+
+    internal fun setTripCalculation(gasoline: Boolean, engineCc: Int) {
+        prefs.edit()
+            .putBoolean(KEY_GASOLINE_ESTIMATE, gasoline)
+            .putInt(KEY_ENGINE_CC, engineCc)
+            .apply()
+    }
+
+    internal fun loadFuelTrip(): FuelTripTotals {
+        val all = prefs.all
+        return FuelTripTotals(
+            startedAtMillis = all[KEY_TRIP_START] as? Long ?: return FuelTripTotals(),
+            distanceKm = Double.fromBits(all[KEY_TRIP_KM] as? Long ?: return FuelTripTotals()),
+            fuelLiters = Double.fromBits(all[KEY_TRIP_LITERS] as? Long ?: return FuelTripTotals()),
+            estimated = all[KEY_TRIP_ESTIMATED] as? Boolean ?: return FuelTripTotals()
+        ).validated()
+    }
+
+    // Keep both integrals in the same edit. Float rounding on every poll can add up over a tank.
+    internal fun saveFuelTrip(trip: FuelTripTotals) {
+        prefs.edit()
+            .putLong(KEY_TRIP_START, trip.startedAtMillis)
+            .putLong(KEY_TRIP_KM, trip.distanceKm.toBits())
+            .putLong(KEY_TRIP_LITERS, trip.fuelLiters.toBits())
+            .putBoolean(KEY_TRIP_ESTIMATED, trip.estimated)
+            .apply()
     }
 
     fun setFallbackCityKey(cityKey: String) {
@@ -413,6 +445,12 @@ class CockpitPreferences(context: Context) {
     companion object {
         private val homeLock = Any()
         private const val PREFS_NAME = "dudufix_cockpit_prefs"
+        private const val KEY_GASOLINE_ESTIMATE = "trip_gasoline_estimate"
+        private const val KEY_ENGINE_CC = "trip_engine_cc"
+        private const val KEY_TRIP_START = "trip_started_at"
+        private const val KEY_TRIP_KM = "trip_distance_km_bits"
+        private const val KEY_TRIP_LITERS = "trip_fuel_liters_bits"
+        private const val KEY_TRIP_ESTIMATED = "trip_estimated"
         private const val KEY_LEFT_PKG = "left_package"
         private const val KEY_RIGHT_PKG = "right_package"
         private const val KEY_SPLIT_RATIO = "split_ratio"

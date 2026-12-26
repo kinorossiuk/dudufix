@@ -1,6 +1,7 @@
 package com.dudufix.cockpit.service
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
@@ -31,6 +34,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.dudufix.cockpit.MainActivity
 import com.dudufix.cockpit.R
@@ -42,6 +46,10 @@ import com.dudufix.cockpit.domain.obd.ObdTelemetryState
 import com.dudufix.cockpit.domain.weather.WeatherRepository
 import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
+import com.dudufix.cockpit.ui.TRIP_RESET_DONE
+import com.dudufix.cockpit.ui.TRIP_RESET_TITLE
+import com.dudufix.cockpit.ui.averageText
+import com.dudufix.cockpit.ui.resetMessage
 import com.dudufix.cockpit.ui.theme.OverlayTokenColors
 import com.dudufix.cockpit.ui.toWeatherHud
 import kotlinx.coroutines.CoroutineScope
@@ -109,6 +117,8 @@ class DudufixHudOverlayService : Service() {
     private var weatherView: TextView? = null
     private var coolantView: TextView? = null
     private var voltageView: TextView? = null
+    private var fuelTripView: TextView? = null
+    private var tripDialog: AlertDialog? = null
 
     private var clockJob: Job? = null
     private var weatherJob: Job? = null
@@ -154,6 +164,7 @@ class DudufixHudOverlayService : Service() {
     private var lastWeatherState: WeatherUiState? = null
     private var lastCoolantText: String? = null
     private var lastVoltageText: String? = null
+    private var lastFuelText: String? = null
     private var inForeground: Boolean = false
     private var locationForeground = false
     private var lastWeatherWake: Long? = null
@@ -165,6 +176,7 @@ class DudufixHudOverlayService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    tripDialog?.dismiss()
                     lastWeatherWake = null
                     SplitScreenOrchestrator.onScreenOff()
                     driftCheckJob?.cancel()
@@ -228,6 +240,7 @@ class DudufixHudOverlayService : Service() {
             ) { visible, tempHidden, dialogBlocked ->
                 visible || tempHidden || dialogBlocked
             }.collect { shouldHide ->
+                if (shouldHide) tripDialog?.dismiss()
                 hudContainer?.visibility = if (shouldHide) View.GONE else View.VISIBLE
             }
         }
@@ -452,7 +465,7 @@ class DudufixHudOverlayService : Service() {
 
         obdCollectJob?.cancel()
         obdCollectJob = scope.launch {
-            ObdCoolantManager.telemetry.collect { state ->
+            combine(ObdCoolantManager.telemetry, ObdCoolantManager.fuelTrip) { state, _ -> state }.collect { state ->
                 latestObd = state
                 updateHudTexts()
             }
@@ -524,6 +537,56 @@ class DudufixHudOverlayService : Service() {
         }
     }
 
+    // Use the overlay's own window, leaving both navigation and music tasks in place.
+    private fun confirmTripReset() {
+        if (tripDialog?.isShowing == true || !screenInteractive || !Settings.canDrawOverlays(this)) return
+        val totals = ObdCoolantManager.fuelTrip.value.totals
+        val night = latestIsNight
+        val theme = if (night) android.R.style.Theme_Material_Dialog_Alert
+            else android.R.style.Theme_Material_Light_Dialog_Alert
+        val dialog = AlertDialog.Builder(uiContext(), theme)
+            .setTitle(TRIP_RESET_TITLE)
+            .setMessage(totals.resetMessage(prefs.load().gasolineEstimate))
+            .setNegativeButton("취소", null)
+            .setPositiveButton("확인") { _, _ ->
+                ObdCoolantManager.resetFuelTrip()
+                Toast.makeText(this, TRIP_RESET_DONE, Toast.LENGTH_SHORT).show()
+            }
+            .create()
+        dialog.window?.apply {
+            setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            setBackgroundDrawable(InsetDrawable(GradientDrawable().apply {
+                setColor(if (night) OverlayTokenColors.TOP_BAR_BG_DARK else OverlayTokenColors.TOP_BAR_BG_LIGHT)
+                cornerRadius = dp(18).toFloat()
+            }, dp(16)))
+        }
+        dialog.setOnShowListener {
+            val textColor = if (night) OverlayTokenColors.TEXT_PRIMARY_DARK else OverlayTokenColors.TEXT_PRIMARY_LIGHT
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
+                minHeight = dp(52)
+                minWidth = dp(108)
+                setTextColor(textColor)
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+                minHeight = dp(52)
+                minWidth = dp(108)
+                setTextColor(Color.WHITE)
+                val shape = GradientDrawable().apply {
+                    setColor(OverlayTokenColors.ACTION_PRIMARY)
+                    cornerRadius = dp(24).toFloat()
+                }
+                background = RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), InsetDrawable(shape, dp(4)), null)
+            }
+        }
+        dialog.setOnDismissListener { if (tripDialog === dialog) tripDialog = null }
+        tripDialog = dialog
+        runCatching { dialog.show() }.onFailure {
+            tripDialog = null
+            android.util.Log.w("DudufixTrip", "Could not attach the trip reset dialog", it)
+            Toast.makeText(this, "설정의 OBD 화면에서 연비 수치를 눌러주세요.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrUpdateOverlay() {
         val cfg = cachedConfig
@@ -539,6 +602,7 @@ class DudufixHudOverlayService : Service() {
             removeHudPill()
         }
         if (hudContainer != null) {
+            if (!cfg.hudEnabled) tripDialog?.dismiss()
             telemetryGroup?.visibility = if (cfg.hudEnabled) View.VISIBLE else View.GONE
             attachOrUpdateSeamGuard()
             updateHudTexts()
@@ -587,6 +651,18 @@ class DudufixHudOverlayService : Service() {
             fontFeatureSettings = "tnum"
             setPadding(dp(10), 0, 0, 0)
         }
+        val tvTrip = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.CENTER
+            minHeight = dp(if (wantFreeformBar) FREEFORM_TOP_BAR_HEIGHT_DP else 36)
+            minWidth = dp(82)
+            maxLines = 1
+            setPadding(dp(12), 0, dp(4), 0)
+            setOnClickListener { confirmTripReset() }
+        }
+        fuelTripView = tvTrip
 
         if (wantFreeformBar) {
             val barHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP)
@@ -634,6 +710,7 @@ class DudufixHudOverlayService : Service() {
                 addView(tvWeather)
                 addView(tvCoolant)
                 addView(tvVoltage)
+                addView(tvTrip)
             }
 
             val barRoot = LinearLayout(this).apply {
@@ -720,6 +797,7 @@ class DudufixHudOverlayService : Service() {
         root.addView(tvWeather)
         root.addView(tvCoolant)
         root.addView(tvVoltage)
+        root.addView(tvTrip)
 
         val layoutType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val maxOffsetX = computeMaxHudOffsetX(resources.displayMetrics.widthPixels, dp(160))
@@ -739,7 +817,7 @@ class DudufixHudOverlayService : Service() {
         var startX = 0
         var moved = false
 
-        root.setOnTouchListener { _, event ->
+        val dragListener = View.OnTouchListener { tapped, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
@@ -768,7 +846,7 @@ class DudufixHudOverlayService : Service() {
                         prefs.setHudOffsetX(params.x)
                         cachedConfig = cachedConfig.copy(hudOffsetX = params.x)
                     } else {
-                        root.performClick()
+                        tapped.performClick()
                     }
                     true
                 }
@@ -776,6 +854,8 @@ class DudufixHudOverlayService : Service() {
                 else -> false
             }
         }
+        root.setOnTouchListener(dragListener)
+        tvTrip.setOnTouchListener(dragListener)
 
         timeView = tvTime
         weatherCityView = tvCity
@@ -807,6 +887,7 @@ class DudufixHudOverlayService : Service() {
 
         val cText = latestObd.coolantDisplayText
         val voltageText = latestObd.voltageDisplayText
+        val fuelText = ObdCoolantManager.fuelTrip.value.totals.averageText()
 
         val isFreeformBar = attachedAsFreeformBar == true
         val borderCol = when {
@@ -849,6 +930,7 @@ class DudufixHudOverlayService : Service() {
         }
         if (primaryCol != lastPrimaryCol) {
             timeView?.setTextColor(primaryCol)
+            fuelTripView?.setTextColor(primaryCol)
             weatherView?.compoundDrawableTintList = ColorStateList.valueOf(primaryCol)
             settingsBtnView?.setTextColor(primaryCol)
             relayoutBtnView?.setTextColor(primaryCol)
@@ -888,6 +970,13 @@ class DudufixHudOverlayService : Service() {
                 contentDescription = "OBD 입력 전압 $voltageText"
             }
             lastVoltageText = voltageText
+        }
+        if (fuelText != lastFuelText) {
+            fuelTripView?.apply {
+                text = fuelText
+                contentDescription = "평균연비 $fuelText, 트립 초기화"
+            }
+            lastFuelText = fuelText
         }
         if (coolantCol != lastCoolantCol) {
             coolantView?.setTextColor(coolantCol)
@@ -1059,6 +1148,7 @@ class DudufixHudOverlayService : Service() {
     }
 
     private fun removeHudPill() {
+        tripDialog?.dismiss()
         val root = hudContainer ?: return
         runCatching { windowManager?.removeView(root) }
         hudContainer = null
@@ -1073,6 +1163,7 @@ class DudufixHudOverlayService : Service() {
         weatherView = null
         coolantView = null
         voltageView = null
+        fuelTripView = null
         lastBgCol = null
         lastBorderCol = null
         lastPrimaryCol = null
@@ -1082,6 +1173,7 @@ class DudufixHudOverlayService : Service() {
         lastWeatherState = null
         lastCoolantText = null
         lastVoltageText = null
+        lastFuelText = null
     }
 
     /**

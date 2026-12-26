@@ -20,11 +20,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import com.dudufix.cockpit.data.ObdConnectionMode
+import com.dudufix.cockpit.receiver.BootAndWakeReceiver
 import com.dudufix.cockpit.service.safeRegisterReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -255,6 +257,9 @@ object ObdCoolantManager {
     private const val FIRST_PID_TIMEOUT_MILLIS = 5500L
     private const val SEARCHING_COMMAND_TIMEOUT_MILLIS = 6000L
     private const val DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS = 5500L
+    private const val TRIP_QUERY_TIMEOUT_MILLIS = 1200L
+    private const val TRIP_SAMPLE_TIMEOUT_MILLIS = 3000L
+    private const val ACTION_FYT_ACCOFF = "com.fyt.boot.ACCOFF"
 
     /** Bounds the pre-command drain so a streaming adapter cannot spin it. */
     private const val SPP_DRAIN_MAX_BYTES = 8 * 1024
@@ -287,6 +292,13 @@ object ObdCoolantManager {
     private const val MAX_RESPONSE_CHARS = 16 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var tripPrefs: CockpitPreferences
+    private val trip = FuelTripRecorder { tripPrefs.saveFuelTrip(it) }
+    internal val fuelTrip = trip.state
+
+    /** A user confirmation is the only path to a new trip. No commands go to the car. */
+    internal fun resetFuelTrip() = trip.reset(System.currentTimeMillis())
 
     private val _telemetry = MutableStateFlow(ObdTelemetryState())
     private val testCoolantTemp = MutableStateFlow<Int?>(null)
@@ -349,6 +361,29 @@ object ObdCoolantManager {
     private var pollLoopHeartbeatMillis = 0L
     private var btRecoveryJob: Job? = null
     private var sppSocket: BluetoothSocket? = null
+
+    // FYT may cut ACC before turning off the display, while the Bluetooth adapter
+    // stays powered. A screen wake alone must not undo an explicit ACC OFF.
+    private var accOff = false
+    private var displayOn = true
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_FYT_ACCOFF, Intent.ACTION_SHUTDOWN -> accOff = true
+                BootAndWakeReceiver.ACTION_FYT_ACCON,
+                BootAndWakeReceiver.ACTION_FYT_WAKEUP,
+                BootAndWakeReceiver.ACTION_QUICKBOOT_POWERON -> accOff = false
+                Intent.ACTION_SCREEN_OFF -> displayOn = false
+                Intent.ACTION_SCREEN_ON -> displayOn = true
+                else -> return
+            }
+            synchronized(this@ObdCoolantManager) {
+                trip.setVehicleAwake(displayOn && !accOff)
+                // Never carry a pending diagnostic command across an ignition cycle.
+                if (!trip.awake && pendingDiagnosis != null) resetDiagnosis()
+            }
+        }
+    }
 
     private val btStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -436,18 +471,37 @@ object ObdCoolantManager {
 
     @Synchronized
     fun updateConfig(config: CockpitConfig) {
-        val previousMode = cachedConfig?.obdMode
+        val previous = cachedConfig
         cachedConfig = config
-        applyObdSimulationTransition(previousMode, config.obdMode, _telemetry) {
+        if (previous != null && (previous.gasolineEstimate != config.gasolineEstimate ||
+                previous.engineCc != config.engineCc || previous.obdAddress != config.obdAddress)
+        ) trip.interrupt()
+        applyObdSimulationTransition(previous?.obdMode, config.obdMode, _telemetry) {
             disconnectInternal(clearTelemetry = false, resetBackoff = true)
         }
     }
 
+    @Synchronized
     fun init(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
         val ctx = context.applicationContext
         appContext = ctx
-        cachedConfig = CockpitPreferences(ctx).load()
+        tripPrefs = CockpitPreferences(ctx)
+        cachedConfig = tripPrefs.load()
+        trip.restore(tripPrefs.loadFuelTrip())
+        displayOn = ctx.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        trip.setVehicleAwake(displayOn)
+        ctx.safeRegisterReceiver(powerReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SHUTDOWN)
+        })
+        ctx.safeRegisterReceiver(powerReceiver, IntentFilter().apply {
+            addAction(ACTION_FYT_ACCOFF)
+            addAction(BootAndWakeReceiver.ACTION_FYT_ACCON)
+            addAction(BootAndWakeReceiver.ACTION_FYT_WAKEUP)
+            addAction(BootAndWakeReceiver.ACTION_QUICKBOOT_POWERON)
+        }, exported = true, broadcastPermission = "android.permission.DEVICE_POWER")
         val filter = IntentFilter(ACTION_PASSIVE_OBD_COOLANT)
         ctx.safeRegisterReceiver(passiveReceiver, filter, exported = false)
         ctx.safeRegisterReceiver(btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), exported = true)
@@ -457,6 +511,7 @@ object ObdCoolantManager {
                 val now = SystemClock.elapsedRealtime()
                 _telemetry.update { it.expireCoolant(now) }
                 synchronized(this@ObdCoolantManager) {
+                    if (!trip.awake) return@synchronized
                     val cfg = cachedConfig ?: CockpitPreferences(ctx).load().also { cachedConfig = it }
                     val hasTransport = gatt != null || sppSocket != null
                     if (shouldTriggerWatchdogReconnect(
@@ -483,6 +538,7 @@ object ObdCoolantManager {
     @Synchronized
     fun reconnectIfNeeded(context: Context, config: CockpitConfig) {
         updateConfig(config)
+        if (!trip.awake) return
         if (config.obdAddress.isBlank() || config.obdMode == ObdConnectionMode.SIMULATION) return
         val now = SystemClock.elapsedRealtime()
         _telemetry.update { it.expireCoolant(now) }
@@ -941,6 +997,7 @@ object ObdCoolantManager {
     @Synchronized
     private fun updateConnectionError(id: Long, message: String) {
         if (connectionId.get() != id) return
+        trip.interrupt()
         if (pendingDiagnosis != null || _diagnosis.value is ObdDiagnosticState.Result) resetDiagnosis()
         _telemetry.update { state ->
             if (connectionId.get() != id) state else state.copy(
@@ -966,6 +1023,44 @@ object ObdCoolantManager {
         }
     }
 
+    /** Keep the adapter single-threaded. Diagnostics have priority over optional trip PIDs. */
+    private suspend fun pollExtras(
+        id: Long,
+        reader: FuelTripPoller,
+        promptReady: Boolean,
+        send: suspend (String, Long) -> String?
+    ) {
+        val cfg: CockpitConfig
+        val ticket: Long?
+        synchronized(this) {
+            if (connectionId.get() != id || !trip.awake) return
+            cfg = cachedConfig ?: return
+            ticket = if (pendingDiagnosis != null) {
+                trip.interrupt()
+                null
+            } else trip.ticket() ?: return
+        }
+        if (ticket == null) {
+            runPendingDiagnosis(id) { send(it, DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS) }
+            return
+        }
+        if (!promptReady || cfg.obdMode == ObdConnectionMode.SIMULATION) {
+            trip.record(ticket, 0L, TripReading.Pause.INCOMPLETE)
+            return
+        }
+        val start = SystemClock.elapsedRealtime()
+        val reading = reader.read(start, cfg.gasolineEstimate, cfg.engineCc) { command ->
+            currentCoroutineContext().ensureActive()
+            val remaining = TRIP_SAMPLE_TIMEOUT_MILLIS - (SystemClock.elapsedRealtime() - start)
+            if (connectionId.get() != id || trip.ticket() != ticket || remaining <= 0L) null
+            else send(command, minOf(TRIP_QUERY_TIMEOUT_MILLIS, remaining))
+        }
+        val end = SystemClock.elapsedRealtime()
+        if (connectionId.get() != id) return
+        val fresh = end - start <= TRIP_SAMPLE_TIMEOUT_MILLIS
+        trip.record(ticket, end, if (fresh) reading else TripReading.Pause.INCOMPLETE)
+    }
+
     @SuppressLint("MissingPermission")
     @Synchronized
     private fun startBlePollingLoop(device: BluetoothDevice, id: Long, fallbackToSpp: Boolean) {
@@ -985,8 +1080,13 @@ object ObdCoolantManager {
                 var consecutiveSilentCycles = 0
                 var consecutiveWriteFailures = 0
                 var needsProtocolSearch = true
+                val tripReader = FuelTripPoller()
                 while (isActive && gattReady && connectionId.get() == id) {
                     pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
+                    if (!trip.awake) {
+                        delay(POLL_INTERVAL_MILLIS)
+                        continue
+                    }
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val coolantRaw = sendBleCommand(id, "0105\r", cmdTimeout)
                     val coolantHasPrompt = coolantRaw?.contains('>') == true
@@ -1041,7 +1141,9 @@ object ObdCoolantManager {
                             return@launch
                         }
                     }
-                    runPendingDiagnosis(id) { sendBleCommand(id, it, DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS) }
+                    pollExtras(id, tripReader, atrvRaw?.contains('>') == true && consecutiveMisses != 2) { cmd, timeout ->
+                        sendBleCommand(id, cmd, timeout)
+                    }
                     delay(POLL_INTERVAL_MILLIS)
                 }
             } catch (cancelled: CancellationException) {
@@ -1112,7 +1214,7 @@ object ObdCoolantManager {
         timeoutMillis: Long = AT_COMMAND_TIMEOUT_MILLIS
     ): String? {
         val (g, channel) = synchronized(this) {
-            if (connectionId.get() != id) return null
+            if (connectionId.get() != id || !trip.awake) return null
             (gatt ?: return null) to (uartChannel ?: return null)
         }
         val beforePrompt = synchronized(bleResponseBuffer) {
@@ -1214,6 +1316,7 @@ object ObdCoolantManager {
                         if (inStream.read() < 0) break
                         drained++
                     }
+                    if (connectionId.get() != id || !trip.awake) return ""
                     outStream.write(cmd.toByteArray(StandardCharsets.US_ASCII))
                     outStream.flush()
                     val buf = StringBuilder()
@@ -1263,17 +1366,21 @@ object ObdCoolantManager {
                 var consecutiveMisses = 0
                 var consecutiveSilentCycles = 0
                 var needsProtocolSearch = true
+                val tripReader = FuelTripPoller()
                 while (isActive && connectedSocket.isConnected && connectionId.get() == id) {
                     pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
+                    if (!trip.awake) {
+                        delay(POLL_INTERVAL_MILLIS)
+                        continue
+                    }
                     val cmdTimeout = if (needsProtocolSearch) FIRST_PID_TIMEOUT_MILLIS else AT_COMMAND_TIMEOUT_MILLIS
                     val coolantRaw = sendSpp("0105\r", cmdTimeout)
                     val coolantHasPrompt = coolantRaw.contains('>')
                     val tempC = Elm327Parser.parseCoolantTempCelsius(coolantRaw)
                     // Voltage is read every cycle with its own freshness; if 0105
                     // timed out without '>', skip ATRV so we don't abort/desync ELM327.
-                    val voltage = if (coolantHasPrompt) {
-                        Elm327Parser.parseBatteryVoltage(sendSpp("ATRV\r"))
-                    } else null
+                    val atrvRaw = if (coolantHasPrompt) sendSpp("ATRV\r") else null
+                    val voltage = atrvRaw?.let(Elm327Parser::parseBatteryVoltage)
                     if (tempC != null) {
                         consecutiveMisses = 0
                         consecutiveSilentCycles = 0
@@ -1312,7 +1419,9 @@ object ObdCoolantManager {
                             return@launch
                         }
                     }
-                    runPendingDiagnosis(id) { sendSpp(it, DIAGNOSTIC_COMMAND_TIMEOUT_MILLIS) }
+                    pollExtras(id, tripReader, atrvRaw?.contains('>') == true && consecutiveMisses != 2) { cmd, timeout ->
+                        sendSpp(cmd, timeout)
+                    }
                     delay(POLL_INTERVAL_MILLIS)
                 }
                 if (isActive) {
@@ -1366,6 +1475,7 @@ object ObdCoolantManager {
 
     @SuppressLint("MissingPermission")
     private fun closeTransportResources() {
+        trip.interrupt()
         bleTimeoutJob?.cancel()
         bleTimeoutJob = null
         resetDiagnosis()
