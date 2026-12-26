@@ -2,6 +2,61 @@ package com.dudufix.cockpit.service
 
 import com.dudufix.cockpit.data.SplitRatioPreset
 
+// On the 7862S, DUDU brought its launcher back 8.85 s after screen-on,
+// after both panes had already been placed. Only watch that short wake window.
+internal class FreeformWakeRecovery {
+    private var started: Long? = null
+    private var homeSince: Long? = null
+    private var finished = false
+
+    fun arm(now: Long): Boolean {
+        if (started?.let { now - it in 0L..WINDOW_MS } == true) return false
+        started = now
+        homeSince = null
+        finished = false
+        return true
+    }
+
+    fun sleep() {
+        started = null
+        homeSince = null
+    }
+
+    fun cancel() { finished = true }
+
+    fun shouldRestore(
+        now: Long,
+        focus: String?,
+        targets: Set<String>,
+        home: Boolean,
+        pairVisible: Boolean,
+        ready: Boolean
+    ): Boolean {
+        val elapsed = now - (started ?: return false)
+        if (finished || elapsed !in 0L..WINDOW_MS) return false
+        if (!home) homeSince = null
+        // The FYT Bluetooth EmptyActivity briefly takes focus during startup.
+        if (elapsed < 3_000L || focus.isNullOrBlank()) return false
+        if (!home && focus !in targets) {
+            cancel()
+            return false
+        }
+        if (home && homeSince == null) homeSince = now
+        if (elapsed < 10_000L) return false
+        if (pairVisible) {
+            cancel()
+            return false
+        }
+        if (!ready || (home && now - (homeSince ?: now) < 900L)) return false
+        cancel()
+        return true
+    }
+
+    private companion object {
+        const val WINDOW_MS = 18_000L
+    }
+}
+
 internal enum class FreeformPaneObservation {
     PLACED, FULLSCREEN, MISPLACED, MISSING
 }

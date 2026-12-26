@@ -9,6 +9,7 @@ import android.location.LocationManager
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,9 @@ data class WeatherUiState(
     val cityLabel: String = "서울",
     val isCached: Boolean = false,
     val isLoading: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val fromLocation: Boolean = false,
+    val retryLocation: Boolean = false
 ) {
     private val condition = WeatherCodeMapper.mapWmoCode(weatherCode)
     val conditionKo get() = condition.first
@@ -129,28 +132,40 @@ internal fun isUsableLocation(
     return true
 }
 
+internal fun cachedWeather(cfg: CockpitConfig, nowMillis: Long): WeatherUiState {
+    val cachedTemp = cfg.cachedWeatherTempC?.takeIf {
+        it.isFinite() && isWeatherCacheFresh(cfg.cachedWeatherTimestampMillis, nowMillis)
+    }
+    val fallback = WeatherCodeMapper.findPreset(cfg.fallbackCityKey).nameKo
+    // Older builds persisted the label but did not distinguish a preset from a fix.
+    val fromLocation = cfg.cachedWeatherFromLocation ?: (cfg.cachedWeatherCity != fallback)
+    return WeatherUiState(
+        tempC = cachedTemp,
+        weatherCode = if (cachedTemp != null) cfg.cachedWeatherCode else -1,
+        isDay = cfg.cachedWeatherIsDay,
+        cityLabel = if (cachedTemp != null) cfg.cachedWeatherCity else fallback,
+        isCached = cachedTemp != null,
+        fromLocation = cachedTemp != null && fromLocation
+    )
+}
+
+internal fun WeatherUiState.whileWaitingForLocation(): WeatherUiState? =
+    takeIf { it.isCached && it.fromLocation }?.copy(retryLocation = true)
+
 class WeatherRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = CockpitPreferences(appContext)
 
-    fun loadCachedState(nowMillis: Long = System.currentTimeMillis()): WeatherUiState {
-        val cfg = prefs.load()
-        val cachedTemp = cfg.cachedWeatherTempC?.takeIf {
-            it.isFinite() && isWeatherCacheFresh(cfg.cachedWeatherTimestampMillis, nowMillis)
-        }
-        val fallbackCity = WeatherCodeMapper.findPreset(cfg.fallbackCityKey).nameKo
-        return WeatherUiState(
-            tempC = cachedTemp,
-            weatherCode = if (cachedTemp != null) cfg.cachedWeatherCode else -1,
-            isDay = cfg.cachedWeatherIsDay,
-            cityLabel = if (cachedTemp != null) cfg.cachedWeatherCity else fallbackCity,
-            isCached = cachedTemp != null
-        )
-    }
+    fun loadCachedState(nowMillis: Long = System.currentTimeMillis()): WeatherUiState =
+        cachedWeather(prefs.load(), nowMillis)
 
     suspend fun fetchCurrentWeather(fallbackCityKey: String): WeatherUiState = withContext(Dispatchers.IO) {
         val preset = WeatherCodeMapper.findPreset(fallbackCityKey)
         val location = resolveBestLocation()
+        val awaitingFix = location == null && hasLocationPermission(appContext)
+        if (awaitingFix) {
+            loadCachedState().whileWaitingForLocation()?.let { return@withContext it }
+        }
         val lat = location?.latitude ?: preset.lat
         val lon = location?.longitude ?: preset.lon
         val cityLabel = if (location == null) preset.nameKo else {
@@ -191,7 +206,10 @@ class WeatherRepository(context: Context) {
                 }
                 out.toString(Charsets.UTF_8.name())
             }
-            WeatherCodeMapper.parseOpenMeteoResponse(body, cityLabel)
+            WeatherCodeMapper.parseOpenMeteoResponse(body, cityLabel)?.copy(
+                fromLocation = location != null,
+                retryLocation = awaitingFix || (location != null && System.currentTimeMillis() - location.time > RECENT_FIX_MILLIS)
+            )
                 ?: throw IllegalStateException("날씨 JSON 파싱 실패")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -209,7 +227,8 @@ class WeatherRepository(context: Context) {
 
     fun saveFreshState(state: WeatherUiState) {
         require(!state.isCached && state.errorMessage == null && state.tempC?.isFinite() == true)
-        prefs.saveWeatherCache(requireNotNull(state.tempC), state.weatherCode, state.cityLabel, state.isDay, System.currentTimeMillis())
+        prefs.saveWeatherCache(requireNotNull(state.tempC), state.weatherCode, state.cityLabel,
+            state.isDay, System.currentTimeMillis(), state.fromLocation)
     }
 
     @SuppressLint("MissingPermission")

@@ -59,7 +59,8 @@ data class CockpitConfig(
     val cachedWeatherCode: Int = -1,
     val cachedWeatherIsDay: Boolean = true,
     val cachedWeatherCity: String = "서울",
-    val cachedWeatherTimestampMillis: Long = 0L
+    val cachedWeatherTimestampMillis: Long = 0L,
+    val cachedWeatherFromLocation: Boolean? = null
 ) {
     companion object {
         const val DEFAULT_LEFT_PACKAGE = "com.google.android.apps.youtube.music"
@@ -139,7 +140,8 @@ class CockpitPreferences(context: Context) {
             cachedWeatherCode = intVal(KEY_WEATHER_CODE, -1),
             cachedWeatherIsDay = boolVal(KEY_WEATHER_IS_DAY, true),
             cachedWeatherCity = stringVal(KEY_WEATHER_CITY).orEmpty().ifBlank { "서울" },
-            cachedWeatherTimestampMillis = longVal(KEY_WEATHER_TS, 0L)
+            cachedWeatherTimestampMillis = longVal(KEY_WEATHER_TS, 0L),
+            cachedWeatherFromLocation = all[KEY_WEATHER_FROM_LOCATION] as? Boolean
         )
     }
 
@@ -226,7 +228,9 @@ class CockpitPreferences(context: Context) {
     }
 
     fun setFallbackCityKey(cityKey: String) {
-        prefs.edit().putString(KEY_CITY_KEY, cityKey).apply()
+        // An explicit selection takes effect immediately if there is no fix.
+        prefs.edit().putString(KEY_CITY_KEY, cityKey)
+            .putBoolean(KEY_WEATHER_FROM_LOCATION, false).apply()
     }
 
     fun isVoiceWakeEnabled(): Boolean = prefs.getBoolean(KEY_VOICE_WAKE, false)
@@ -270,13 +274,16 @@ class CockpitPreferences(context: Context) {
         }
     }
 
-    fun saveWeatherCache(tempC: Float, code: Int, city: String, isDay: Boolean, timestampMillis: Long) {
+    fun saveWeatherCache(
+        tempC: Float, code: Int, city: String, isDay: Boolean, timestampMillis: Long, fromLocation: Boolean
+    ) {
         if (!tempC.isFinite()) return
         prefs.edit()
             .putFloat(KEY_WEATHER_TEMP, tempC)
             .putInt(KEY_WEATHER_CODE, code)
             .putBoolean(KEY_WEATHER_IS_DAY, isDay)
             .putString(KEY_WEATHER_CITY, city)
+            .putBoolean(KEY_WEATHER_FROM_LOCATION, fromLocation)
             .putLong(KEY_WEATHER_TS, timestampMillis)
             .apply()
     }
@@ -433,6 +440,7 @@ class CockpitPreferences(context: Context) {
         private const val KEY_WEATHER_IS_DAY = "weather_is_day"
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_WEATHER_TS = "weather_ts"
+        private const val KEY_WEATHER_FROM_LOCATION = "weather_from_location"
         private const val KEY_OTA_URL = "ota_manifest_url"
         private const val KEY_OTA_REINSTALL_VERSION = "ota_reinstall_version"
         private const val KEY_OTA_REINSTALL_INSTALLED = "ota_reinstall_installed_version"

@@ -38,6 +38,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     private val systemWakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_OFF) SplitScreenOrchestrator.onScreenOff()
             if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
                 BootAndWakeReceiver.onFytWake(applicationContext)
             }
@@ -181,6 +182,7 @@ class DudufixSplitAccessibilityService : AccessibilityService() {
     private fun registerWakeReceivers() {
         if (wakeReceiversRegistered) return
         val systemFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }

@@ -37,7 +37,8 @@ class BootAndWakeReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED
 
         if (action == Intent.ACTION_BOOT_COMPLETED) scheduleAccessibilityRecovery(ctx)
-        if (isBoot) restoreCockpit(ctx, isBoot = true, restoreHud = true)
+        if (isBoot) restoreCockpit(ctx, isBoot = true, restoreHud = true,
+            coldBoot = action == Intent.ACTION_BOOT_COMPLETED)
     }
 
     private fun scheduleAccessibilityRecovery(context: Context) {
@@ -65,7 +66,7 @@ class BootAndWakeReceiver : BroadcastReceiver() {
             val ctx = context?.applicationContext ?: return
             val action = intent?.action ?: return
             if (action == ACTION_QUICKBOOT_POWERON || action == ACTION_FYT_WAKEUP || action == ACTION_FYT_ACCON) {
-                restoreCockpit(ctx, isBoot = action == ACTION_QUICKBOOT_POWERON, restoreHud = true)
+                restoreCockpit(ctx, isBoot = false, restoreHud = true)
             }
         }
     }
@@ -84,7 +85,9 @@ class BootAndWakeReceiver : BroadcastReceiver() {
             restoreCockpit(context.applicationContext, isBoot = false, restoreHud = true)
         }
 
-        private fun restoreCockpit(context: Context, isBoot: Boolean, restoreHud: Boolean) {
+        private fun restoreCockpit(
+            context: Context, isBoot: Boolean, restoreHud: Boolean, coldBoot: Boolean = false
+        ) {
             val cfg = CockpitPreferences(context).load()
             if (isBoot) {
                 // A reboot or package replacement ends any OTA permission or
@@ -114,20 +117,20 @@ class BootAndWakeReceiver : BroadcastReceiver() {
                 DudufixSplitAccessibilityService.currentInstance() != null
             if (canStartVoiceWake) VoiceWakeService.startIfEnabled(context)
 
+            if (!isBoot) DudufixHudOverlayService.refreshAfterWake()
             val autoLaunch = if (isBoot) cfg.autoLaunchOnBoot else cfg.autoLaunchOnWake
             if (autoLaunch) {
-                // Not a drift recovery: the launcher can briefly take focus
-                // before the two apps appear on ignition/wake, and this launch
-                // must not be canceled by that focus change.
-                // forceResize is required: after sleep Android may keep the
-                // old freeform window size, and without it the close-and-
-                // reopen fallback is skipped so the pair stays misplaced.
+                // SCREEN_ON, USER_PRESENT and ACCON can describe a single resume.
+                if (!isBoot && cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP &&
+                    !SplitScreenOrchestrator.beginFreeformWake()
+                ) return
                 SplitScreenOrchestrator.launchDualSplit(
                     context,
                     waitForBootBinding = isBoot,
                     automatic = true,
                     forceResize = true,
-                    queueIfBusy = true
+                    queueIfBusy = true,
+                    coldBoot = coldBoot
                 )
             }
         }

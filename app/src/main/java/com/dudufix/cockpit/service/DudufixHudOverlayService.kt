@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -154,6 +155,8 @@ class DudufixHudOverlayService : Service() {
     private var lastCoolantText: String? = null
     private var lastVoltageText: String? = null
     private var inForeground: Boolean = false
+    private var locationForeground = false
+    private var lastWeatherWake: Long? = null
     private var lastStartId: Int = 0
     private var keepAliveForWeatherRefresh: Boolean = false
 
@@ -162,6 +165,8 @@ class DudufixHudOverlayService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    lastWeatherWake = null
+                    SplitScreenOrchestrator.onScreenOff()
                     driftCheckJob?.cancel()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
@@ -322,6 +327,12 @@ class DudufixHudOverlayService : Service() {
         val snapshot = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(targetPackages, expectedMap)
         } ?: return
+        if (cfg.autoLaunchOnWake && screenInteractive &&
+            SplitScreenOrchestrator.restoreMissingWakePanes(
+                applicationContext, snapshot, expectedMap,
+                snapshot.focusedPackage in homePackages && snapshot.focusedPackage != packageName
+            )
+        ) return
 
         // Focus outside the pair (home or another app) means the driver left
         // PIP. End the session and stop any automatic recovery that is still
@@ -462,6 +473,7 @@ class DudufixHudOverlayService : Service() {
         keepAliveForWeatherRefresh = stopIfIdleAfterFirstFetch
         weatherJob = scope.launch {
             var firstIteration = true
+            var retries = 0
             while (isActive) {
                 // The one-shot refresh after a permission grant must still run
                 // with the screen off; the periodic refresh can wait.
@@ -480,7 +492,10 @@ class DudufixHudOverlayService : Service() {
                     return@launch
                 }
                 firstIteration = false
-                delay(WEATHER_REFRESH_MILLIS)
+                val retry = latestWeather.retryLocation || latestWeather.errorMessage != null
+                val next = if (retry) WEATHER_RETRY_MILLIS.getOrNull(retries) else null
+                retries = if (next == null) 0 else retries + 1
+                delay(next ?: WEATHER_REFRESH_MILLIS)
             }
         }
     }
@@ -1095,8 +1110,26 @@ class DudufixHudOverlayService : Service() {
     }
 
     private fun ensureForeground() {
-        if (inForeground) return
-        startForeground(NOTIFICATION_ID, buildNotification())
+        val useLocation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            WeatherRepository.hasLocationPermission(this) &&
+            (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q || cockpitVisible.value || locationForeground)
+        if (inForeground && useLocation == locationForeground) return
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hud = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            val type = if (useLocation) hud or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else hud
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+                locationForeground = useLocation
+            } catch (e: SecurityException) {
+                if (!useLocation) throw e
+                // A while-in-use grant can expire between permission check and promotion.
+                startForeground(NOTIFICATION_ID, notification, hud)
+                locationForeground = false
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
         inForeground = true
         _foregroundReady.value = true
     }
@@ -1166,6 +1199,7 @@ class DudufixHudOverlayService : Service() {
         private const val CHANNEL_ID = "dudufix_hud_channel"
         private const val NOTIFICATION_ID = 7862
         private const val WEATHER_REFRESH_MILLIS = 15 * 60 * 1000L
+        private val WEATHER_RETRY_MILLIS = longArrayOf(15_000L, 45_000L, 90_000L)
         private const val CLOCK_TICK_MILLIS = 1000L
         private const val SCREEN_OFF_CLOCK_TICK_MILLIS = 30 * 1000L
         private const val SCREEN_OFF_WEATHER_TICK_MILLIS = 60 * 1000L
@@ -1197,6 +1231,17 @@ class DudufixHudOverlayService : Service() {
         }
 
         internal fun isCockpitVisible(): Boolean = cockpitVisible.value
+
+        internal fun refreshAfterWake() {
+            activeInstance?.run {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (lastWeatherWake?.let { now - it < 15_000L } == true) return
+                if (getSystemService(PowerManager::class.java)?.isInteractive == false) return
+                screenInteractive = true
+                lastWeatherWake = now
+                if (!keepAliveForWeatherRefresh) restartWeatherLoop()
+            }
+        }
 
         fun setTopBarTemporarilyHidden(hidden: Boolean) {
             temporarilyHidden.value = hidden

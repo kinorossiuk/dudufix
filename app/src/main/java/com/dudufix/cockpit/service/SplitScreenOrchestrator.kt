@@ -58,6 +58,8 @@ internal class SplitLaunchGate(private val automaticCooldownMillis: Long) {
 
     fun isLaunching(): Boolean = launching
 
+    fun canStartAutomatic(now: Long): Boolean = !launching && now >= nextAutomaticLaunchMillis
+
     fun finish(now: Long) {
         launching = false
         nextAutomaticLaunchMillis = now + automaticCooldownMillis
@@ -100,6 +102,33 @@ object SplitScreenOrchestrator {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val launchGate = SplitLaunchGate(4000L)
+    private val wakeRecovery = FreeformWakeRecovery()
+
+    internal fun beginFreeformWake(): Boolean = wakeRecovery.arm(SystemClock.elapsedRealtime())
+
+    internal fun onScreenOff() {
+        wakeRecovery.sleep()
+        if (pendingWakeLaunch?.automatic == true) {
+            pendingWakeLaunch = null
+            pendingWakeContext = null
+        }
+        if (currentLaunchWakeLike || currentLaunchCancellable) launchJob?.cancel()
+    }
+
+    internal fun restoreMissingWakePanes(
+        context: Context, snapshot: FreeformWindowSnapshot,
+        expected: Map<String, FreeformWindowRect>, home: Boolean
+    ): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!wakeRecovery.shouldRestore(
+                now, snapshot.focusedPackage, expected.keys, home,
+                doesSnapshotMatchFreeformLayout(snapshot, expected), launchGate.canStartAutomatic(now)
+            )
+        ) return false
+        Log.i(TAG, "Restoring missing panes after wake: home=$home visible=${snapshot.visibleBoundsByPackage.keys}")
+        launchDualSplit(context, automatic = true, forceResize = true, queueIfBusy = true)
+        return true
+    }
 
     @Volatile
     private var cockpitInMultiWindow: Boolean = false
@@ -338,9 +367,11 @@ object SplitScreenOrchestrator {
         forceResize: Boolean = false,
         cancellableRecovery: Boolean = false,
         queueIfBusy: Boolean = false,
-        preferExistingFreeform: Boolean = automatic
+        preferExistingFreeform: Boolean = automatic,
+        coldBoot: Boolean = false
     ) {
         val appContext = context.applicationContext
+        if (!automatic && !preferExistingFreeform) wakeRecovery.cancel()
         if (launchGate.isLaunching()) {
             if (!automatic && currentLaunchCancellable && launchJob?.isActive == true) {
                 pipDiagnostics?.record("Manual request supersedes active drift recovery")
@@ -377,7 +408,8 @@ object SplitScreenOrchestrator {
                         automatic = automatic,
                         forceResize = forceResize,
                         cancellableRecovery = cancellableRecovery,
-                        preferExistingFreeform = preferExistingFreeform
+                        preferExistingFreeform = preferExistingFreeform,
+                        coldBoot = coldBoot
                     )
                 )
                 pendingWakeContext = appContext
@@ -401,7 +433,7 @@ object SplitScreenOrchestrator {
                     "Launch automatic=$automatic boot=$waitForBootBinding " +
                         "wake=$queueIfBusy recovery=$cancellableRecovery forceResize=$forceResize preferExisting=$preferExistingFreeform"
                 )
-                requestDualSplit(appContext, waitForBootBinding, forceResize, preferExistingFreeform)
+                requestDualSplit(appContext, waitForBootBinding, forceResize, preferExistingFreeform, coldBoot)
             } catch (cancelled: CancellationException) {
                 wasCancelled = true
                 throw cancelled
@@ -423,7 +455,7 @@ object SplitScreenOrchestrator {
                 pendingWakeContext = null
                 // A queued wake launch continues this work immediately, so it
                 // must not be blocked by the automatic cooldown.
-                if (canceled || queued != null) {
+                if (wasCancelled || canceled || queued != null) {
                     launchGate.abort()
                 } else {
                     launchGate.finish(SystemClock.elapsedRealtime())
@@ -445,7 +477,8 @@ object SplitScreenOrchestrator {
                         forceResize = queued.forceResize,
                         cancellableRecovery = queued.cancellableRecovery,
                         queueIfBusy = queued.automatic && queued.cancellableRecovery.not(),
-                        preferExistingFreeform = queued.preferExistingFreeform
+                        preferExistingFreeform = queued.preferExistingFreeform,
+                        coldBoot = queued.coldBoot
                     )
                 }
             }
@@ -457,7 +490,8 @@ object SplitScreenOrchestrator {
         context: Context,
         waitForBootBinding: Boolean,
         forceResize: Boolean,
-        preferExistingFreeform: Boolean
+        preferExistingFreeform: Boolean,
+        coldBoot: Boolean
     ) {
         val appCtx = context.applicationContext
         // Any new launch starts from scratch; recovery is re-armed only after
@@ -521,7 +555,7 @@ object SplitScreenOrchestrator {
         }
 
         if (cfg.pipLaunchMode == PipLaunchMode.FREEFORM_PIP) {
-            launchFreeformDualPip(service, cfg, leftPkg, rightPkg, forceResize, preferExistingFreeform)
+            launchFreeformDualPip(service, cfg, leftPkg, rightPkg, forceResize, preferExistingFreeform, coldBoot)
         } else {
             retainedLayout = null
             launchSystemSplit(service, cfg, leftPkg, rightPkg)
@@ -612,7 +646,8 @@ object SplitScreenOrchestrator {
         leftPkg: String,
         rightPkg: String,
         forceResize: Boolean,
-        preferExisting: Boolean
+        preferExisting: Boolean,
+        coldBoot: Boolean
     ) {
         val leftIntent = freeformLaunchIntent(service, leftPkg)
         val rightIntent = freeformLaunchIntent(service, rightPkg)
@@ -680,7 +715,9 @@ object SplitScreenOrchestrator {
         val priorPanes = existingRatio?.let { existingSnapshots[it]?.visibleBoundsByPackage }.orEmpty()
         pipDiagnostics?.record("Existing ratio=$existingRatio chrome=$chromeByRatio trusted=$trustedRatio effective=$effectiveRatio preferExisting=$preferExisting")
         val naverPackage = CockpitConfig.DEFAULT_RIGHT_PACKAGE
-        val naverEntry = if (naverPackage in expected) naverMapMainIntent(service) else null
+        // A hidden task can still be navigating. VIEW nmap://map resets it to
+        // the map search screen, including when sent from the relayout button.
+        val naverEntry = if (coldBoot && naverPackage in expected) naverMapMainIntent(service) else null
         val naverEntryResolved = naverEntry?.resolveActivity(service.packageManager) != null
         val initialWindows = withContext(Dispatchers.Default) {
             service.captureFreeformWindowSnapshot(expected.keys, expected)?.visibleBoundsByPackage.orEmpty()
@@ -932,7 +969,8 @@ object SplitScreenOrchestrator {
         ) {
             classify(snapshot()) == FreeformPaneObservation.PLACED
         }
-        val separateCandidate = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+        val preserveMapTask = packageName == CockpitConfig.DEFAULT_RIGHT_PACKAGE && mapEntry == null
+        val separateCandidate = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q && !preserveMapTask) {
             listOfNotNull(initialIntent, if (initialIntent === launcher) mapEntry else launcher)
                 .distinctBy { it.resolveActivity(service.packageManager) }
                 .firstOrNull { canLaunchSeparateTask(service, it) }
@@ -1792,7 +1830,8 @@ internal data class PendingWakeLaunch(
     val automatic: Boolean,
     val forceResize: Boolean,
     val cancellableRecovery: Boolean,
-    val preferExistingFreeform: Boolean = automatic
+    val preferExistingFreeform: Boolean = automatic,
+    val coldBoot: Boolean = false
 )
 
 /**
@@ -1812,7 +1851,8 @@ internal fun mergePendingWakeLaunch(
         automatic = existing.automatic && incoming.automatic,
         forceResize = existing.forceResize || incoming.forceResize,
         cancellableRecovery = existing.cancellableRecovery && incoming.cancellableRecovery,
-        preferExistingFreeform = existing.preferExistingFreeform && incoming.preferExistingFreeform
+        preferExistingFreeform = existing.preferExistingFreeform && incoming.preferExistingFreeform,
+        coldBoot = existing.coldBoot && incoming.coldBoot
     )
 }
 
