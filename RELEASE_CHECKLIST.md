@@ -43,6 +43,15 @@
 - [x] 복귀와 재복구의 `ActivityTaskManager START` 기록이 모두 네이버지도 `MAIN/LAUNCHER`였다. 작업 번호, 프로세스와 액티비티가 유지됐다. Android 10의 [새 인텐트 기록 호출](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/services/core/java/com/android/server/wm/ActivityStarter.java#L2341-L2350)은 [기존 액티비티의 인텐트](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/services/core/java/com/android/server/wm/ActivityStack.java#L5013-L5022)를 기록하므로 `am_new_intent`의 `VIEW`만으로 새 지도 링크 요청 횟수를 세지 않는다.
 - [x] [회귀 테스트](app/src/test/java/com/dudufix/cockpit/StandbyRecoveryTest.kt)로 복귀 신호 중복, 잠깐 나타난 홈, 다른 앱으로 전환, 재절전, 지도 실행 대기열, 위치 수신 지연과 기록 만료를 확인했다.
 
+## 1.1.6 공개 OTA 및 Android 14 에뮬레이터 확인
+
+- [x] [릴리스 빌드](https://github.com/kinorossiuk/dudufix/actions/runs/51883183757)가 커밋 `cb8d07c`에서 성공했다. [공개 릴리스](https://github.com/kinorossiuk/dudufix/releases/tag/v1.1.6-fyt7862s)의 APK 세 개와 매니페스트 네 개를 `releases/latest/download`에서 받아 HTTP 200, 크기와 SHA-256을 확인했다. 세 APK 모두 빌드 41로 Android 10에서 사용할 기존 서명과 일치했다.
+- [x] 로컬에서 Debug 248건, Stable 248건, Voice 257건, 진단판용 호환판 249건의 단위 테스트가 통과했다. 네 빌드 모두 Lint 오류 0건, 경고 각 5건이었다. 1.1.0에서 저장한 설정 조합 256개를 배포판 세 종류가 모두 읽었다.
+- [x] 태그를 새 폴더에서 빌드한 Voice APK와 GitHub 공개 APK를 풀어 135개 파일의 내용이 같은지 확인했다. 실차에 먼저 설치한 로컬 빌드는 공개판과 APK 해시가 다르다. 두 빌드의 실행 코드를 대조한 결과 차이는 설정·진단 화면의 클래스 다섯 개에 한정됐다. 절전 복귀, 지도 배치, HUD와 날씨 처리 코드는 같았다.
+- [x] 에뮬레이터의 1.1.0 진단판에서 **업데이트 확인 → 다운로드 및 설치**를 눌렀다. 설치 권한을 허용하고 **내려받은 APK 설치하기**로 업데이트했다. 설치 후 **앱 업데이트 · Stable**에서 최신 버전을 확인하고 Voice와 Stable을 왕복했다. 앱 ID, 최초 설치 시각, 35:65 비율, 주행 HUD와 자동 실행 설정이 유지됐다.
+- [x] 위치 권한이 없는 상태로 HUD를 시작한 뒤 앱 사용 중 위치 권한을 허용했다. 위치 수신을 끄고 앱을 종료한 뒤 다시 열어도 이전 지역이 별표와 함께 남았다. 위치를 다시 켜자 자동 재시도로 새 지역을 받았다.
+- [x] 별도로 Voice 1.1.5-voice.6에서 모의 위치를 수신한 뒤 기기 위치를 끄고 공식 OTA로 1.1.6-voice.7을 설치했다. 직전 지역을 유지하고 약 15초 뒤 자동으로 위치를 다시 요청했다. 다른 지역으로 위치를 바꾸자 별표가 사라졌다. 설치된 APK의 SHA-256이 공개 Voice 파일과 같았다.
+
 ## 남은 실기기 확인 항목
 
 - [ ] 정차 중 실제 키 OFF와 ON으로 절전 복귀한 뒤 두 앱이 유지되고 네이버지도의 진행 중인 경로 안내가 계속되는지
