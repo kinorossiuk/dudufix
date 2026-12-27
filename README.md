@@ -323,6 +323,8 @@ Android 10 기반 7862S에서 확인한 조합입니다. DUDU의 전역 테마�
 
 | 환경 | 확인한 내용 |
 |---|---|
+| [1.1.9 공개 OTA](https://github.com/kinorossiuk/dudufix/actions/runs/52045073174) | 최신 다운로드 주소 7개가 모두 HTTP 200으로 응답했습니다. 세 APK의 빌드 44, 공식 서명과 SHA-256을 확인했습니다. |
+| [Android 14 공개판 설치와 전환](RELEASE_CHECKLIST.md#119-공개-ota-확인) | Voice 1.1.8에서 앱 내 OTA로 업데이트해 모의 트립의 거리·연료량·시작 시각이 유지되는지 확인했습니다. 주유 보정 후 Stable과 Voice를 왕복하고 앱을 다시 열어도 보정값이 유지됐습니다. |
 | [Android 10 주유 보정과 ECO · 1.1.9](RELEASE_CHECKLIST.md#119-연비와-eco) | 모의 신호로 GPS 거리 보조, ECO와 일반 표시, 보정 검토와 새 트립 시작, 재시작 후 기록 유지를 확인했습니다. |
 | [1.1.8 공개 OTA](https://github.com/kinorossiuk/dudufix/actions/runs/52034996881) | 최신 다운로드 주소로 APK 3개와 안내 파일 4개를 모두 받았습니다(HTTP 200). APK 3개의 공식 서명과 빌드 43, 파일 크기와 SHA-256을 확인했습니다. |
 | [Android 14 공개판 설치와 전환](RELEASE_CHECKLIST.md#118-공개-ota-확인) | 앱에서 Voice 1.1.7을 업데이트한 뒤 Voice → Stable → Voice로 전환했습니다. PIP 자동 실행, HUD, 호출 대기와 기존 호출 이력이 유지됐습니다. 두 버전 모두 “픽스야”로 음량을 조회했고, Voice에서는 Android 홈 화면 위에 입력 신호와 결과가 표시됐습니다. |
