@@ -767,7 +767,7 @@
   const wakeWordResponse = document.getElementById("wake-word-response");
   const wakeToggle = document.getElementById("voice-wake-toggle");
   const voiceTestBtn = document.getElementById("voice-test-btn");
-  const wakeWord = /^(?:재미\s*나이|제미\s*나이)[\s,，>.!?。！？]*/;
+  const wakeWord = /^(?:픽\s*[스쓰]\s*야)[\s,，>.!?。！？]*/;
   const volumeStep = 10;
   const naverMapPackage = "com.nhn.android.nmap";
   const googleMapPackage = "com.google.android.apps.maps";
@@ -776,16 +776,36 @@
   let previewMusicVolume = 40;
   let previewHomeCoordinates = null;
   let wakeTimer = null;
+  let resumePreview = false;
+  const voiceUsage = [];
+  const frequentCommands = document.getElementById("frequent-commands");
+
+  function rememberVoiceAction(label) {
+    if (!wakeToggle.checked) return;
+    voiceUsage.unshift(label);
+    if (voiceUsage.length > 50) voiceUsage.pop();
+    const counts = new Map();
+    for (const action of voiceUsage) counts.set(action, (counts.get(action) || 0) + 1);
+    const items = Array.from(counts).filter(([, n]) => n >= 2)
+      .sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([name, n]) => name + " " + n + "회");
+    frequentCommands.textContent = items.length ? "자주 쓰는 명령어　" + items.join(" · ") : "";
+  }
+
   function closeWakeWindow() {
     if (wakeTimer !== null) clearTimeout(wakeTimer);
     wakeTimer = null;
+    if (resumePreview) setPlayback(true);
+    resumePreview = false;
+    wakeWordResponse.classList.remove("listening");
+    wakeWordInput.placeholder = wakeToggle.checked ? "픽스야" : "미디어 볼륨";
   }
 
   wakeToggle.addEventListener("change", function () {
     closeWakeWindow();
     voiceTestBtn.hidden = wakeToggle.checked;
     wakeWordForm.hidden = !wakeToggle.checked;
-    wakeWordResponse.textContent = wakeToggle.checked ? "‘재미나이’ 호출 대기 중" : "";
+    wakeWordResponse.textContent = wakeToggle.checked ? "픽스야 대기 중" : "";
   });
 
   voiceTestBtn.addEventListener("click", function () {
@@ -823,6 +843,7 @@
     const value = level ? parseKoreanVolume(level[1]) : null;
     if (value !== null) {
       if (value < 0 || value > 100) return "볼륨을 0%에서 100% 사이로 입력해 주세요.";
+      rememberVoiceAction("볼륨 설정");
       previewMusicVolume = value;
       return "음악 볼륨을 " + previewMusicVolume + "%로 설정했습니다.";
     }
@@ -831,7 +852,12 @@
     if (/^(?:올려|높여|키워)(?:줘|주세요)?$/.test(request)) step = volumeStep;
     else if (/^(?:내려|낮춰|줄여)(?:줘|주세요)?$/.test(request)) step = -volumeStep;
 
-    if (step === 0) return request ? null : "현재 음악 볼륨은 " + previewMusicVolume + "%입니다.";
+    if (step === 0) {
+      if (request) return null;
+      rememberVoiceAction("미디어 볼륨");
+      return "현재 음악 볼륨은 " + previewMusicVolume + "%입니다.";
+    }
+    rememberVoiceAction(step > 0 ? "볼륨 올려" : "볼륨 내려");
     const next = Math.max(0, Math.min(100, previewMusicVolume + step));
     if (next === previewMusicVolume) return "음악 볼륨은 이미 " + next + "%입니다.";
     previewMusicVolume = next;
@@ -862,20 +888,24 @@
     const mapName = map === googleMapPackage ? "Google 지도" : "네이버지도";
     simMapDestination.textContent = "집(예시)";
     simMapRouteStatus.textContent = "길안내 미리보기";
+    rememberVoiceAction("집으로 길 찾기");
     return mapName + "에서 집으로 가는 길안내를 미리 보여드릴게요.";
   }
 
   function handleMusicCommand(command) {
     if (/^(?:(?:음악|노래)(?:을|를)?)?(?:재생|틀어|계속재생)(?:해줘|해주세요|줘|주세요)?$/.test(command)) {
+      rememberVoiceAction("음악 재생");
       setPlayback(true);
       return "음악을 재생합니다.";
     }
     if (/^(?:(?:음악|노래)(?:을|를)?)?(?:일시정지|정지|멈춰)(?:해줘|해주세요|줘|주세요)?$/.test(command)) {
+      rememberVoiceAction("일시정지");
       setPlayback(false);
       return "음악을 일시정지했습니다.";
     }
     const track = command.match(/^(다음|이전)곡(?:으로)?(?:(?:넘겨|틀어|재생)(?:해줘|해주세요|줘|주세요)?)?$/);
     if (!track) return null;
+    rememberVoiceAction(track[1] + " 곡");
     skipTrack(track[1] === "다음" ? 1 : -1);
     return tracks[trackIndex].title + (isPlaying ? " 곡을 재생합니다." : " 곡으로 이동했습니다.");
   }
@@ -900,17 +930,23 @@
     const isWake = text.length > 0 && command.length === 0;
     const wakeEnabled = wakeToggle.checked;
     let response;
-    if (isWake) {
+    if (isWake && wakeTimer !== null) {
+      closeWakeWindow();
+      response = "호출어 다음에는 명령만 말해 주세요.";
+    } else if (isWake) {
       if (wakeEnabled) {
-        closeWakeWindow();
+        resumePreview = isPlaying;
+        if (resumePreview) setPlayback(false);
+        wakeWordResponse.classList.add("listening");
+        wakeWordInput.placeholder = "미디어 볼륨";
         wakeTimer = setTimeout(function () {
-          wakeTimer = null;
-          wakeWordResponse.textContent = "명령을 듣지 못했습니다. · 호출 대기 중";
+          closeWakeWindow();
+          wakeWordResponse.textContent = "명령을 듣지 못했어요. 다시 불러 주세요.";
         }, 8000);
       }
-      response = "네, 말씀하세요.";
+      response = "지금 말씀하세요";
     } else if (wakeEnabled && wakeTimer === null) {
-      response = "먼저 ‘재미나이’를 부르고 안내음을 기다려 주세요.";
+      response = "먼저 ‘픽스야’를 부르고 안내음을 기다려 주세요.";
     } else {
       closeWakeWindow();
       response = handleVolumeCommand(command) ?? handleMusicCommand(command) ?? handleNavigationCommand(command);

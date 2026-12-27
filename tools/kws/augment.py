@@ -6,12 +6,12 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import lfilter
 
-from audio import RATE, crop, features, fleurs, mix, music, rms, speech
+from audio import crop, fan_noise, features, fleurs, mix, rms, speech
 
 
 def setup(root):
-    global songs, spoken, examples
-    songs = music(root, False)
+    global fan, spoken, examples
+    fan = fan_noise("train")
     spoken = np.concatenate(list(fleurs(root, "dev")))
     examples = list(speech(root, "train"))
 
@@ -34,7 +34,7 @@ def transform(x, rng):
     if rng.random() < .85:
         choice = rng.integers(5)
         if choice == 0:
-            noise = crop(songs, len(x), rng)
+            noise = crop(fan, len(x), rng)
         elif choice == 1:
             noise = crop(spoken, len(x), rng)
         else:
@@ -52,7 +52,7 @@ def generate(index):
         data.append(transform(samples, rng))
         labels.append(row["kind"] == "wake")
     for _ in range(140):
-        wav = crop(spoken if rng.random() < .85 else songs, rng.integers(13000, 39000), rng)
+        wav = crop(spoken if rng.random() < .85 else fan, rng.integers(13000, 39000), rng)
         data.append(features(wav))
         labels.append(False)
     return np.stack(data), np.array(labels, dtype="f")

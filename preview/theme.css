@@ -577,6 +577,19 @@ html[data-view="settings"] .cockpit-topbar {
   display: none;
 }
 
+#wake-word-response.listening {
+  align-self: flex-start;
+  background: #007456;
+  color: white;
+  padding: 7px 16px;
+  border-radius: 20px;
+  font-weight: 700;
+}
+
+#frequent-commands {
+  color: var(--success-text);
+}
+
 .settings-disclosure {
   border: var(--border-thin) solid var(--border-default);
   border-radius: var(--radius-lg);

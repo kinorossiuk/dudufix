@@ -24,7 +24,7 @@ class WakeTurnTest {
 
     @Test
     fun timeoutRepeatWakeAndNegatedOrMultipleCommandsDoNothing() = runBlocking {
-        for (text in listOf(null, "재미나이", "노래 멈추지 말아 줘", "다음 곡 넘기고 소리 줄여 줘")) {
+        for (text in listOf(null, "픽스야", "노래 멈추지 말아 줘", "다음 곡 넘기고 소리 줄여 줘")) {
             assertNull(listenAfterWake({}, { text }))
         }
     }

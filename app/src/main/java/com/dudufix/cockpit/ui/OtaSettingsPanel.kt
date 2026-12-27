@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.dudufix.cockpit.domain.voice.VoiceCommand
 import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.data.CockpitConfig
 import com.dudufix.cockpit.data.CockpitPreferences
@@ -543,7 +544,7 @@ internal fun OtaSettingsPanel(prefs: CockpitPreferences) {
         }
         if (voice) {
             Text(
-                "Voice에서 ‘재미나이 호출 대기’를 켜면 호출 이력이 기록됩니다. Stable로 전환해도 이력은 보관되며 Voice에서 다시 확인할 수 있습니다.",
+                "Voice에서 ‘${VoiceCommand.WAKE_WORD} 호출 대기’를 켜면 호출 이력이 기록됩니다. Stable로 전환해도 이력은 보관되며 Voice에서 다시 확인할 수 있습니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = tokens.textSecondary
             )

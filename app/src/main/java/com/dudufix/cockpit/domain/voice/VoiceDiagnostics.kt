@@ -10,11 +10,11 @@ import java.util.UUID
 internal class VoiceDiagnostics(
     private val persist: (monitor: Boolean, line: String) -> Unit,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime
-) {
+) : WakeMonitor {
     enum class Event {
         START, STOP, SCREEN_OFF, MIC_DEFAULT, MIC_RECOGNITION, MIC_SILENCED, MIC_RESUMED,
         RETRY, RETRIES_EXHAUSTED, PERMISSION_DENIED, SERVICE_BLOCKED, LIBRARY_ERROR,
-        CUE_STARTED, CUE_FAILED, NO_SPEECH, EMPTY_DECODE, REPEATED_WAKE, UNKNOWN_COMMAND,
+        CUE_STARTED, CUE_MUTED, CUE_FAILED, NO_SPEECH, EMPTY_DECODE, REPEATED_WAKE, UNKNOWN_COMMAND,
         COMMAND_ERROR, INTERRUPTED
     }
 
@@ -41,7 +41,7 @@ internal class VoiceDiagnostics(
 
     // The matching pair precedes the silence check. The score at the cue can be much lower.
     @Synchronized
-    fun candidate(first: Float, second: Float, threshold: Float, direct: Boolean) {
+    override fun candidate(first: Float, second: Float, threshold: Float, direct: Boolean) {
         scores = "first=$first second=$second threshold=$threshold"
         if (direct) accept("direct") else record("VERIFY", scores, monitor = true)
     }
@@ -59,7 +59,7 @@ internal class VoiceDiagnostics(
     }
 
     @Synchronized
-    fun standby(windows: Int, noEnergy: Int, below: Int, single: Int, continuing: Int,
+    override fun standby(windows: Int, noEnergy: Int, below: Int, single: Int, continuing: Int,
                 cooldown: Int, best: Float, verifyThreshold: Float) {
         record("STANDBY", "windows=$windows no_energy=$noEnergy below=$below single=$single " +
             "continuing=$continuing cooldown=$cooldown best=${best.takeIf { it.isFinite() } ?: "none"} " +

@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 import numpy as np
-from audio import car, condition, fleurs, music, speech
+from audio import car, condition, fan_noise, fleurs, speech
 
 
 def synthetic(root, split):
@@ -20,12 +20,12 @@ def synthetic(root, split):
 def samples(root, split):
     if split == "continuous":
         for label, sig in (("korean", np.concatenate(list(fleurs(root, "test")))),
-                           ("driving", car(root)), ("song", music(root, True))):
+                           ("driving", car(root)), ("fan", fan_noise("test"))):
             yield [label, "", "continuous", ""], sig
         return
     drive = car(root)
     backgrounds = {"clean": None, "car-10": drive, "car-5": drive,
-                   "white-10": None, "music-10": music(root, split != "dev")}
+                   "white-10": None, "fan-10": fan_noise("dev" if split == "dev" else "test")}
     for i, (row, x) in enumerate(synthetic(root, split)):
         for mode, bg in backgrounds.items():
             signal = condition(x, mode, bg, np.random.default_rng(419 + i))

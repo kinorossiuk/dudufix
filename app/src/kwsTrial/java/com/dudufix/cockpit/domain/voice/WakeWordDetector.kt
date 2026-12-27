@@ -9,11 +9,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Streaming, standalone "재미나이" detector. One instance per microphone session.
+ * Streaming, standalone "픽스야" detector. One instance per microphone session.
  * tools/kws/train.py exports a temporal CNN with batch normalization folded into
  * its weights. No microphone data or intermediate features are written to disk.
  */
-internal class JaemiKws(model: ByteArray, diagnostics: VoiceDiagnostics? = null) {
+internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = null) {
     private val monitor = diagnostics?.let { Monitor(it) }
     private val threshold: Float
     private val layers: List<Layer>
@@ -34,7 +34,7 @@ internal class JaemiKws(model: ByteArray, diagnostics: VoiceDiagnostics? = null)
 
     init {
         val data = ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN)
-        require(data.int == 0x314b4d4a) // JMK1
+        require(data.int == 0x31595846) // FXY1
         threshold = data.float
         require(threshold.isFinite())
         val weights = data.asFloatBuffer()
@@ -101,7 +101,7 @@ internal class JaemiKws(model: ByteArray, diagnostics: VoiceDiagnostics? = null)
     }
 
     /** Observe the existing decision without changing the detector or logging every frame. */
-    private class Monitor(private val trace: VoiceDiagnostics) {
+    private class Monitor(private val trace: WakeMonitor) {
         private val previous = FloatArray(3) { Float.NEGATIVE_INFINITY }
         private var windows = 0
         private var noEnergy = 0

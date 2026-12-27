@@ -32,7 +32,7 @@ class Kws(nn.Module):
     @torch.no_grad()
     def export(self, path, threshold):
         with path.open("wb") as f:
-            f.write(struct.pack("<4sf", b"JMK1", threshold))
+            f.write(struct.pack("<4sf", b"FXY1", threshold))
             for layer in self.layers:
                 conv = fuse_conv_bn_eval(layer[0], layer[1])
                 conv.weight.detach().permute(0, 2, 1).numpy().astype("<f4").tofile(f)
@@ -83,7 +83,7 @@ def train(args):
             best = result
             torch.save({"weights": model.state_dict(), "threshold": float(best[3]),
                         "epoch": epoch}, args.data / "best.pt")
-            model.export(args.data / "jaemi.kws", best[3])
+            model.export(args.data / "fixya.kws", best[3])
         print(epoch, "dev cost / FP / FN / threshold", *result, "best", best[0], flush=True)
 
 

@@ -46,11 +46,13 @@ class MediaSessionNotificationService : NotificationListenerService() {
             return runCatching { mgr.getActiveSessions(comp) }.getOrNull()
         }
 
-        internal fun requestYouTubeMusic(context: Context, command: VoiceCommand.Music): Boolean {
-            val controllers = activeSessions(context) ?: return false
-            val controller = controllers.firstOrNull {
+        internal fun youTubeMusic(context: Context): MediaController? =
+            activeSessions(context)?.firstOrNull {
                 it.packageName == CockpitConfig.DEFAULT_LEFT_PACKAGE || it.packageName == CockpitConfig.ALT_LEFT_PACKAGE
-            } ?: return false
+            }
+
+        internal fun requestYouTubeMusic(context: Context, command: VoiceCommand.Music): Boolean {
+            val controller = youTubeMusic(context) ?: return false
             return runCatching {
                 val controls = controller.transportControls
                 when (command) {

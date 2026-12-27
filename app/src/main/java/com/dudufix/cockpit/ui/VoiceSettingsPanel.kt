@@ -50,6 +50,7 @@ import com.dudufix.cockpit.domain.voice.VoiceHistory
 import com.dudufix.cockpit.domain.voice.VoiceMap
 import com.dudufix.cockpit.domain.voice.VoiceTestResult
 import com.dudufix.cockpit.service.VoiceWakeService
+import com.dudufix.cockpit.service.VoiceAudioWindow
 import com.dudufix.cockpit.service.playReadyTone
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
@@ -120,11 +121,13 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
     val startListening: () -> Unit = {
         if (capture == null && !wake.enabled) {
             val job = scope.launch(start = CoroutineStart.LAZY) {
+                val commandAudio = VoiceAudioWindow(context)
                 suspend fun listen(): VoiceTestResult {
                     val completion = CompletableDeferred<Unit>()
                     return recognizer.listen(
                         isComplete = { completion.isCompleted },
                         onListening = { source ->
+                            commandAudio.ensureQuiet()
                             finishRecording = completion
                             response = "지금 말씀하세요. · $source 입력 대기"
                         },
@@ -132,6 +135,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                             response = "마이크 입력이 감지됐습니다. 말한 뒤 ‘말하기 완료’를 누르세요."
                         },
                         onDecoding = {
+                            commandAudio.finishInput()
                             finishRecording = null
                             response = "명령을 인식하는 중입니다."
                         }
@@ -139,20 +143,22 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                 }
                 try {
                     response = "마이크를 여는 중입니다."
+                    commandAudio.begin()
                     var result = listen()
                     if (result is VoiceTestResult.Recognized && VoiceCommand.parse(result.text) == VoiceCommand.Wake) {
                         response = "네, 말씀하세요."
-                        playReadyTone()
+                        if (commandAudio.begin()) playReadyTone(context)
                         delay(60L)
                         result = listen()
                     }
+                    val command = (result as? VoiceTestResult.Recognized)?.let { VoiceCommand.parse(it.text) }
+                    commandAudio.end(command)
                     response = when (result) {
                         VoiceTestResult.InputSilenced -> "Android가 마이크 입력을 차단했습니다. 통화나 다른 음성 앱을 종료한 뒤 다시 시도하세요."
                         VoiceTestResult.NoMicrophoneSignal -> "마이크에서 입력 신호가 들어오지 않았습니다. 헤드유닛의 마이크 연결을 확인해 주세요."
                         VoiceTestResult.TimedOut -> "음성 입력 시간이 끝났습니다. 다시 말한 뒤 ‘말하기 완료’를 눌러 주세요."
                         VoiceTestResult.NoRecognizedSpeech -> "마이크 입력은 들어왔지만 음성을 인식하지 못했습니다. 가까이에서 다시 말해 주세요."
                         is VoiceTestResult.Recognized -> {
-                            val command = VoiceCommand.parse(result.text)
                             val feedback = command?.let {
                                 withContext(Dispatchers.IO) { executor.execute(it) }
                             } ?: "등록된 명령을 찾지 못했습니다."
@@ -169,6 +175,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                 } catch (_: Exception) {
                     response = "음성 인식을 시작할 수 없습니다. 마이크 연결을 확인해 주세요."
                 } finally {
+                    commandAudio.end(allowResume = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
                     finishRecording = null
                     capture = null
                 }
@@ -193,9 +200,9 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("재미나이 호출 대기", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+        Text("${VoiceCommand.WAKE_WORD} 호출 대기", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
         Switch(
-            modifier = Modifier.semantics { contentDescription = "재미나이 호출 대기" },
+            modifier = Modifier.semantics { contentDescription = "${VoiceCommand.WAKE_WORD} 호출 대기" },
             checked = wake.enabled,
             enabled = capture == null,
             onCheckedChange = { enabled ->
@@ -209,9 +216,10 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         )
     }
     LegacyVoiceNotice()
+    VoiceGuideEntry(wake.enabled)
     if (wake.enabled) {
         Text(wake.message, color = tokens.textPrimary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        Text("‘재미나이’라고 부르고 안내음이 나면 명령을 말하세요.", color = tokens.textSecondary)
+        Text("음소거 상태에서도 초록색 ‘지금 말씀하세요’가 뜨면 말하세요. 명령을 들을 때 음악과 길안내 음성에 일시정지를 요청합니다.", color = tokens.textSecondary)
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(tokens.space2)) {
             val completion = finishRecording
@@ -251,7 +259,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                 }
             }
         }
-        if (wake.isError || (!wake.enabled && wake.message != "호출어 대기 꺼짐")) {
+        if (wake.isError) {
             Text(
                 wake.message,
                 color = tokens.errorText,

@@ -5,23 +5,23 @@ from pathlib import Path
 
 import numpy as np
 
-from audio import RATE, car, condition, detector, fleurs, music, segments, speech
+from audio import RATE, car, condition, detector, fan_noise, fleurs, segments, speech
 
 
 def cases(root, split):
     vad = detector()
-    backgrounds = {"clean": None, "white-10": None, "music-10": music(root, False)}
+    backgrounds = {"clean": None, "white-10": None, "fan-10": fan_noise("dev")}
     if split == "test":
         drive = car(root)
         backgrounds = {"clean": None, "car-10": drive, "car-5": drive,
-                       "white-10": None, "music-10": music(root, True)}
+                       "white-10": None, "fan-10": fan_noise("test")}
     for i, (row, samples) in enumerate(speech(root, split)):
         for mode, bg in backgrounds.items():
             audio = condition(samples, mode, bg, np.random.default_rng(419 + i))
             yield dict(row, mode=mode), list(segments(vad, audio))
     if split == "test":
         for name, audio in (("korean", np.concatenate(list(fleurs(root, "test")))),
-                            ("driving", drive), ("song", backgrounds["music-10"])):
+                            ("driving", drive), ("fan", backgrounds["fan-10"])):
             yield dict(mode=name, kind="continuous", seconds=len(audio) / RATE), list(segments(vad, audio))
 
 

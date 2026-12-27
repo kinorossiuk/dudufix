@@ -17,7 +17,7 @@ import org.junit.Test
 class VoiceCommandTest {
     @Test
     fun recognizesVolumePercentInKoreanAndDigits() {
-        for (phrase in listOf("볼륨 30", "미디어 볼륨 삼십 퍼센트로 맞춰 줘", "재미나이 > 볼륨 서른", "소리 ３０")) {
+        for (phrase in listOf("볼륨 30", "미디어 볼륨 삼십 퍼센트로 맞춰 줘", "픽스야 > 볼륨 서른", "소리 ３０")) {
             assertEquals(phrase, VoiceCommand.SetVolume(30), VoiceCommand.parse(phrase))
         }
         assertEquals(VoiceCommand.SetVolume(0), VoiceCommand.parse("볼륨 영"))
@@ -35,12 +35,12 @@ class VoiceCommandTest {
 
     @Test
     fun recognizesMusicAndHomeWithOrWithoutWakeWord() {
-        assertEquals(VoiceCommand.Wake, VoiceCommand.parse("재미 나이!"))
+        assertEquals(VoiceCommand.Wake, VoiceCommand.parse("픽스 야!"))
         assertEquals(VoiceCommand.Music.PLAY, VoiceCommand.parse("음악을 틀어 줘"))
         assertEquals(VoiceCommand.Music.PAUSE, VoiceCommand.parse("음악 일시 정지"))
         assertEquals(VoiceCommand.Music.NEXT, VoiceCommand.parse("다음 곡으로 넘겨줘"))
         assertEquals(VoiceCommand.Music.PREVIOUS, VoiceCommand.parse("이전 곡"))
-        assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("재미나이, 집으로 길 안내해 줘"))
+        assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("픽스야, 집으로 길 안내해 줘"))
         assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("우리 집으로 안내해 줘"))
         assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("집으로 안내해"))
         assertEquals(VoiceCommand.UnsupportedDestination, VoiceCommand.parse("서울역으로 안내"))
@@ -49,9 +49,9 @@ class VoiceCommandTest {
 
     @Test
     fun backgroundStandbyAcceptsOnlyTheStandaloneWakeWord() {
-        assertTrue(VoiceCommand.isWakeWord("재미나이"))
-        assertTrue(VoiceCommand.isWakeWord("제미 나이!"))
-        for (text in listOf("다음 곡", "볼륨 삼십", "집으로 안내", "재미나이 볼륨 삼십", "오늘 재미나요", "재미나이 이야기")) {
+        assertTrue(VoiceCommand.isWakeWord("픽스야"))
+        assertTrue(VoiceCommand.isWakeWord("픽쓰 야!"))
+        for (text in listOf("다음 곡", "볼륨 삼십", "집으로 안내", "픽스야 볼륨 삼십", "픽스야 이야기", "픽스", "픽스요", "두두픽스", "두두 픽스야", "재미나이", "제미나이", "헤이 픽스")) {
             assertFalse(text, VoiceCommand.isWakeWord(text))
         }
     }
@@ -179,8 +179,8 @@ class VoiceCommandTest {
 
     @Test
     fun handlesPunctuationAfterWakeWordPoliteTrackCommandsAndRejectsSignedVolume() {
-        assertEquals(VoiceCommand.SetVolume(30), VoiceCommand.parse("재미나이. 볼륨 30"))
-        assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("재미나이? 집으로 안내"))
+        assertEquals(VoiceCommand.SetVolume(30), VoiceCommand.parse("픽스야. 볼륨 30"))
+        assertEquals(VoiceCommand.NavigateHome, VoiceCommand.parse("픽스야? 집으로 안내"))
         assertEquals(VoiceCommand.Music.NEXT, VoiceCommand.parse("다음 곡 넘겨주세요"))
         assertEquals(VoiceCommand.Music.PREVIOUS, VoiceCommand.parse("이전 곡 틀어주세요"))
         assertNull(VoiceCommand.parse("볼륨 +30"))

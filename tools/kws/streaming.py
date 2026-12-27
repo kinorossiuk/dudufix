@@ -2,7 +2,7 @@
 import numpy as np
 import torch
 
-from audio import HANN, WINDOW, condition, features, read_audio, speech
+from audio import HANN, WINDOW, condition, fan_noise, features, speech
 
 
 def candidate_pairs(signal):
@@ -36,7 +36,7 @@ def replay_pairs(signal):
 
 
 def development(root):
-    tracks = {"clean": None, "white-10": None, "music-10": read_audio((root / "dev.ogg").read_bytes())}
+    tracks = {"clean": None, "white-10": None, "fan-10": fan_noise("dev")}
     examples, owner, labels = [], [], []
     for i, (row, samples) in enumerate(speech(root, "dev")):
         for mode, bg in tracks.items():

@@ -8,7 +8,7 @@ import java.nio.ByteOrder
 
 /** Desktop replay of the exact detector packaged in the app. No Android dependencies. */
 fun main(args: Array<String>) {
-    val detector = JaemiKws(File(args[0]).readBytes())
+    val detector = WakeWordDetector(File(args[0]).readBytes())
     val source = DataInputStream(System.`in`.buffered())
     val bytes = ByteArray(1024)
     val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()

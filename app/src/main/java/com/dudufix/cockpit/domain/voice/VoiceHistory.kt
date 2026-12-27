@@ -20,25 +20,51 @@ import java.util.concurrent.TimeUnit
 internal object VoiceHistory {
     private val failed = MutableStateFlow(false)
     val writeFailed = failed.asStateFlow()
+    private val mutableGuide = MutableStateFlow(VoiceGuide())
+    val guide = mutableGuide.asStateFlow()
+    // Accessed only on the journal worker. Reuse existing records across upgrades.
+    private var index: VoiceGuideIndex? = null
     private val worker = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(256))
         .apply { allowCoreThreadTimeOut(true) }
 
     private fun journal(context: Context) = VoiceJournal(File(context.noBackupFilesDir, "voice-history"))
 
-    fun append(context: Context, monitor: Boolean, line: String) {
+    private fun enqueue(block: () -> Unit) {
         if (!BuildConfig.VOICE_TRIAL) return
         try {
             worker.execute {
                 try {
-                    journal(context).append(monitor, line)
+                    block()
                 } catch (_: Exception) {
                     failed.value = true
-                    Log.w("VoiceHistory", "Could not persist voice diagnostics")
+                    Log.w("VoiceHistory", "Could not access voice diagnostics")
                 }
             }
         } catch (_: RejectedExecutionException) {
             failed.value = true
             Log.w("VoiceHistory", "Voice diagnostic queue is full")
+        }
+    }
+
+    fun loadGuide(context: Context) {
+        val app = context.applicationContext
+        enqueue {
+            if (index == null) {
+                val loaded = journal(app).readGuide()
+                index = loaded
+                mutableGuide.value = loaded.guide
+            }
+        }
+    }
+
+    fun append(context: Context, monitor: Boolean, line: String) = enqueue {
+        val journal = journal(context)
+        val rotated = journal.append(monitor, line)
+        if (!monitor) {
+            val existing = index
+            val updated = if (existing == null || rotated) journal.readGuide() else existing.apply { accept(line) }
+            index = updated
+            mutableGuide.value = updated.guide
         }
     }
 
@@ -52,13 +78,14 @@ internal object VoiceHistory {
 
 /** Two generations per stream. Rejected candidates can never evict accepted turns. */
 internal class VoiceJournal(private val directory: File, private val maxBytes: Long = 2L * 1024 * 1024) {
-    fun append(monitor: Boolean, line: String) {
+    fun append(monitor: Boolean, line: String): Boolean {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Voice history unavailable")
         val name = if (monitor) "monitor" else "turns"
         val current = File(directory, name)
         val bytes = line.toByteArray()
         require(bytes.size <= maxBytes && line.endsWith('\n'))
-        if (current.length() + bytes.size > maxBytes) {
+        val rotated = current.length() + bytes.size > maxBytes
+        if (rotated) {
             Files.move(current.toPath(), File(directory, "$name.old").toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         }
@@ -75,6 +102,24 @@ internal class VoiceJournal(private val directory: File, private val maxBytes: L
             file.write(bytes)
             file.fd.sync()
         }
+        return rotated
+    }
+
+    fun readGuide(): VoiceGuideIndex {
+        val index = VoiceGuideIndex()
+        for (name in listOf("turns.old", "turns")) {
+            val file = File(directory, name)
+            if (!file.isFile) continue
+            val bytes = file.readBytes()
+            var start = 0
+            // A power cut can leave a partial last event. Ignore it just as export does.
+            for (end in bytes.indices) {
+                if (bytes[end] != '\n'.code.toByte()) continue
+                index.accept(bytes.decodeToString(start, end))
+                start = end + 1
+            }
+        }
+        return index
     }
 
     fun snapshot(): List<ByteArray> = listOf("turns.old", "turns", "monitor.old", "monitor")

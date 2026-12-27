@@ -1,4 +1,4 @@
-"""Compare the two former Zipformer wake strategies using identical VAD windows."""
+"""Compare Stable and the wake-biased Zipformer using identical VAD windows."""
 import argparse
 import csv
 from pathlib import Path
@@ -22,11 +22,11 @@ def zipformer(weighted):
     def decode(x):
         if len(x) > 40000:
             return False
-        stream = recognizer.create_stream(hotwords="▁재미 나 이/▁제 미 나 이" if weighted else "")
+        stream = recognizer.create_stream(hotwords="▁ 픽 스 야" if weighted else "")
         stream.accept_waveform(16000, x)
         recognizer.decode_stream(stream)
         text = "".join(unicodedata.normalize("NFKC", stream.result.text).split())
-        return bool(re.fullmatch("(?:재미나이|제미나이)[,，>.!?。]*", text))
+        return bool(re.fullmatch("(?:픽스야|픽쓰야)[,，>.!?。]*", text))
     return decode
 
 

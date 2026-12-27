@@ -14,8 +14,8 @@ android {
         applicationId = "com.dudufix.cockpit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 42
-        versionName = "1.1.7-fyt7862s"
+        versionCode = 43
+        versionName = "1.1.8-fyt7862s"
         buildConfigField("boolean", "VOICE_TRIAL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -54,7 +54,7 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += "release"
             // Both editions replace the same app, including at equal versionCode.
-            versionNameSuffix = "-voice.8"
+            versionNameSuffix = "-voice.9"
             buildConfigField("boolean", "VOICE_TRIAL", "true")
         }
         // The old PIP updater checks the archive version name as well as the

@@ -13,7 +13,8 @@ internal sealed interface VoiceCommand {
     enum class Music : VoiceCommand { PLAY, PAUSE, NEXT, PREVIOUS }
 
     companion object {
-        private val wakeWord = Regex("^(?:재미나이|제미나이)[,，>.!?。]*")
+        const val WAKE_WORD = "픽스야"
+        private val wakeWord = Regex("^(?:$WAKE_WORD|픽쓰야)[,，>.!?。]*")
         private val volumePrefix = Regex("^(?:음악|미디어)?(?:볼륨|소리)[을를]?(?:좀)?")
         private val volumeSuffix = Regex("(?:퍼센트|프로|%)?(?:으?로)?(?:설정해줘|설정해주세요|설정해|맞춰줘|맞춰주세요|맞춰|해줘|해주세요|해|줘|주세요)?$")
         private val sinoNumber = Regex("^([일이삼사오육칠팔구])?십([일이삼사오육칠팔구])?$")

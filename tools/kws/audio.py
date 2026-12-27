@@ -1,4 +1,4 @@
-"""16 kHz mono audio, Silero endpointing and the features used by JaemiKws."""
+"""16 kHz mono audio, Silero endpointing and the features used by WakeWordDetector."""
 import io
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ import tarfile
 import zipfile
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import lfilter, resample_poly
 import soundfile as sf
 
 ASSETS = Path("app/src/main/assets/voice")
@@ -49,9 +49,11 @@ def read_audio(raw):
     return resample_poly(samples, RATE, sr) if sr != RATE else samples
 
 
-def music(root, test):
-    name = "Karissa_Hobbs_-_Lets_Go_Fishin" if test else "Kevin_MacLeod_-_Vibe_Ace"
-    return read_audio((root / (name + ".ogg")).read_bytes())
+def fan_noise(split):
+    """Independent low-frequency noise for training and replay, without vehicle test leakage."""
+    rng = np.random.default_rng({"train": 1801, "dev": 1802, "test": 1803}[split])
+    signal = rng.standard_normal(60 * RATE, dtype="f")
+    return lfilter([1.0], [1.0, -.96], signal).astype("f")
 
 
 def car(root):

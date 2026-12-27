@@ -70,7 +70,7 @@ class VoiceHistoryTest {
         assertEquals(VoiceCommand.Music.NEXT, command)
         trace.result(VoiceCommandOutcome("sensitive user content", status = CommandStatus.REQUESTED))
         trace.interruptTurn()
-        for (text in listOf(null, "", "재미나이", "안녕하세요 비밀 발화")) {
+        for (text in listOf(null, "", "픽스야", "안녕하세요 비밀 발화")) {
             trace.candidate(5f, 4f, 2.75f, true)
             listenAfterWake({}, { text }, trace)
             trace.interruptTurn()

@@ -1,6 +1,6 @@
 package com.dudufix.cockpit
 
-import com.dudufix.cockpit.domain.voice.JaemiKws
+import com.dudufix.cockpit.domain.voice.WakeWordDetector
 import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
 import com.dudufix.cockpit.domain.voice.WakeDecision
 import com.dudufix.cockpit.domain.voice.VOICE_SAMPLE_RATE
@@ -13,8 +13,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class JaemiKwsTest {
-    private val model = File("src/kwsTrial/assets/voice/jaemi.kws").readBytes()
+class WakeWordDetectorTest {
+    private val model = File("src/kwsTrial/assets/voice/fixya.kws").readBytes()
 
     // Synthetic Korean speaker 4, held out from training. No real microphone recordings.
     private fun blocks(name: String): List<FloatArray> {
@@ -30,7 +30,7 @@ class JaemiKwsTest {
 
     @Test
     fun wakesOnStandalonePhraseAndRejectsLookalikeAndContinuousCommand() {
-        val detector = JaemiKws(model)
+        val detector = WakeWordDetector(model)
         for (name in listOf("similar", "joined", "wake")) {
             detector.reset()
             assertEquals(name, name == "wake", blocks(name).any { detector.accept(it) == WakeDecision.Accept })
@@ -38,8 +38,17 @@ class JaemiKwsTest {
     }
 
     @Test
+    fun neitherTheAppNameNorTheOldOrAbbreviatedWordEvenRequestsVerification() {
+        val detector = WakeWordDetector(model)
+        for (name in listOf("old", "app", "short")) {
+            detector.reset()
+            assertTrue(name, blocks(name).all { detector.accept(it) == WakeDecision.Wait })
+        }
+    }
+
+    @Test
     fun resettingAfterAMatchClearsPendingWindowsAndOverlaps() {
-        val detector = JaemiKws(model)
+        val detector = WakeWordDetector(model)
         val samples = blocks("wake")
         val detected = samples.indexOfFirst { detector.accept(it) == WakeDecision.Accept }
         assertTrue(detected > 0)
@@ -51,7 +60,7 @@ class JaemiKwsTest {
 
     @Test
     fun weakExampleRequiresConfirmationAndPreservesTheOriginalPcm() {
-        val detector = JaemiKws(model)
+        val detector = WakeWordDetector(model)
         val audio = blocks("weak")
         val decisions = audio.map(detector::accept)
         assertFalse(decisions.contains(WakeDecision.Accept))
@@ -66,15 +75,15 @@ class JaemiKwsTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun refusesUnexpectedModelFormat() {
-        JaemiKws(model.also { it[0] = 0 })
+        WakeWordDetector(model.also { "JMK1".toByteArray().copyInto(it) })
     }
 
     @Test
     fun trialLogsTheActualScorePairWithoutChangingDetections() {
         val events = mutableListOf<String>()
         val trace = VoiceDiagnostics({ _, line -> events.add(line) }) { 42L }
-        val observed = JaemiKws(model, trace)
-        val control = JaemiKws(model)
+        val observed = WakeWordDetector(model, trace)
+        val control = WakeWordDetector(model)
         for (name in listOf("similar", "joined", "wake", "weak")) {
             observed.reset()
             control.reset()
@@ -87,7 +96,7 @@ class JaemiKwsTest {
                     val pair = Regex("(?:first|second)=([^ ]+)").findAll(line).map { it.groupValues[1].toFloat() }.toList()
                     assertEquals(2, pair.size)
                     assertTrue(pair.min() >= -3f)
-                    assertEquals(decision == WakeDecision.Accept, pair.min() >= 2.75f)
+                    assertEquals(decision == WakeDecision.Accept, pair.min() >= ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN).getFloat(4))
                     if (decision == WakeDecision.Accept) break
                     trace.verification(accepted = false, empty = true)
                 }
@@ -103,7 +112,7 @@ class JaemiKwsTest {
     fun silenceIsAggregatedAndTheFinalPartialWindowIsFlushedOnlyOnce() {
         val events = mutableListOf<String>()
         val trace = VoiceDiagnostics({ monitor, line -> assertTrue(monitor); events.add(line) }) { 0L }
-        val detector = JaemiKws(model, trace)
+        val detector = WakeWordDetector(model, trace)
         repeat(470 * 4) { detector.accept(FloatArray(VOICE_WINDOW_SAMPLES)) }
         assertEquals(1, events.size)
         assertTrue(events.first().contains("windows=469 no_energy=469"))

@@ -12,13 +12,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -29,6 +28,7 @@ import com.dudufix.cockpit.domain.voice.KoreanVoiceRecognizer
 import com.dudufix.cockpit.domain.voice.VoiceCommandExecutor
 import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
 import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Event
+import com.dudufix.cockpit.domain.voice.VoiceHistory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -41,12 +41,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-internal data class VoiceWakeStatus(
-    val enabled: Boolean = false,
-    val message: String = "호출어 대기 꺼짐",
-    val isError: Boolean = false
-)
 
 internal suspend fun runVoiceWakeRetries(
     listen: suspend (onAudioRead: () -> Unit) -> Unit,
@@ -86,11 +80,13 @@ internal class VoiceWakeService : Service() {
     private val prefs by lazy { CockpitPreferences(this) }
     private val diagnostics by lazy { VoiceDiagnostics.forTrial(this) }
     private var worker: Job? = null
+    private var feedbackTimer: Job? = null
+    private var transientNotice: Toast? = null
     @Volatile private var stopping = false
     @Volatile private var foreground = false
     @Volatile private var screenInteractive = true
     private var lastStartId = 0
-    @Volatile private var transientFocusRequest: AudioFocusRequest? = null
+    private val commandAudio by lazy { VoiceAudioWindow(this) }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -100,7 +96,8 @@ internal class VoiceWakeService : Service() {
                     if (!foreground || stopping) return
                     diagnostics?.event(Event.SCREEN_OFF)
                     worker?.cancel()
-                    publish("화면을 켜면 호출어 대기를 재개합니다.")
+                    commandAudio.end(allowResume = false)
+                    publish(VoiceWakeStatus(WakePhase.PAUSED, "화면을 켜면 호출어 대기를 재개합니다."))
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
@@ -112,6 +109,7 @@ internal class VoiceWakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        VoiceHistory.loadGuide(this)
         screenInteractive = getSystemService(PowerManager::class.java)?.isInteractive != false
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
         safeRegisterReceiver(screenReceiver, filter, exported = false)
@@ -139,7 +137,7 @@ internal class VoiceWakeService : Service() {
                 runCatching { promoteToForeground("마이크 권한 확인 중") }
             }
             prefs.setVoiceWakeEnabled(false)
-            state.value = VoiceWakeStatus(false, "마이크 권한을 허용해 주세요.", isError = true)
+            state.value = VoiceWakeStatus(WakePhase.ERROR, "마이크 권한을 허용해 주세요.")
             stopListening(startId)
             return START_NOT_STICKY
         }
@@ -149,11 +147,7 @@ internal class VoiceWakeService : Service() {
                 promoteToForeground("호출어 대기를 준비합니다.")
             } catch (_: RuntimeException) {
                 diagnostics?.event(Event.SERVICE_BLOCKED)
-                state.value = VoiceWakeStatus(
-                    enabled = false,
-                    message = "Dudufix 화면을 열어 호출어 대기를 다시 켜 주세요.",
-                    isError = true
-                )
+                state.value = VoiceWakeStatus(WakePhase.ERROR, "Dudufix 화면을 열어 호출어 대기를 다시 켜 주세요.")
                 stopListening(startId)
                 return START_NOT_STICKY
             }
@@ -177,10 +171,10 @@ internal class VoiceWakeService : Service() {
     private fun startListening() {
         if (!foreground || stopping || worker != null) return
         if (!screenInteractive || getSystemService(PowerManager::class.java)?.isInteractive == false) {
-            publish("화면을 켜면 호출어 대기를 재개합니다.")
+            publish(VoiceWakeStatus(WakePhase.PAUSED, "화면을 켜면 호출어 대기를 재개합니다."))
             return
         }
-        publish("호출어 대기를 준비합니다.")
+        publish(VoiceWakeStatus(WakePhase.STARTING))
         diagnostics?.event(Event.START)
         var taskRef: Job? = null
         val task = scope.launch(start = CoroutineStart.LAZY) {
@@ -189,10 +183,10 @@ internal class VoiceWakeService : Service() {
                 val executor = VoiceCommandExecutor(this@VoiceWakeService, prefs)
                 runVoiceWakeRetries(
                     shouldRetry = { !stopping && foreground },
-                    onFailure = { abandonCommandAudioFocus() },
+                    onFailure = { commandAudio.end(allowResume = screenInteractive) },
                     onRetry = {
                         diagnostics?.event(Event.RETRY)
-                        publish("마이크 재연결을 시도하는 중입니다.")
+                        publish(VoiceWakeStatus(WakePhase.RETRYING))
                     },
                     onExhausted = {
                         diagnostics?.event(Event.RETRIES_EXHAUSTED)
@@ -202,26 +196,46 @@ internal class VoiceWakeService : Service() {
                         KoreanVoiceRecognizer(assets).listenForWakeWord(
                             diagnostics = diagnostics,
                             onStandby = {
-                                abandonCommandAudioFocus()
-                                publish("‘재미나이’ 호출 대기 중")
+                                commandAudio.end(allowResume = screenInteractive)
+                                publish(VoiceWakeStatus(WakePhase.STANDBY))
                             },
+                            onVerifying = ::verifyCandidate,
                             onAudioRead = onAudioRead,
                             onSilenced = {
-                                publish("다른 앱이 마이크를 사용 중입니다. 종료 후 대기합니다.")
+                                // A competing microphone can interrupt the eight-second input window.
+                                commandAudio.finishInput()
+                                publish(VoiceWakeStatus(WakePhase.BLOCKED, "다른 앱이 마이크를 사용 중입니다. 종료 후 대기합니다."))
                             },
                             onWake = {
-                                requestCommandAudioFocus()
-                                publish("네, 말씀하세요.")
-                                val started = playReadyTone()
-                                diagnostics?.event(if (started) Event.CUE_STARTED else Event.CUE_FAILED)
+                                publish(VoiceWakeStatus(WakePhase.DETECTED))
+                                val cue = if (commandAudio.begin()) playReadyTone(this@VoiceWakeService) else Event.CUE_FAILED
+                                commandAudio.ensureQuiet()
+                                diagnostics?.event(cue)
                             },
-                            onCommand = { command ->
+                            onListening = {
+                                // Only a command that still has time remaining can resume here.
+                                if (state.value.phase == WakePhase.BLOCKED && commandAudio.begin()) {
+                                    commandAudio.ensureQuiet()
+                                }
+                                val example = VoiceHistory.guide.value.suggestion
+                                publish(VoiceWakeStatus(WakePhase.LISTENING, "지금 말씀하세요  ·  예시 “$example”"))
+                            },
+                            onLevel = { if (state.value.phase == WakePhase.LISTENING) inputLevel.value = it },
+                            onProcessing = {
+                                commandAudio.finishInput()
+                                publish(VoiceWakeStatus(WakePhase.PROCESSING))
+                            },
+                            onCommand = { command, miss ->
+                                // Return focus before dispatching play/pause so the requested action wins.
+                                withContext(Dispatchers.Main.immediate) {
+                                    commandAudio.end(command, allowResume = screenInteractive)
+                                }
                                 val result = if (command != null) {
                                     try {
                                         withContext(Dispatchers.IO) {
                                             val outcome = executor.executeWithOutcome(command)
                                             diagnostics?.result(outcome)
-                                            outcome.message
+                                            voiceResult(outcome)
                                         }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
@@ -230,15 +244,9 @@ internal class VoiceWakeService : Service() {
                                         throw error
                                     }
                                 } else {
-                                    "명령을 듣지 못했습니다."
+                                    missedCommand(miss)
                                 }
-                                withContext(Dispatchers.Main.immediate) {
-                                    try {
-                                        publish("$result · 호출 대기 중")
-                                    } finally {
-                                        abandonCommandAudioFocus()
-                                    }
-                                }
+                                withContext(Dispatchers.Main.immediate) { publish(result) }
                             }
                         )
                     }
@@ -254,7 +262,7 @@ internal class VoiceWakeService : Service() {
                 fail("이 기기에서 음성 인식 라이브러리를 열 수 없습니다.")
             } finally {
                 diagnostics?.event(Event.STOP)
-                abandonCommandAudioFocus()
+                commandAudio.end(allowResume = screenInteractive)
                 if (worker === taskRef) worker = null
                 val shouldRestart = wasCancelled && !stopping && foreground &&
                     screenInteractive && getSystemService(PowerManager::class.java)?.isInteractive != false
@@ -268,41 +276,52 @@ internal class VoiceWakeService : Service() {
 
     private fun fail(message: String) {
         prefs.setVoiceWakeEnabled(false)
-        state.value = VoiceWakeStatus(false, message, isError = true)
+        state.value = VoiceWakeStatus(WakePhase.ERROR, message)
         stopListening()
     }
 
     private fun stopTransiently(message: String) {
-        state.value = VoiceWakeStatus(false, message, isError = true)
+        state.value = VoiceWakeStatus(WakePhase.ERROR, message)
         stopListening()
     }
 
-    private fun requestCommandAudioFocus() {
-        val audio = getSystemService(AudioManager::class.java) ?: return
-        abandonCommandAudioFocus()
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .build()
-        if (audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            transientFocusRequest = request
+    private fun verifyCandidate(pending: Boolean) {
+        if (!pending) {
+            if (state.value.phase == WakePhase.VERIFYING) publish(VoiceWakeStatus(WakePhase.STANDBY))
+            if (state.value.phase == WakePhase.STANDBY) clearTransientFeedback()
+        } else if (state.value.phase == WakePhase.STANDBY && screenInteractive && !stopping) {
+            // Avoid a flash for fast negative rechecks. A candidate must not take audio focus.
+            feedbackTimer = scope.launch {
+                delay(450L)
+                publish(VoiceWakeStatus(WakePhase.VERIFYING))
+            }
         }
     }
 
-    private fun abandonCommandAudioFocus() {
-        val request = transientFocusRequest ?: return
-        transientFocusRequest = null
-        getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(request)
+    private fun publish(next: VoiceWakeStatus) {
+        if (!foreground || stopping || (!screenInteractive && next.phase != WakePhase.PAUSED)) return
+        clearTransientFeedback()
+        state.value = next
+        if (next.temporary) {
+            feedbackTimer = scope.launch {
+                delay(4_000L)
+                if (state.value === next) publish(VoiceWakeStatus(WakePhase.STANDBY))
+            }
+        }
+        if ((next.phase == WakePhase.LISTENING || next.temporary) &&
+            !DudufixHudOverlayService.hasVoiceSurface()
+        ) {
+            transientNotice = Toast.makeText(this, next.message, Toast.LENGTH_SHORT).also { it.show() }
+        }
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(next.message))
     }
 
-    private fun publish(message: String) {
-        if (!foreground || stopping) return
-        state.value = VoiceWakeStatus(true, message)
-        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(message))
+    private fun clearTransientFeedback() {
+        inputLevel.value = 0
+        feedbackTimer?.cancel()
+        feedbackTimer = null
+        transientNotice?.cancel()
+        transientNotice = null
     }
 
     private fun notification(message: String): Notification {
@@ -325,8 +344,9 @@ internal class VoiceWakeService : Service() {
 
     private fun stopListening(startId: Int? = null) {
         stopping = true
+        clearTransientFeedback()
         worker?.cancel()
-        abandonCommandAudioFocus()
+        commandAudio.end(allowResume = screenInteractive)
         if (foreground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
@@ -342,8 +362,9 @@ internal class VoiceWakeService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        clearTransientFeedback()
         foreground = false
-        abandonCommandAudioFocus()
+        commandAudio.end(allowResume = screenInteractive)
         runCatching { unregisterReceiver(screenReceiver) }
         scope.cancel()
         if (state.value.enabled) {
@@ -358,6 +379,8 @@ internal class VoiceWakeService : Service() {
         private const val ACTION_DISABLE = "com.dudufix.cockpit.action.DISABLE_VOICE_WAKE"
         private val state = MutableStateFlow(VoiceWakeStatus())
         val status = state.asStateFlow()
+        private val inputLevel = MutableStateFlow(0)
+        val level = inputLevel.asStateFlow()
 
         fun setEnabled(context: Context, enabled: Boolean) {
             CockpitPreferences(context).setVoiceWakeEnabled(enabled)
@@ -373,19 +396,15 @@ internal class VoiceWakeService : Service() {
             if (!hasMicrophonePermission(context)) {
                 VoiceDiagnostics.forTrial(context)?.event(Event.PERMISSION_DENIED)
                 preferences.setVoiceWakeEnabled(false)
-                state.value = VoiceWakeStatus(false, "마이크 권한을 허용해 주세요.", isError = true)
+                state.value = VoiceWakeStatus(WakePhase.ERROR, "마이크 권한을 허용해 주세요.")
                 return
             }
-            if (!state.value.enabled) state.value = VoiceWakeStatus(true, "호출어 대기를 준비합니다.")
+            if (!state.value.enabled) state.value = VoiceWakeStatus(WakePhase.STARTING)
             try {
                 ContextCompat.startForegroundService(context, Intent(context, VoiceWakeService::class.java))
             } catch (_: RuntimeException) {
                 VoiceDiagnostics.forTrial(context)?.event(Event.SERVICE_BLOCKED)
-                state.value = VoiceWakeStatus(
-                    enabled = false,
-                    message = "Dudufix 화면을 열어 호출어 대기를 시작해 주세요.",
-                    isError = true
-                )
+                state.value = VoiceWakeStatus(WakePhase.ERROR, "Dudufix 화면을 열어 호출어 대기를 시작해 주세요.")
             }
         }
 
@@ -394,12 +413,19 @@ internal class VoiceWakeService : Service() {
     }
 }
 
-internal suspend fun playReadyTone(): Boolean {
-    val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45) }.getOrNull() ?: return false
+internal suspend fun playReadyTone(context: Context): Event {
+    // Head units often route notification sounds separately. Respect the driver's media volume.
+    val stream = AudioManager.STREAM_MUSIC
+    val audio = context.getSystemService(AudioManager::class.java)
+    if (runCatching { audio?.isStreamMute(stream) == true || audio?.getStreamVolume(stream) == 0 }
+            .getOrDefault(false)) return Event.CUE_MUTED
+    val tone = runCatching { ToneGenerator(stream, 55) }.getOrNull() ?: return Event.CUE_FAILED
     return try {
-        val started = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-        if (started) delay(150L)
-        started
+        // Two 100 ms tones, separated by 100 ms. Wait for the tail before arming capture.
+        val started = runCatching { tone.startTone(ToneGenerator.TONE_PROP_ACK, 320) }.getOrDefault(false)
+        if (!started) return Event.CUE_FAILED
+        delay(340L)
+        Event.CUE_STARTED
     } finally {
         tone.release()
     }

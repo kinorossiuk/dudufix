@@ -309,8 +309,21 @@
                 <summary>음성 제어</summary>
                 <div class="settings-detail-body">
                   <div class="settings-switches">
-                    <label><input type="checkbox" role="switch" id="voice-wake-toggle" /> 재미나이 호출 대기</label>
+                    <label><input type="checkbox" role="switch" id="voice-wake-toggle" /> 픽스야 호출 대기</label>
                   </div>
+                  <details class="settings-disclosure" id="voice-guide">
+                    <summary>명령어 가이드</summary>
+                    <div class="settings-detail-body">
+                      <p class="settings-hint">차량에서는 “픽스야”를 부르고 안내음 두 번 뒤 초록색 ‘지금 말씀하세요’가 뜨면 명령 하나를 말하세요. 이 미리보기에서는 호출어와 명령을 한 번씩 입력하세요.</p>
+                      <strong>음량</strong>
+                      <div>미디어 볼륨 · 볼륨 삼십 · 볼륨 올려 · 볼륨 내려</div>
+                      <strong>유튜브 뮤직</strong>
+                      <div>음악 재생 · 일시정지 · 다음 곡 · 이전 곡</div>
+                      <strong>길안내</strong>
+                      <div>집으로 길 찾기 · 먼저 집 좌표를 저장하세요.</div>
+                    </div>
+                  </details>
+                  <p class="settings-hint" id="frequent-commands"></p>
                   <button type="button" class="btn btn-primary" id="voice-test-btn" aria-controls="wake-word-form">마이크 테스트</button>
                   <form class="setting-block" id="wake-word-form" hidden>
                     <label class="field-label" for="wake-word-input">미리보기 명령</label>

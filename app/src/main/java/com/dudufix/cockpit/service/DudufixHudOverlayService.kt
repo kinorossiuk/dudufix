@@ -32,6 +32,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -48,6 +49,7 @@ import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
 import com.dudufix.cockpit.ui.TRIP_RESET_DONE
 import com.dudufix.cockpit.ui.TRIP_RESET_TITLE
+import com.dudufix.cockpit.ui.VoiceWakeBadge
 import com.dudufix.cockpit.ui.averageText
 import com.dudufix.cockpit.ui.resetMessage
 import com.dudufix.cockpit.ui.theme.OverlayTokenColors
@@ -118,6 +120,7 @@ class DudufixHudOverlayService : Service() {
     private var coolantView: TextView? = null
     private var voltageView: TextView? = null
     private var fuelTripView: TextView? = null
+    private var voiceBadge: VoiceWakeBadge? = null
     private var tripDialog: AlertDialog? = null
 
     private var clockJob: Job? = null
@@ -232,6 +235,12 @@ class DudufixHudOverlayService : Service() {
         // head unit.
         attachOrUpdateOverlay()
         startTelemetryLoops()
+        scope.launch {
+            VoiceWakeService.status.collect { voiceBadge?.bind(it, latestIsNight) }
+        }
+        scope.launch {
+            VoiceWakeService.level.collect { voiceBadge?.showLevel(it) }
+        }
         scope.launch {
             combine(
                 cockpitVisible,
@@ -697,8 +706,13 @@ class DudufixHudOverlayService : Service() {
                 }
             }
 
-            val spacer = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            val badge = VoiceWakeBadge(this)
+            voiceBadge = badge
+            val voiceSpace = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, barHeightPx, 1f)
+                addView(badge, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+                ))
             }
 
             val telemetryRow = LinearLayout(this).apply {
@@ -724,7 +738,7 @@ class DudufixHudOverlayService : Service() {
                 }
                 addView(tvSettings)
                 addView(tvRelayout)
-                addView(spacer)
+                addView(voiceSpace)
                 addView(telemetryRow)
             }
 
@@ -792,6 +806,11 @@ class DudufixHudOverlayService : Service() {
             }
         }
 
+        val badge = VoiceWakeBadge(this, compact = true)
+        voiceBadge = badge
+        root.addView(badge, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(8) })
         root.addView(tvTime)
         root.addView(tvCity)
         root.addView(tvWeather)
@@ -879,6 +898,7 @@ class DudufixHudOverlayService : Service() {
 
     private fun updateHudTexts() {
         val root = hudContainer ?: return
+        voiceBadge?.bind(VoiceWakeService.status.value, latestIsNight)
         val cfg = cachedConfig
         val formatter = if (cfg.use24Hour) clockFormat24 else clockFormat12
         // ZonedDateTime picks up a timezone change after boot, which a cached
@@ -1164,6 +1184,7 @@ class DudufixHudOverlayService : Service() {
         coolantView = null
         voltageView = null
         fuelTripView = null
+        voiceBadge = null
         lastBgCol = null
         lastBorderCol = null
         lastPrimaryCol = null
@@ -1323,6 +1344,9 @@ class DudufixHudOverlayService : Service() {
         }
 
         internal fun isCockpitVisible(): Boolean = cockpitVisible.value
+
+        internal fun hasVoiceSurface(): Boolean =
+            cockpitVisible.value || activeInstance?.hudContainer?.isShown == true
 
         internal fun refreshAfterWake() {
             activeInstance?.run {

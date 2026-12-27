@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +66,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +93,7 @@ import com.dudufix.cockpit.service.HeadlightState
 import com.dudufix.cockpit.service.MediaSessionNotificationService
 import com.dudufix.cockpit.service.SplitLaunchResult
 import com.dudufix.cockpit.service.SplitScreenOrchestrator
+import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.delay
@@ -270,9 +274,10 @@ private fun CockpitTopTelemetryBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(tokens.space4, Alignment.End)
     ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { VoiceHeaderBadge() }
         Text(nowText, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
         Row(
-            modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {
+            modifier = Modifier.widthIn(max = 174.dp).clearAndSetSemantics {
                 contentDescription = weather.description
             },
             verticalAlignment = Alignment.CenterVertically,
@@ -309,6 +314,17 @@ private fun CockpitTopTelemetryBar(
 }
 
 @Composable
+private fun VoiceHeaderBadge() {
+    val status by VoiceWakeService.status.collectAsStateWithLifecycle()
+    val level by VoiceWakeService.level.collectAsStateWithLifecycle()
+    val night = LocalDsTokens.current.surfaceCard.luminance() < 0.5f
+    AndroidView(factory = { VoiceWakeBadge(it) }) {
+        it.bind(status, night)
+        it.showLevel(level)
+    }
+}
+
+@Composable
 private fun PipLaunchStatus(
     result: SplitLaunchResult,
     onRetry: () -> Unit,
@@ -324,6 +340,7 @@ private fun PipLaunchStatus(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(tokens.space3, Alignment.CenterVertically)
     ) {
+        VoiceHeaderBadge()
         if (result is SplitLaunchResult.Launching) {
             CircularProgressIndicator()
             Text("듀얼 PIP 배치 중…", color = tokens.textPrimary)

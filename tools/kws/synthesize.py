@@ -12,11 +12,11 @@ import sherpa_onnx as sherpa
 
 SPEAKERS = {"train": [0, 1, 2, 5, 6, 7], "dev": [3, 8], "test": [4, 9]}
 HARD = """
-재미|재밌네|재미가|재미있어|재미난|재미나|재밌나|재밌니|재밌다|재미나네|재미나요|재미나지
-재미난 일|재미나는|재미있는|재미있는 이야기|재민아|재민이|재민이는|재미야|재명아|지민아|지민이
-재미 아니|재미 아이|재미 많이|제 나이|내 나이|쟤 나이|재미난 이|게임 아이|쟤는 아이|제일 많이|제니야
-제니 나이|잼민이|제미나|제미니|제미나이트|제미나이야|재미나이가|재미나이 볼륨 삼십|제미나이 다음 곡|재미나이 집으로
-헤이 구글|하이 빅스비|아리아|시리야|지니야|누구야|재생해|음악 재생|미디어 볼륨|소리 줄여|다음 곡|집으로 가자
+픽스|픽스!|두두|두두픽스|두두 픽스|두두픽스 실행|두두픽스 설정|픽스 실행|픽스 켜 줘|픽스 해 줘|픽스 좀 해
+픽스가|픽스는|픽스를|픽스요|픽스해|픽스야 볼륨 삼십|픽스야 다음 곡|픽스야 집으로|픽스야 픽스야
+픽스야말로|픽스에|픽스하고|픽스돼|고정해|서비스야|버스야|택시야|믹스야|럭스야|박스야|엑스야|포커스야|오피스야
+피자야|픽시야|키스야|빅스비|빅스비야|빅스|피스|피스야|픽업이야|택시|주파수야|실수야|티맵이야|플렉스야
+재미나이|제미나이|헤이 구글|하이 빅스비|아리아|시리야|지니야|누구야|재생해|음악 재생|미디어 볼륨|소리 줄여|다음 곡|집으로 가자
 """
 NORMAL = """
 오늘은|안녕하세요|감사합니다|여보세요|기다려|어디야|안녕|배고파|잘 가|네|아니요|그래|아니 잠깐만|왜 그래|여기요
@@ -26,8 +26,8 @@ NORMAL = """
 커피 마실래|시작할게|안전 운전하세요|몇 시야|충전 중|공기 좋아|이쪽이야|바람이 많이 부네|이제 가자|잘했어|같이 가
 """
 EXTRA = {
-    "dev": "재밌잖아|제일 나은|재미란 게|재미가 없네|재민이야|재밌는 애|재미있니|재미나이 멈춰|미나야|차가 막히네|음량 높여|통화 종료",
-    "test": "재미없어|제일 나이 많은|재미있냐|재밌는 아이|재밌나요|재미나게|잼민아|재미나이 노래 틀어|재민이 차|도착 예정입니다|후진입니다|볼륨을 내려 줘",
+    "dev": "두두픽스 업데이트|이건 픽스|택시 타자|맥스야|패스야|필수야|픽스할게|픽스야 멈춰|미나야|차가 막히네|음량 높여|통화 종료",
+    "test": "두두픽스 설정 열어 줘|여기서 픽스|티박스야|버스 타자|비슷해|파스타|피크야|픽스야 노래 틀어|픽스됐어|도착 예정입니다|후진입니다|볼륨을 내려 줘",
 }
 
 
@@ -35,7 +35,7 @@ def examples():
     for split, speakers in SPEAKERS.items():
         for sid in speakers:
             rng = random.Random(sid + 1201)
-            for word in ("재미나이", "제미나이"):
+            for word in ("픽스야", "픽쓰야"):
                 for suffix in ("", ".", "?", "!"):
                     for speed in (0.82, 0.93, 1.0, 1.1, 1.2):
                         yield split, sid, "wake", word + suffix, round(speed + rng.uniform(-0.025, 0.025), 3)
@@ -60,11 +60,14 @@ def generate(job):
         return
     gen = sherpa.GenerationConfig()
     gen.sid, gen.speed, gen.num_steps, gen.extra = sid, speed, 5, {"lang": "ko"}
-    audio = tts.generate(text, gen)
-    samples = resample_poly(np.asarray(audio.samples, dtype=np.float32), 16000, audio.sample_rate)
-    if len(samples) < 3200 or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 0.001:
-        raise ValueError((sid, text, speed))
-    np.save(path, samples)
+    # Short prompts can yield a silent take. Never train on one or cache it as a valid example.
+    for _ in range(5):
+        audio = tts.generate(text, gen)
+        samples = resample_poly(np.asarray(audio.samples, dtype=np.float32), 16000, audio.sample_rate)
+        if len(samples) >= 3200 and np.isfinite(samples).all() and np.max(np.abs(samples)) >= 0.001:
+            np.save(path, samples)
+            return
+    raise ValueError((sid, text, speed))
 
 
 if __name__ == "__main__":

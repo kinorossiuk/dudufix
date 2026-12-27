@@ -12,7 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 OUTPUT = ROOT / "app/build/outputs/apk"
-MODEL = "assets/voice/jaemi.kws"
+MODEL = "assets/voice/fixya.kws"
 BASE = "com.dudufix.cockpit"
 PIP_SUFFIX = "-pip-diagnostics"
 PIP_NOTES = (
@@ -61,7 +61,8 @@ def verify(apk, code, version, *, voice):
     if (f'"{BASE}.diagnostics"' in application) != voice:
         raise ValueError(f"Unexpected voice history authority in {apk}")
     with ZipFile(apk) as archive:
-        if (MODEL in archive.namelist()) != voice:
+        models = [name for name in archive.namelist() if name.endswith(".kws")]
+        if models != ([MODEL] if voice else []):
             raise ValueError(f"Unexpected wake model in {apk}")
         if voice and archive.read(MODEL) != (ROOT / "app/src/kwsTrial" / MODEL).read_bytes():
             raise ValueError("The voice APK does not contain the current model")
