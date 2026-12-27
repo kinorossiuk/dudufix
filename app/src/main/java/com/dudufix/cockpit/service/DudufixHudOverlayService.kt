@@ -49,6 +49,7 @@ import com.dudufix.cockpit.domain.weather.WeatherUiState
 import com.dudufix.cockpit.receiver.BootAndWakeReceiver
 import com.dudufix.cockpit.ui.TRIP_RESET_DONE
 import com.dudufix.cockpit.ui.TRIP_RESET_TITLE
+import com.dudufix.cockpit.ui.EcoBadge
 import com.dudufix.cockpit.ui.VoiceWakeBadge
 import com.dudufix.cockpit.ui.averageText
 import com.dudufix.cockpit.ui.resetMessage
@@ -120,6 +121,7 @@ class DudufixHudOverlayService : Service() {
     private var coolantView: TextView? = null
     private var voltageView: TextView? = null
     private var fuelTripView: TextView? = null
+    private var ecoBadge: EcoBadge? = null
     private var voiceBadge: VoiceWakeBadge? = null
     private var tripDialog: AlertDialog? = null
 
@@ -672,6 +674,12 @@ class DudufixHudOverlayService : Service() {
             setOnClickListener { confirmTripReset() }
         }
         fuelTripView = tvTrip
+        val eco = EcoBadge(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        }
+        ecoBadge = eco
 
         if (wantFreeformBar) {
             val barHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP)
@@ -724,6 +732,7 @@ class DudufixHudOverlayService : Service() {
                 addView(tvWeather)
                 addView(tvCoolant)
                 addView(tvVoltage)
+                addView(eco)
                 addView(tvTrip)
             }
 
@@ -816,6 +825,7 @@ class DudufixHudOverlayService : Service() {
         root.addView(tvWeather)
         root.addView(tvCoolant)
         root.addView(tvVoltage)
+        root.addView(eco)
         root.addView(tvTrip)
 
         val layoutType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -907,7 +917,9 @@ class DudufixHudOverlayService : Service() {
 
         val cText = latestObd.coolantDisplayText
         val voltageText = latestObd.voltageDisplayText
-        val fuelText = ObdCoolantManager.fuelTrip.value.totals.averageText()
+        val trip = ObdCoolantManager.fuelTrip.value
+        ecoBadge?.bind(trip.eco, latestIsNight)
+        val fuelText = trip.totals.averageText()
 
         val isFreeformBar = attachedAsFreeformBar == true
         val borderCol = when {
@@ -1184,6 +1196,7 @@ class DudufixHudOverlayService : Service() {
         coolantView = null
         voltageView = null
         fuelTripView = null
+        ecoBadge = null
         voiceBadge = null
         lastBgCol = null
         lastBorderCol = null

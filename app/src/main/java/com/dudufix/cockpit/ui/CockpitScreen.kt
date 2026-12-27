@@ -875,11 +875,20 @@ private fun DiagnosticsAndSettingsPanel(
             }
             SettingsCategory.OBD -> {
                 obdSettings(Modifier.fillMaxWidth())
-                FuelTripPanel(config) { gasoline, cc ->
-                    prefs.setTripCalculation(gasoline, cc)
+                fun reloadTripSettings() {
                     val updated = prefs.load()
                     ObdCoolantManager.updateConfig(updated)
                     onConfigChanged(updated)
+                }
+                FuelTripPanel(config, saveEco = { enabled, target ->
+                    prefs.setEcoDisplay(enabled, target)
+                    reloadTripSettings()
+                }, saveGps = { enabled ->
+                    prefs.setGpsDistanceAssist(enabled)
+                    reloadTripSettings()
+                }) { gasoline, cc ->
+                    prefs.setTripCalculation(gasoline, cc)
+                    reloadTripSettings()
                 }
                 SettingsDisclosure("OBD 연결·수온 테스트") {
                     Text("OBD 연결 모드", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)

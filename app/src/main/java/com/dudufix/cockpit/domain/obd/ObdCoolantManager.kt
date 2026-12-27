@@ -19,6 +19,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -249,7 +250,7 @@ object ObdCoolantManager {
     const val EXTRA_TEMP_C = "temp_c"
     const val EXTRA_VOLTAGE = "voltage"
 
-    private const val POLL_INTERVAL_MILLIS = 2500L
+    private const val POLL_INTERVAL_MILLIS = FuelTripPoller.IDLE_DELAY
     private const val SCAN_TIMEOUT_MILLIS = 10000L
     private const val AT_COMMAND_TIMEOUT_MILLIS = 2200L
     private const val ATZ_COMMAND_TIMEOUT_MILLIS = 3000L
@@ -299,6 +300,11 @@ object ObdCoolantManager {
 
     /** A user confirmation is the only path to a new trip. No commands go to the car. */
     internal fun resetFuelTrip() = trip.reset(System.currentTimeMillis())
+
+    internal fun calibrateTrip(snapshot: FuelTripTotals, liters: Double, km: Double?) =
+        trip.calibrateAndReset(snapshot, liters, km, System.currentTimeMillis())
+
+    internal fun clearFuelCalibration(expected: FuelCalibration) = trip.clearCalibration(expected)
 
     private val _telemetry = MutableStateFlow(ObdTelemetryState())
     private val testCoolantTemp = MutableStateFlow<Int?>(null)
@@ -473,6 +479,8 @@ object ObdCoolantManager {
     fun updateConfig(config: CockpitConfig) {
         val previous = cachedConfig
         cachedConfig = config
+        trip.setEcoTarget(if (config.ecoEnabled) config.ecoTarget else 0)
+        trip.setGpsAssist(config.gpsDistanceAssist)
         if (previous != null && (previous.gasolineEstimate != config.gasolineEstimate ||
                 previous.engineCc != config.engineCc || previous.obdAddress != config.obdAddress)
         ) trip.interrupt()
@@ -487,8 +495,11 @@ object ObdCoolantManager {
         val ctx = context.applicationContext
         appContext = ctx
         tripPrefs = CockpitPreferences(ctx)
-        cachedConfig = tripPrefs.load()
+        val initial = tripPrefs.load()
+        cachedConfig = initial
+        trip.setEcoTarget(if (initial.ecoEnabled) initial.ecoTarget else 0)
         trip.restore(tripPrefs.loadFuelTrip())
+        trip.setGpsAssist(initial.gpsDistanceAssist)
         displayOn = ctx.getSystemService(PowerManager::class.java)?.isInteractive ?: true
         trip.setVehicleAwake(displayOn)
         ctx.safeRegisterReceiver(powerReceiver, IntentFilter().apply {
@@ -510,6 +521,7 @@ object ObdCoolantManager {
                 delay(1000L)
                 val now = SystemClock.elapsedRealtime()
                 _telemetry.update { it.expireCoolant(now) }
+                trip.expire(now)
                 synchronized(this@ObdCoolantManager) {
                     if (!trip.awake) return@synchronized
                     val cfg = cachedConfig ?: CockpitPreferences(ctx).load().also { cachedConfig = it }
@@ -1057,8 +1069,33 @@ object ObdCoolantManager {
         }
         val end = SystemClock.elapsedRealtime()
         if (connectionId.get() != id) return
-        val fresh = end - start <= TRIP_SAMPLE_TIMEOUT_MILLIS
-        trip.record(ticket, end, if (fresh) reading else TripReading.Pause.INCOMPLETE)
+        val fresh = reader.withinBudget(start, end, TRIP_SAMPLE_TIMEOUT_MILLIS)
+        val speedFix = if (fresh && cfg.gpsDistanceAssist && reading is TripReading.Running &&
+            reading.speedKph in GpsMatcher.SPEED_RANGE && !trip.state.value.totals.hasDashboardDistance
+        ) lastGpsSpeed() else null
+        trip.record(ticket, reader.sampledAt, if (fresh) reading else TripReading.Pause.INCOMPLETE,
+            speedFix, reader.signals)
+    }
+
+    // Reuse a navigation fix if available. Never start GPS, request permission or retain coordinates.
+    private fun lastGpsSpeed(): GpsSpeed? {
+        val ctx = appContext ?: return null
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return runCatching {
+            val fix = ctx.getSystemService(LocationManager::class.java)
+                ?.getLastKnownLocation(LocationManager.GPS_PROVIDER) ?: return null
+            if (!fix.hasSpeed() || !fix.hasSpeedAccuracy() || !fix.hasAccuracy()) return null
+            GpsSpeed(fix.elapsedRealtimeNanos / 1_000_000L, fix.speed * 3.6, fix.accuracy.toDouble(),
+                fix.speedAccuracyMetersPerSecond.toDouble())
+        }.getOrNull()
+    }
+
+    private fun cycleDelay(start: Long, reader: FuelTripPoller, coolantMisses: Int): Long {
+        val running = trip.state.value.reading as? TripReading.Running
+        val fast = running != null && running.speedKph > 0 && !reader.promptLost && coolantMisses == 0
+        return FuelTripPoller.nextDelay(SystemClock.elapsedRealtime() - start, fast)
     }
 
     @SuppressLint("MissingPermission")
@@ -1080,9 +1117,10 @@ object ObdCoolantManager {
                 var consecutiveSilentCycles = 0
                 var consecutiveWriteFailures = 0
                 var needsProtocolSearch = true
-                val tripReader = FuelTripPoller()
+                val tripReader = FuelTripPoller(SystemClock::elapsedRealtime)
                 while (isActive && gattReady && connectionId.get() == id) {
-                    pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
+                    val cycleStart = SystemClock.elapsedRealtime()
+                    pollLoopHeartbeatMillis = cycleStart
                     if (!trip.awake) {
                         delay(POLL_INTERVAL_MILLIS)
                         continue
@@ -1144,7 +1182,7 @@ object ObdCoolantManager {
                     pollExtras(id, tripReader, atrvRaw?.contains('>') == true && consecutiveMisses != 2) { cmd, timeout ->
                         sendBleCommand(id, cmd, timeout)
                     }
-                    delay(POLL_INTERVAL_MILLIS)
+                    delay(cycleDelay(cycleStart, tripReader, consecutiveMisses))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1366,9 +1404,10 @@ object ObdCoolantManager {
                 var consecutiveMisses = 0
                 var consecutiveSilentCycles = 0
                 var needsProtocolSearch = true
-                val tripReader = FuelTripPoller()
+                val tripReader = FuelTripPoller(SystemClock::elapsedRealtime)
                 while (isActive && connectedSocket.isConnected && connectionId.get() == id) {
-                    pollLoopHeartbeatMillis = SystemClock.elapsedRealtime()
+                    val cycleStart = SystemClock.elapsedRealtime()
+                    pollLoopHeartbeatMillis = cycleStart
                     if (!trip.awake) {
                         delay(POLL_INTERVAL_MILLIS)
                         continue
@@ -1422,7 +1461,7 @@ object ObdCoolantManager {
                     pollExtras(id, tripReader, atrvRaw?.contains('>') == true && consecutiveMisses != 2) { cmd, timeout ->
                         sendSpp(cmd, timeout)
                     }
-                    delay(POLL_INTERVAL_MILLIS)
+                    delay(cycleDelay(cycleStart, tripReader, consecutiveMisses))
                 }
                 if (isActive) {
                     synchronized(this@ObdCoolantManager) {

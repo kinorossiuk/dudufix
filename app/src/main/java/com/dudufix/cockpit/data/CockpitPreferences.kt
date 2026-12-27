@@ -4,7 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
+import com.dudufix.cockpit.domain.obd.EcoDrive
+import com.dudufix.cockpit.domain.obd.FuelCalibration
+import com.dudufix.cockpit.domain.obd.FuelMethod
+import com.dudufix.cockpit.domain.obd.FuelTripPoller
 import com.dudufix.cockpit.domain.obd.FuelTripTotals
+import com.dudufix.cockpit.domain.obd.GpsComparison
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -56,7 +61,10 @@ data class CockpitConfig(
     val obdName: String = "",
     val obdMode: ObdConnectionMode = ObdConnectionMode.AUTO_BLE_THEN_SPP,
     val gasolineEstimate: Boolean = true,
-    val engineCc: Int = 0,
+    val engineCc: Int = FuelTripPoller.DEFAULT_ENGINE_CC,
+    val ecoEnabled: Boolean = true,
+    val ecoTarget: Int = EcoDrive.DEFAULT_TARGET,
+    val gpsDistanceAssist: Boolean = true,
     val fallbackCityKey: String = "SEOUL",
     val cachedWeatherTempC: Float? = null,
     val cachedWeatherCode: Int = -1,
@@ -139,7 +147,11 @@ class CockpitPreferences(context: Context) {
             obdName = stringVal(KEY_OBD_NAME).orEmpty(),
             obdMode = ObdConnectionMode.entries[obdModeOrdinal],
             gasolineEstimate = boolVal(KEY_GASOLINE_ESTIMATE, true),
-            engineCc = intVal(KEY_ENGINE_CC, 0),
+            engineCc = intVal(KEY_ENGINE_CC, FuelTripPoller.DEFAULT_ENGINE_CC),
+            ecoEnabled = boolVal(KEY_ECO_ENABLED, true),
+            gpsDistanceAssist = boolVal(KEY_GPS_DISTANCE_ASSIST, true),
+            ecoTarget = intVal(KEY_ECO_TARGET, EcoDrive.DEFAULT_TARGET).takeIf { it in EcoDrive.TARGET_RANGE }
+                ?: EcoDrive.DEFAULT_TARGET,
             fallbackCityKey = stringVal(KEY_CITY_KEY).orEmpty().ifBlank { "SEOUL" },
             cachedWeatherTempC = cachedTemp,
             cachedWeatherCode = intVal(KEY_WEATHER_CODE, -1),
@@ -239,13 +251,28 @@ class CockpitPreferences(context: Context) {
             .apply()
     }
 
+    internal fun setEcoDisplay(enabled: Boolean, target: Int) {
+        require(target in EcoDrive.TARGET_RANGE)
+        prefs.edit().putBoolean(KEY_ECO_ENABLED, enabled).putInt(KEY_ECO_TARGET, target).apply()
+    }
+
+    internal fun setGpsDistanceAssist(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GPS_DISTANCE_ASSIST, enabled).apply()
+    }
+
     internal fun loadFuelTrip(): FuelTripTotals {
         val all = prefs.all
-        return FuelTripTotals(
+        val raw = FuelTripTotals(
             startedAtMillis = all[KEY_TRIP_START] as? Long ?: return FuelTripTotals(),
             distanceKm = Double.fromBits(all[KEY_TRIP_KM] as? Long ?: return FuelTripTotals()),
             fuelLiters = Double.fromBits(all[KEY_TRIP_LITERS] as? Long ?: return FuelTripTotals()),
             estimated = all[KEY_TRIP_ESTIMATED] as? Boolean ?: return FuelTripTotals()
+        )
+        return raw.copy(
+            method = if (KEY_TRIP_METHOD in all) FuelMethod.decode(all[KEY_TRIP_METHOD] as? String) else raw.method,
+            calibration = FuelCalibration.decode(all[KEY_TRIP_CALIBRATION] as? String),
+            gps = GpsComparison.decode(all[KEY_TRIP_GPS] as? String),
+            coveredLiters = Double.fromBits(all[KEY_TRIP_COVERED_LITERS] as? Long ?: 0L)
         ).validated()
     }
 
@@ -256,6 +283,10 @@ class CockpitPreferences(context: Context) {
             .putLong(KEY_TRIP_KM, trip.distanceKm.toBits())
             .putLong(KEY_TRIP_LITERS, trip.fuelLiters.toBits())
             .putBoolean(KEY_TRIP_ESTIMATED, trip.estimated)
+            .putString(KEY_TRIP_METHOD, trip.method?.encode().orEmpty())
+            .putString(KEY_TRIP_CALIBRATION, trip.calibration?.encode().orEmpty())
+            .putString(KEY_TRIP_GPS, trip.gps.encode())
+            .putLong(KEY_TRIP_COVERED_LITERS, trip.coveredLiters.toBits())
             .apply()
     }
 
@@ -451,6 +482,13 @@ class CockpitPreferences(context: Context) {
         private const val KEY_TRIP_KM = "trip_distance_km_bits"
         private const val KEY_TRIP_LITERS = "trip_fuel_liters_bits"
         private const val KEY_TRIP_ESTIMATED = "trip_estimated"
+        private const val KEY_TRIP_METHOD = "trip_method"
+        private const val KEY_TRIP_CALIBRATION = "trip_calibration"
+        private const val KEY_GPS_DISTANCE_ASSIST = "trip_gps_assist"
+        private const val KEY_TRIP_GPS = "trip_gps_comparison"
+        private const val KEY_TRIP_COVERED_LITERS = "trip_covered_liters_bits"
+        private const val KEY_ECO_ENABLED = "trip_eco_enabled"
+        private const val KEY_ECO_TARGET = "trip_eco_target"
         private const val KEY_LEFT_PKG = "left_package"
         private const val KEY_RIGHT_PKG = "right_package"
         private const val KEY_SPLIT_RATIO = "split_ratio"
