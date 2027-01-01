@@ -337,11 +337,12 @@ adb shell pm grant com.dudufix.cockpit android.permission.WRITE_SECURE_SETTINGS
 | [Android 10·14 음성 시험](RELEASE_CHECKLIST.md#118-음성-시험) | 1.1.8에서 가상 마이크로 절전 복귀 후 음량 조회를 확인했습니다. 음악과 길안내의 일시정지·복귀는 모의 앱으로 시험했습니다. |
 | [Android 10 연비 시험](RELEASE_CHECKLIST.md#119-연비와-eco) | 1.1.9에서 모의 OBD·GPS 신호로 연비, ECO 전환, 주유 보정과 재시작 후 기록 유지를 확인했습니다. |
 | [두 호출어와 음량 질문](RELEASE_CHECKLIST.md#r4에서-음량-질문과-명령-실행-확인) | 1.1.10에 반영한 기능을 가상 기기에서 시험했습니다. 안내음 두 번, 음량 설정 및 취소, 재생 재개와 문장 저장 끄기를 확인했습니다. |
+| [1.1.10 앱 내 OTA](RELEASE_CHECKLIST.md#1110-공개-ota-확인) | Android 14 가상 기기에서 Voice 빌드 44를 45로 업데이트하고 Stable을 거쳐 Voice로 돌아왔습니다. 호출 대기 설정과 이력이 유지됐고, 두 호출어와 상단 글씨 터치로 음량을 조회하거나 조절했습니다. |
 | [Android 14 공개판 설치와 전환](RELEASE_CHECKLIST.md#119-공개-ota-확인) | Voice 1.1.8에서 1.1.9로 앱 내 업데이트한 뒤 Voice → Stable → Voice로 전환해 트립, 보정값, PIP와 HUD 설정 유지를 확인했습니다. |
 
 **실차에서 추가 확인이 필요한 항목**은 실제 시동을 껐다 켠 뒤 길안내 유지, Stable과 Voice 왕복 전환, PIP·HUD와 음성 대기 동시 실행, 상단 글씨를 누른 뒤 하단 위젯의 터치 반응, 차량 마이크 호출 성능, 실제 주유량 대비 연비 오차입니다. [실기기 체크리스트](RELEASE_CHECKLIST.md#남은-실기기-확인-항목)에서 세부 조건을 확인하세요.
 
-[이전 버전별 검증 기록](https://github.com/kinorossiuk/dudufix/blob/30250ecc4f4a12acf5a86556e478c89f259b643f/README.md#검증-범위) · [릴리스 체크리스트](RELEASE_CHECKLIST.md) · [1.1.9 빌드 결과](https://github.com/kinorossiuk/dudufix/actions/runs/52045073174)
+[이전 버전별 검증 기록](https://github.com/kinorossiuk/dudufix/blob/30250ecc4f4a12acf5a86556e478c89f259b643f/README.md#검증-범위) · [릴리스 체크리스트](RELEASE_CHECKLIST.md) · [1.1.10 빌드 결과](https://github.com/kinorossiuk/dudufix/actions/runs/53081735812)
 
 ## 빌드 및 검증
 
