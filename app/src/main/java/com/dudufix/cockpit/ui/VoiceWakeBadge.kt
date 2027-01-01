@@ -12,11 +12,12 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.dudufix.cockpit.BuildConfig
+import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.service.VoiceWakeStatus
 import com.dudufix.cockpit.service.WakePhase
 import kotlin.math.roundToInt
 
-/** Shared by the overlay and the settings header. No extra windows, focus or touch targets. */
+/** Shared by the overlay and the settings header. Only the badge itself is a microphone button. */
 internal class VoiceWakeBadge(context: Context, private val compact: Boolean) : LinearLayout(context) {
     constructor(context: Context) : this(context, compact = false)
 
@@ -34,6 +35,8 @@ internal class VoiceWakeBadge(context: Context, private val compact: Boolean) : 
 
     init {
         gravity = Gravity.CENTER_VERTICAL
+        isSoundEffectsEnabled = false
+        setOnClickListener { if (lastStatus?.canTap == true) VoiceWakeService.requestManualWake() }
         background = shape
         setPadding(dp(12), 0, dp(14), 0)
         addView(symbol, LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(7) })
@@ -51,7 +54,7 @@ internal class VoiceWakeBadge(context: Context, private val compact: Boolean) : 
         val idle = phase == WakePhase.STANDBY || phase == WakePhase.OFF || phase == WakePhase.PAUSED
         visibility = if (phase == WakePhase.OFF && (!BuildConfig.VOICE_TRIAL || compact)) GONE else VISIBLE
         val fill = when (phase) {
-            WakePhase.VERIFYING, WakePhase.DETECTED, WakePhase.PROCESSING, WakePhase.STARTING -> 0xFF1957CC.toInt()
+            WakePhase.VERIFYING, WakePhase.DETECTED, WakePhase.ASKING_VOLUME, WakePhase.PROCESSING, WakePhase.STARTING -> 0xFF1957CC.toInt()
             WakePhase.LISTENING -> 0xFF007456.toInt()
             WakePhase.RESULT -> 0xFF006273.toInt()
             WakePhase.MISSED, WakePhase.ERROR, WakePhase.RETRYING, WakePhase.BLOCKED -> 0xFF984400.toInt()
@@ -59,11 +62,13 @@ internal class VoiceWakeBadge(context: Context, private val compact: Boolean) : 
         }
         val ink = if (!idle) Color.WHITE else if (night) 0xFFD4E2F6.toInt() else 0xFF274366.toInt()
         shape.setColor(fill)
-        minimumHeight = dp(if (compact || idle) 30 else 36)
+        minimumHeight = dp(if (compact) 36 else 44)
         label.textSize = if (compact || idle) 14f else 17f
         label.setTextColor(ink)
-        label.text = if (compact && phase == WakePhase.LISTENING) phase.label else status.headline
-        contentDescription = status.message
+        label.text = if (compact && phase == WakePhase.LISTENING) status.message.substringBefore("  ·  ") else status.headline
+        isClickable = status.canTap
+        isFocusable = status.canTap
+        contentDescription = if (status.canTap) "${status.message}. 눌러서 음성 명령 시작" else status.message
         symbol.bind(phase, ink)
     }
 

@@ -5,11 +5,13 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -49,9 +51,11 @@ import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
 import com.dudufix.cockpit.domain.voice.VoiceHistory
 import com.dudufix.cockpit.domain.voice.VoiceMap
 import com.dudufix.cockpit.domain.voice.VoiceTestResult
+import com.dudufix.cockpit.domain.voice.cueProblem
 import com.dudufix.cockpit.service.VoiceWakeService
 import com.dudufix.cockpit.service.VoiceAudioWindow
 import com.dudufix.cockpit.service.playReadyTone
+import com.dudufix.cockpit.service.playVolumePrompt
 import com.dudufix.cockpit.ui.icons.CockpitVectors
 import com.dudufix.cockpit.ui.theme.LocalDsTokens
 import kotlinx.coroutines.CancellationException
@@ -122,6 +126,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         if (capture == null && !wake.enabled) {
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 val commandAudio = VoiceAudioWindow(context)
+                var cueWarning: String? = null
                 suspend fun listen(): VoiceTestResult {
                     val completion = CompletableDeferred<Unit>()
                     return recognizer.listen(
@@ -129,7 +134,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                         onListening = { source ->
                             commandAudio.ensureQuiet()
                             finishRecording = completion
-                            response = "지금 말씀하세요. · $source 입력 대기"
+                            response = "지금 말씀하세요. · ${cueWarning ?: "$source 입력 대기"}"
                         },
                         onInputDetected = {
                             response = "마이크 입력이 감지됐습니다. 말한 뒤 ‘말하기 완료’를 누르세요."
@@ -147,11 +152,18 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                     var result = listen()
                     if (result is VoiceTestResult.Recognized && VoiceCommand.parse(result.text) == VoiceCommand.Wake) {
                         response = "네, 말씀하세요."
-                        if (commandAudio.begin()) playReadyTone(context)
+                        cueWarning = cueProblem(playReadyTone(context, commandAudio.begin()))
                         delay(60L)
                         result = listen()
                     }
-                    val command = (result as? VoiceTestResult.Recognized)?.let { VoiceCommand.parse(it.text) }
+                    var command = (result as? VoiceTestResult.Recognized)?.let { VoiceCommand.parse(it.text) }
+                    val asking = command == VoiceCommand.AskVolume
+                    if (asking) {
+                        response = VoiceCommand.VOLUME_PROMPT
+                        cueWarning = cueProblem(playVolumePrompt(context, commandAudio.begin())) ?: VoiceCommand.VOLUME_PROMPT
+                        result = listen()
+                        command = (result as? VoiceTestResult.Recognized)?.let { VoiceCommand.parseVolumeReply(it.text) }
+                    }
                     commandAudio.end(command)
                     response = when (result) {
                         VoiceTestResult.InputSilenced -> "Android가 마이크 입력을 차단했습니다. 통화나 다른 음성 앱을 종료한 뒤 다시 시도하세요."
@@ -161,7 +173,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
                         is VoiceTestResult.Recognized -> {
                             val feedback = command?.let {
                                 withContext(Dispatchers.IO) { executor.execute(it) }
-                            } ?: "등록된 명령을 찾지 못했습니다."
+                            } ?: if (asking) "볼륨을 바꾸지 않았어요." else "등록된 명령을 찾지 못했습니다."
                             "‘${result.text.take(60)}’ · $feedback"
                         }
                     }
@@ -200,9 +212,12 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("${VoiceCommand.WAKE_WORD} 호출 대기", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+        Text("${VoiceCommand.WAKE_LABEL} 호출 대기", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary,
+            modifier = Modifier.clickable(enabled = wake.canTap, onClickLabel = "음성 명령 시작") {
+                VoiceWakeService.requestManualWake()
+            })
         Switch(
-            modifier = Modifier.semantics { contentDescription = "${VoiceCommand.WAKE_WORD} 호출 대기" },
+            modifier = Modifier.semantics { contentDescription = "${VoiceCommand.WAKE_LABEL} 호출 대기" },
             checked = wake.enabled,
             enabled = capture == null,
             onCheckedChange = { enabled ->
@@ -218,8 +233,10 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
     LegacyVoiceNotice()
     VoiceGuideEntry(wake.enabled)
     if (wake.enabled) {
-        Text(wake.message, color = tokens.textPrimary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        Text("음소거 상태에서도 초록색 ‘지금 말씀하세요’가 뜨면 말하세요. 명령을 들을 때 음악과 길안내 음성에 일시정지를 요청합니다.", color = tokens.textSecondary)
+        Text(wake.message, color = tokens.textPrimary, modifier = Modifier
+            .clickable(enabled = wake.canTap, onClickLabel = "음성 명령 시작") { VoiceWakeService.requestManualWake() }
+            .semantics { liveRegion = LiveRegionMode.Polite })
+        Text("상단의 호출어를 눌러도 시작됩니다. 음악이 잠시 멈추고 ‘지금 말씀하세요’가 뜨면 말하세요. 미디어가 음소거된 상태에서는 안내음과 질문이 들리지 않습니다.", color = tokens.textSecondary)
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(tokens.space2)) {
             val completion = finishRecording
@@ -273,7 +290,7 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
         )
     }
 
-    if (BuildConfig.VOICE_TRIAL) VoiceHistoryPanel()
+    if (BuildConfig.VOICE_TRIAL) VoiceHistoryPanel(prefs)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -333,11 +350,13 @@ internal fun VoiceSettingsPanel(prefs: CockpitPreferences) {
 }
 
 @Composable
-private fun VoiceHistoryPanel() {
+private fun VoiceHistoryPanel(prefs: CockpitPreferences) {
     val tokens = LocalDsTokens.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val writeFailed by VoiceHistory.writeFailed.collectAsStateWithLifecycle()
+    var saveText by remember(prefs) { mutableStateOf(prefs.isVoiceTextEnabled()) }
+    var confirmClear by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/tab-separated-values")) { uri ->
         if (uri != null) scope.launch {
@@ -355,8 +374,45 @@ private fun VoiceHistoryPanel() {
             }
         }
     }
-    Text("호출 대기 중 감지 시각과 점수, 명령 종류와 결과를 기기에 자동 보관합니다. " +
-        "오래된 기록부터 교체합니다. 원음과 발화 문장은 저장하지 않습니다.", color = tokens.textSecondary)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("인식한 문장 저장", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+        Switch(checked = saveText, modifier = Modifier.semantics { contentDescription = "인식한 문장 저장" },
+            onCheckedChange = {
+                prefs.setVoiceTextEnabled(it)
+                VoiceDiagnostics.invalidatePendingText()
+                saveText = it
+            })
+    }
+    Text("호출 후보, 명령과 음량 답변을 받아쓴 글자만 이 기기에 최대 512 KiB 보관합니다. 주변 대화가 일부 포함될 수 있습니다. " +
+        "녹음 파일을 만들거나 자동 전송하지 않습니다. 승인된 ADB 연결에서 별도로 읽을 수 있습니다.",
+        color = tokens.textSecondary)
+    OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.heightIn(min = tokens.controlMd)) {
+        Text("저장한 문장 지우기")
+    }
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("저장한 문장을 지울까요?") },
+        text = { Text("호출 점수와 처리 결과는 유지됩니다. 문장 저장을 켜 두면 다음 호출부터 다시 기록합니다.") },
+        confirmButton = {
+            Button(onClick = {
+                confirmClear = false
+                scope.launch {
+                    status = try {
+                        VoiceHistory.clearTranscripts(context.applicationContext)
+                        "저장한 문장을 지웠습니다."
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        "저장한 문장을 지우지 못했습니다."
+                    }
+                }
+            }) { Text("지우기") }
+        },
+        dismissButton = { OutlinedButton(onClick = { confirmClear = false }) { Text("취소") } }
+    )
+    Text("일반 음성 이력에는 감지 시각과 점수, 명령 종류와 결과가 남습니다. 아래 파일에는 인식한 문장이 포함되지 않습니다.",
+        color = tokens.textSecondary)
     if (writeFailed) Text("일부 음성 이력을 저장하지 못했습니다. 기기 저장 공간을 확인해 주세요.", color = tokens.errorText)
     OutlinedButton(onClick = {
         runCatching { save.launch("dudufix-voice.tsv") }

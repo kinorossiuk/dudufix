@@ -3,7 +3,9 @@ package com.dudufix.cockpit.domain.voice
 import android.content.Context
 import android.util.Log
 import com.dudufix.cockpit.BuildConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.IOException
@@ -28,6 +30,20 @@ internal object VoiceHistory {
         .apply { allowCoreThreadTimeOut(true) }
 
     private fun journal(context: Context) = VoiceJournal(File(context.noBackupFilesDir, "voice-history"))
+
+    private fun transcripts(context: Context) =
+        VoiceJournal(File(context.noBackupFilesDir, "voice-transcripts"), 128L * 1024)
+
+    fun appendTranscript(context: Context, monitor: Boolean, line: String) = enqueue {
+        transcripts(context).append(monitor, line)
+    }
+
+    suspend fun clearTranscripts(context: Context) = withContext(Dispatchers.IO) {
+        check(BuildConfig.VOICE_TRIAL)
+        VoiceDiagnostics.invalidatePendingText()
+        worker.submit { transcripts(context).clear() }.get()
+        Unit
+    }
 
     private fun enqueue(block: () -> Unit) {
         if (!BuildConfig.VOICE_TRIAL) return
@@ -68,10 +84,13 @@ internal object VoiceHistory {
         }
     }
 
-    fun export(context: Context, output: OutputStream) {
+    fun export(context: Context, output: OutputStream, includeText: Boolean = false) {
         check(BuildConfig.VOICE_TRIAL)
         // A slow or disconnected ADB reader must never hold the writer.
-        val snapshot = worker.submit<List<ByteArray>> { journal(context).snapshot() }.get()
+        val snapshot = worker.submit<List<ByteArray>> {
+            val events = journal(context).snapshot()
+            if (includeText) events + transcripts(context).snapshot() else events
+        }.get()
         VoiceJournal.writeSnapshot(snapshot, output)
     }
 }
@@ -122,8 +141,11 @@ internal class VoiceJournal(private val directory: File, private val maxBytes: L
         return index
     }
 
-    fun snapshot(): List<ByteArray> = listOf("turns.old", "turns", "monitor.old", "monitor")
-        .map { File(directory, it) }.filter { it.isFile }.map { it.readBytes() }
+    private fun parts() = listOf("turns.old", "turns", "monitor.old", "monitor").map { File(directory, it) }
+
+    fun clear() = parts().forEach { Files.deleteIfExists(it.toPath()) }
+
+    fun snapshot(): List<ByteArray> = parts().filter { it.isFile }.map { it.readBytes() }
 
     companion object {
         const val HEADER = "utc\telapsed_ms\tversion\tsession\tturn\tevent\tdetails\n"

@@ -73,8 +73,8 @@ internal fun VoiceGuideEntry(wakeEnabled: Boolean, modifier: Modifier = Modifier
                 if (guide.frequent.isNotEmpty()) FrequentCommands(guide)
             }
             if (guide.frequent.isEmpty()) {
-                val hint = if (wakeEnabled) "“${VoiceCommand.WAKE_WORD}” → 안내음 두 번 → “미디어 볼륨”"
-                    else "자동으로 부르려면 위의 ‘${VoiceCommand.WAKE_WORD} 호출 대기’를 켜세요."
+                val hint = if (wakeEnabled) "“픽스” 또는 “픽스야” → 안내음 두 번 → “미디어 볼륨”"
+                    else "자동으로 부르려면 위의 ‘${VoiceCommand.WAKE_LABEL} 호출 대기’를 켜세요."
                 Text(hint,
                     style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
             }
@@ -94,9 +94,9 @@ private data class CommandGroup(val title: String, val examples: List<VoiceExamp
 
 private val groups = listOf(
     CommandGroup("음량", listOf(VoiceExample.VOLUME, VoiceExample.LEVEL, VoiceExample.UP, VoiceExample.DOWN),
-        "‘미디어 볼륨’은 조회만 합니다. 0~100 사이 숫자로 바꾼 뒤 표시된 음량을 확인하세요."),
+        "“미디어 볼륨”이라고 하면 원하는 음량을 물어요. “오십으로” 또는 “취소”라고 답하세요. “노래 좀 줄여 줘”도 됩니다."),
     CommandGroup("유튜브 뮤직", listOf(VoiceExample.PLAY, VoiceExample.PAUSE, VoiceExample.NEXT, VoiceExample.PREVIOUS),
-        "앱·권한에서 유튜브 뮤직 제어 권한을 허용하세요. ‘음악 멈춰’로도 일시정지할 수 있습니다."),
+        "앱·권한에서 유튜브 뮤직 제어 권한을 허용하세요. “음악 잠깐 멈춰”나 “다음 노래 틀어 줘”도 됩니다."),
     CommandGroup("길안내", listOf(VoiceExample.HOME),
         "목적지는 집만 지원합니다. 음성 설정에 집 좌표를 저장하고 좌우 앱에 네이버지도나 Google 지도를 지정하세요.")
 )
@@ -121,7 +121,7 @@ private fun CommandGuideDialog(guide: VoiceGuide, dismiss: () -> Unit) {
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text("“${VoiceCommand.WAKE_WORD}”라고 부르세요. 안내음이 두 번 울리고 초록색 ‘지금 말씀하세요’가 뜨면 명령 한 가지를 말하세요.",
+                    Text("“픽스”나 “픽스야”라고 부르거나 상단의 호출어를 누르세요. 안내음이 두 번 울리고 ‘지금 말씀하세요’가 뜨면 명령을 말하세요.",
                         style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                     if (guide.frequent.isNotEmpty()) FrequentCommands(guide)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {

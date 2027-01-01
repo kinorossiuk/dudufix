@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
+import com.dudufix.cockpit.BuildConfig
 import com.dudufix.cockpit.domain.obd.EcoDrive
 import com.dudufix.cockpit.domain.obd.FuelCalibration
 import com.dudufix.cockpit.domain.obd.FuelMethod
@@ -302,6 +303,13 @@ class CockpitPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_VOICE_WAKE, enabled).apply()
     }
 
+    fun isVoiceTextEnabled(): Boolean = BuildConfig.VOICE_TRIAL &&
+        prefs.getBoolean(KEY_VOICE_TEXT, true)
+
+    fun setVoiceTextEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VOICE_TEXT, enabled).apply()
+    }
+
     fun loadHomeCoordinates(): String = synchronized(homeLock) {
         val saved = try {
             homeFile.readFully().toString(Charsets.UTF_8)
@@ -510,6 +518,7 @@ class CockpitPreferences(context: Context) {
         private const val KEY_OBD_MODE = "obd_mode"
         private const val KEY_CITY_KEY = "fallback_city_key"
         private const val KEY_VOICE_WAKE = "voice_wake"
+        private const val KEY_VOICE_TEXT = "voice_transcript_logging"
         private const val KEY_HOME_COORDINATES = "home_coordinates"
         private const val KEY_WEATHER_TEMP = "weather_temp"
         private const val KEY_WEATHER_CODE = "weather_code"

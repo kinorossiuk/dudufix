@@ -1,5 +1,5 @@
-Dudufix fixya.kws, 2026-12-27
-Original keyword spotting network trained from scratch for the Korean wake phrase "픽스야".
+Dudufix fixya.kws, 2026-12-31
+Original keyword spotting network trained from scratch for the Korean wake phrases "픽스" and "픽스야" and similar pronunciations.
 No third-party speech synthesis models or source recordings are bundled in this network.
 
 Training used Korean utterances synthesized with Supertonic 2 by Supertone Inc.

@@ -1,11 +1,12 @@
 package com.dudufix.cockpit.domain.voice
 
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Event
 import java.time.Instant
 import java.time.format.DateTimeParseException
 
 /** The guide and the usage summary share the bounded command names in the Voice journal. */
 internal enum class VoiceExample(val key: String, val phrase: String) {
-    VOLUME("get_volume", "미디어 볼륨"),
+    VOLUME("get_volume", "지금 볼륨 몇이야"),
     LEVEL("set_volume", "볼륨 삼십"),
     UP("volume_up", "볼륨 올려"),
     DOWN("volume_down", "볼륨 내려"),
@@ -21,6 +22,14 @@ internal enum class VoiceExample(val key: String, val phrase: String) {
 
 internal data class VoiceUsage(val example: VoiceExample, val count: Int)
 
+internal fun cueProblem(event: Event): String? = when (event) {
+    Event.CUE_NO_FOCUS -> "오디오 포커스 거부"
+    Event.CUE_BUSY -> "통화 등으로 안내음 생략"
+    Event.CUE_MUTED -> "미디어 음소거"
+    Event.CUE_FAILED -> "안내음 재생 실패"
+    else -> null
+}
+
 internal data class RecentWake(
     val at: Instant,
     val cue: String? = null,
@@ -32,7 +41,7 @@ internal data class VoiceGuide(
     val recent: RecentWake? = null,
     val frequent: List<VoiceUsage> = emptyList()
 ) {
-    val suggestion get() = frequent.firstOrNull()?.example?.phrase ?: VoiceExample.VOLUME.phrase
+    val suggestion get() = frequent.firstOrNull()?.example?.phrase ?: "미디어 볼륨"
 }
 
 /** Consumes complete journal rows in acquisition order, never transcripts or manual tests. */
@@ -57,12 +66,14 @@ internal class VoiceGuideIndex {
         val last = guide.recent ?: return
         if (key != turnKey || last.result != null) return
         val next = when (event) {
-            "CUE_STARTED" -> last.copy(cue = "안내음 시작")
-            "CUE_MUTED" -> last.copy(cue = "미디어 음소거")
-            "CUE_FAILED" -> last.copy(cue = "안내음 재생 실패")
+            "CUE_STARTED" -> last.copy(cue = "기본 안내음 재생 요청")
+            "CUE_PLAYED" -> last.copy(cue = "안내음 재생 완료")
+            "CUE_NO_FOCUS", "CUE_BUSY", "CUE_MUTED", "CUE_FAILED" -> last.copy(cue = cueProblem(Event.valueOf(event)))
             "COMMAND" -> last.copy(command = VoiceExample.entries.find { fields[6] == "type=${it.key}" })
             "NO_SPEECH" -> last.copy(result = "명령 대기 시간 종료")
             "EMPTY_DECODE", "UNKNOWN_COMMAND" -> last.copy(result = "명령을 알아듣지 못함")
+            "NO_VOLUME" -> last.copy(result = "볼륨 변경 없음")
+            "CANCELLED" -> last.copy(result = "취소함")
             "REPEATED_WAKE" -> last.copy(result = "호출어 반복")
             "COMMAND_ERROR" -> last.copy(result = "처리 오류")
             "INTERRUPTED" -> last.copy(result = "중단됨")

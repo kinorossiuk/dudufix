@@ -9,7 +9,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Streaming, standalone "픽스야" detector. One instance per microphone session.
+ * Streaming, standalone "픽스" / "픽스야" detector. One instance per microphone session.
  * tools/kws/train.py exports a temporal CNN with batch normalization folded into
  * its weights. No microphone data or intermediate features are written to disk.
  */
@@ -31,6 +31,7 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
     private var hits = 0
     private var candidates = 0
     private var cooldown = 0
+    private val endpoint = WakeEndpoint()
 
     init {
         val data = ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN)
@@ -57,11 +58,14 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
         hits = 0
         candidates = 0
         cooldown = 0
+        endpoint.reset()
         history.reset()
         overlap.fill(0f)
         energy.fill(0f)
         mel.forEach { it.fill(0f) }
     }
+
+    fun directSamples(): FloatArray = history.recent()
 
     /** Accept 32 ms of mono 16 kHz PCM. Reuse both 16 ms hops on the next pass. */
     fun accept(block: FloatArray): WakeDecision {
@@ -76,19 +80,23 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
         phase = 0
         var peak = 0f
         var tail = 0f
+        var floor = Float.POSITIVE_INFINITY
         for (i in 0 until BLOCKS) {
             val power = energy[(next + i) % BLOCKS]
             peak = maxOf(peak, power)
-            if (i >= BLOCKS - 13) tail = maxOf(tail, power)
+            if (i >= BLOCKS - 13) {
+                tail = maxOf(tail, power)
+                floor = minOf(floor, power)
+            }
         }
-        // Require two adjacent matches, then wait 256 ms to reject continuing speech.
+        // Require two adjacent matches and a further 512 ms to rule out continuing speech.
         // Compare speech-band energy so a low engine rumble need not stop first.
-        val quiet = peak > 0f && tail < peak * 0.12f
         val strong = hits and 3 == 3
+        val quiet = endpoint.observe(peak, tail, floor, strong)
         val weak = candidates and 3 == 3
         val score = if (peak > 0f) score() else Float.NEGATIVE_INFINITY
-        hits = (hits ushr 1) or (if (score >= threshold) 4 else 0)
-        candidates = (candidates ushr 1) or (if (score >= VERIFY_THRESHOLD) 4 else 0)
+        hits = (hits ushr 1) or (if (score >= threshold) SCORE_BIT else 0)
+        candidates = (candidates ushr 1) or (if (score >= VERIFY_THRESHOLD) SCORE_BIT else 0)
         if (cooldown > 0) cooldown--
         monitor?.observe(score, threshold, quiet, strong, weak, cooldown)
         if (quiet && strong) return WakeDecision.Accept
@@ -102,7 +110,7 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
 
     /** Observe the existing decision without changing the detector or logging every frame. */
     private class Monitor(private val trace: WakeMonitor) {
-        private val previous = FloatArray(3) { Float.NEGATIVE_INFINITY }
+        private val previous = FloatArray(SCORE_HISTORY) { Float.NEGATIVE_INFINITY }
         private var windows = 0
         private var noEnergy = 0
         private var below = 0
@@ -112,7 +120,7 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
         private var best = Float.NEGATIVE_INFINITY
 
         fun observe(score: Float, threshold: Float, quiet: Boolean, strong: Boolean, weak: Boolean, cooldown: Int) {
-            // At step t, bits 0 and 1 are the scores from t-3 and t-2, not t-1 and t.
+            // Bits 0 and 1 correspond to the oldest two entries in the score history.
             if (score.isFinite()) best = maxOf(best, score) else noEnergy++
             when {
                 (strong || weak) && !quiet -> continuing++
@@ -122,9 +130,8 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
                 previous[0] >= VERIFY_THRESHOLD -> single++
                 previous[0].isFinite() -> below++
             }
-            previous[0] = previous[1]
-            previous[1] = previous[2]
-            previous[2] = score
+            previous.copyInto(previous, startIndex = 1)
+            previous[previous.lastIndex] = score
             if (++windows == 469) flush() // approximately one minute of standby audio
         }
 
@@ -210,11 +217,51 @@ internal class WakeWordDetector(model: ByteArray, diagnostics: WakeMonitor? = nu
     }
 
     private companion object {
-        const val VERIFY_THRESHOLD = -3f
+        const val VERIFY_THRESHOLD = -1f
+        const val SCORE_HISTORY = 5
+        const val SCORE_BIT = 1 shl (SCORE_HISTORY - 1)
         const val BLOCKS = 46
         const val FRAMES = BLOCKS * 2 - 1
         const val STEPS = 96
         const val KERNEL = 5
+    }
+}
+
+// A steady fan can mask the end of the word. Never relax the gate for a weak
+// candidate or when the last 416 ms contain an energy burst from a new syllable.
+internal fun wakeTailQuiet(peak: Float, tail: Float, floor: Float, strong: Boolean): Boolean =
+    peak > 0f && (tail < peak * .12f || (strong && tail < peak * .18f && tail < floor * 2.8f))
+
+/** Compare three overlapping 416 ms tails. A strong pair may end in background sound
+ * already present 1.792 s earlier. A fresh syllable after a quiet lead-in still blocks it. */
+internal class WakeEndpoint {
+    private val tails = FloatArray(14)
+    private var next = 0
+    private var lastPeak = 0f
+    private var earlierPeak = 0f
+    private var quiet = 0
+    private var steady = 0
+
+    fun reset() {
+        tails.fill(0f)
+        next = 0
+        lastPeak = 0f
+        earlierPeak = 0f
+        quiet = 0
+        steady = 0
+    }
+
+    fun observe(peak: Float, tail: Float, floor: Float, strong: Boolean): Boolean {
+        val before = tails[next]
+        val end = maxOf(tail, tails[(next + tails.size - 1) % tails.size], tails[(next + tails.size - 2) % tails.size])
+        val background = before < earlierPeak * .75f && end < earlierPeak * .30f && end < before * 2.5f
+        tails[next] = tail
+        next = (next + 1) % tails.size
+        earlierPeak = lastPeak
+        lastPeak = peak
+        quiet = ((quiet shl 1) or if (wakeTailQuiet(peak, tail, floor, false)) 1 else 0) and 7
+        steady = ((steady shl 1) or if (wakeTailQuiet(peak, tail, floor, true)) 1 else 0) and 7
+        return quiet == 7 || (strong && (steady == 7 || background))
     }
 }
 

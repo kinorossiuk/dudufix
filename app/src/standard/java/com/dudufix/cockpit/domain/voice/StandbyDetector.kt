@@ -8,6 +8,8 @@ internal class StandbyDetector(assets: AssetManager, @Suppress("UNUSED_PARAMETER
     private val vad = createVoiceVad(assets, .45f, maxSpeech = 5f)
     private val history = VoiceAudioHistory(VOICE_SAMPLE_RATE * 8)
 
+    fun directSamples(): FloatArray = error("Stable always verifies an utterance")
+
     fun reset() {
         vad.reset()
         history.reset()

@@ -1,7 +1,6 @@
 package com.dudufix.cockpit.service
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.session.MediaController
@@ -51,20 +50,21 @@ internal class VoiceAudioWindow(context: Context) {
         focused = false
         val manager = audio ?: return false
         val before = player(PlaybackState.STATE_PLAYING)?.sessionToken
-        lateinit var focus: AudioFocusRequest
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setOnAudioFocusChangeListener { change ->
-                if (request === focus && change < 0) focused = false
-            }
-            .build()
-        val granted = runCatching { manager.requestAudioFocus(focus) }.getOrNull()
-        if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        fun requestFocus(gain: Int): AudioFocusRequest? {
+            lateinit var focus: AudioFocusRequest
+            focus = AudioFocusRequest.Builder(gain)
+                .setAudioAttributes(voiceCueAttributes())
+                .setOnAudioFocusChangeListener { change ->
+                    if (request === focus) focused = change > 0
+                }
+                .build()
+            val granted = runCatching { manager.requestAudioFocus(focus) }.getOrNull()
+            return focus.takeIf { granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
+        }
+        if (manager.mode != AudioManager.MODE_NORMAL) return false
+        val focus = requestFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            ?: requestFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            ?: return false
         request = focus
         focused = true
         // A manual wake test can open a second input window for its one command.

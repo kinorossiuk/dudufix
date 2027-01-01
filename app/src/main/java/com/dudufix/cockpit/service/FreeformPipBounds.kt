@@ -88,6 +88,31 @@ internal fun computeActiveFreeformPipLayout(
     )
 }
 
+internal data class VoiceSlotInsets(val left: Int = 0, val top: Int = 0, val right: Int = 0)
+
+// A tap on an overlay can also start a freeform resize on Android 10. When
+// captions sit under the bar, keep the entire badge inside one caption and
+// away from both sides of the divider, regardless of which app has focus.
+internal fun computeVoiceSlotInsets(
+    layout: FreeformLayoutGeometry,
+    slotLeftPx: Int,
+    slotWidthPx: Int,
+    barHeightPx: Int,
+    guardPx: Int
+): VoiceSlotInsets {
+    val top = maxOf(layout.leftBounds.top, layout.rightBounds.top) - layout.statusBarHeightPx
+    if (slotWidthPx <= 0 || top !in 0 until barHeightPx) return VoiceSlotInsets()
+    val start = layout.leftInsetPx + slotLeftPx
+    val leftRoom = (layout.leftBounds.right - guardPx - start).coerceIn(0, slotWidthPx)
+    val rightStart = (layout.rightBounds.left + guardPx - start).coerceIn(0, slotWidthPx)
+    // Use the wider interval so a change in the message never switches sides.
+    return if (leftRoom >= slotWidthPx - rightStart) {
+        VoiceSlotInsets(top = top, right = slotWidthPx - leftRoom)
+    } else {
+        VoiceSlotInsets(left = rightStart, top = top)
+    }
+}
+
 internal data class SeamGuardRect(
     val x: Int,
     val y: Int,

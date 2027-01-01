@@ -7,7 +7,9 @@ import com.dudufix.cockpit.service.FREEFORM_TOP_BAR_HEIGHT_DP
 import com.dudufix.cockpit.service.FreeformLayoutGeometry
 import com.dudufix.cockpit.service.FreeformWindowRect
 import com.dudufix.cockpit.service.FreeformWindowSnapshot
+import com.dudufix.cockpit.service.VoiceSlotInsets
 import com.dudufix.cockpit.service.computeFreeformPipBounds
+import com.dudufix.cockpit.service.computeVoiceSlotInsets
 import com.dudufix.cockpit.service.computeSeamGuardRect
 import com.dudufix.cockpit.service.freeformCaptionOverlapPx
 import com.dudufix.cockpit.service.freeformHudTopExtensionPx
@@ -84,6 +86,62 @@ class Fyt7862sPipTest {
         assertEquals(0, freeformCaptionOverlapPx(29, "generic_x86_64", 1f))
         for (overlap in listOf(-1, 0, 47)) {
             assertEquals(left.copy(top = 48) to right.copy(top = 48), layout(0.5f, overlap))
+        }
+    }
+
+    @Test
+    fun centeredVoiceButtonKeepsItsRightEdgeAwayFromTheMapResizeHandle() {
+        val panes = FreeformLayoutGeometry(left, right, 1280, 2)
+        // In a 1280 px bar the old centered 175 px badge extended to x=653.
+        // A tap at x=620 on the map's outer resize handle also started a drag.
+        val insets = computeVoiceSlotInsets(panes, 150, 831, 46, 40)
+        assertEquals(VoiceSlotInsets(top = 4, right = 382), insets)
+        assertEquals(599, 150 + 831 - insets.right)
+        assertEquals(6, panes.statusBarHeightPx + insets.top)
+        assertEquals(42, 46 - insets.top)
+    }
+
+    @Test
+    fun narrowerMusicPaneLeavesMoreRoomForVoiceOnTheMapSide() {
+        val (first, second) = layout(0.35f, 42)
+        val panes = FreeformLayoutGeometry(first, second, 1280, 2)
+        val insets = computeVoiceSlotInsets(panes, 150, 831, 46, 40)
+        assertEquals(VoiceSlotInsets(left = 339, top = 4), insets)
+        assertEquals(489, 150 + insets.left)
+    }
+
+    @Test
+    fun voiceSpaceFollowsActualPaneAndSystemInsets() {
+        val panes = FreeformLayoutGeometry(
+            FreeformWindowRect(42, 28, 681, 672), FreeformWindowRect(683, 28, 1322, 672),
+            1322, 24, leftInsetPx = 42
+        )
+        assertEquals(VoiceSlotInsets(top = 4, right = 382), computeVoiceSlotInsets(panes, 150, 831, 46, 40))
+        assertEquals(VoiceSlotInsets(top = 4), computeVoiceSlotInsets(panes, 150, 300, 46, 40))
+        assertEquals(VoiceSlotInsets(top = 4), computeVoiceSlotInsets(panes, 700, 200, 46, 40))
+    }
+
+    @Test
+    fun voiceSpaceWithoutCaptionOverlapKeepsTheExistingPlacement() {
+        val (first, second) = layout(0.5f, 0)
+        val generic = FreeformLayoutGeometry(first, second, 1280, 2)
+        assertEquals(VoiceSlotInsets(), computeVoiceSlotInsets(generic, 150, 831, 46, 40))
+        assertEquals(VoiceSlotInsets(), computeVoiceSlotInsets(generic, 150, 0, 46, 40))
+    }
+
+    @Test
+    fun voiceSpaceCannotCrossDividerWhenTelemetryWidthChanges() {
+        for (weight in listOf(0.35f, 0.5f, 0.65f)) {
+            val (first, second) = layout(weight, 42)
+            val panes = FreeformLayoutGeometry(first, second, 1280, 2)
+            for (width in 300..1120) {
+                val pad = computeVoiceSlotInsets(panes, 150, width, 46, 40)
+                val start = 150 + pad.left
+                val end = 150 + width - pad.right
+                assertTrue(start >= 150 && end <= 150 + width)
+                assertTrue(end - start >= 175)
+                assertTrue(end <= first.right - 40 || start >= second.left + 40)
+            }
         }
     }
 

@@ -28,7 +28,7 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.SetVolume(30), VoiceCommand.parse("볼륨 삼십으로 맞춰"))
         assertEquals(VoiceCommand.SetVolume(50), VoiceCommand.parse("볼륨 50으로 설정해"))
         assertEquals(VoiceCommand.SetVolume(4), VoiceCommand.parse("볼륨 네 퍼센트"))
-        assertEquals(VoiceCommand.GetVolume, VoiceCommand.parse("볼륨"))
+        assertEquals(VoiceCommand.AskVolume, VoiceCommand.parse("볼륨"))
         assertEquals(VoiceCommand.AdjustVolume(true), VoiceCommand.parse("볼륨 좀 올려 줘"))
         assertEquals(VoiceCommand.AdjustVolume(false), VoiceCommand.parse("미디어 볼륨을 낮춰주세요"))
     }
@@ -50,8 +50,16 @@ class VoiceCommandTest {
     @Test
     fun backgroundStandbyAcceptsOnlyTheStandaloneWakeWord() {
         assertTrue(VoiceCommand.isWakeWord("픽스야"))
+        assertTrue(VoiceCommand.isWakeWord("픽 스!"))
+        assertTrue(VoiceCommand.isWakeWord("픽쓰"))
+        for (variant in listOf("빅스", "빅스야", "빅쓰", "빅쓰야", "피스", "피스야", "피쓰", "피쓰야", "믹스야")) {
+            assertTrue(variant, VoiceCommand.isWakeWord(variant))
+            assertFalse(VoiceCommand.isWakeWord("$variant 다음 곡"))
+            assertNull(VoiceCommand.parse("$variant 다음 곡"))
+        }
+        assertEquals(VoiceCommand.Music.NEXT, VoiceCommand.parse("픽스, 다음 곡"))
         assertTrue(VoiceCommand.isWakeWord("픽쓰 야!"))
-        for (text in listOf("다음 곡", "볼륨 삼십", "집으로 안내", "픽스야 볼륨 삼십", "픽스야 이야기", "픽스", "픽스요", "두두픽스", "두두 픽스야", "재미나이", "제미나이", "헤이 픽스")) {
+        for (text in listOf("다음 곡", "볼륨 삼십", "집으로 안내", "픽스야 볼륨 삼십", "픽스야 이야기", "픽스 다음 곡", "픽스픽스", "픽스요", "픽시", "빅스비", "믹스", "믹스 커피", "피스톤", "빅스야 다음 곡", "두두픽스", "두두 픽스야", "재미나이", "제미나이", "헤이 픽스")) {
             assertFalse(text, VoiceCommand.isWakeWord(text))
         }
     }

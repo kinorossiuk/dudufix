@@ -5,6 +5,7 @@ import com.dudufix.cockpit.domain.voice.VoiceCommand
 import com.dudufix.cockpit.domain.voice.VoiceCommandOutcome
 import com.dudufix.cockpit.domain.voice.VoiceDiagnostics
 import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Event
+import com.dudufix.cockpit.domain.voice.VoiceDiagnostics.Stage
 import com.dudufix.cockpit.domain.voice.VoiceJournal
 import com.dudufix.cockpit.domain.voice.allowsVoiceRead
 import com.dudufix.cockpit.domain.voice.listenAfterWake
@@ -51,9 +52,70 @@ class VoiceHistoryTest {
         assertFalse(allowsVoiceRead(2000, "r", "content://com.dudufix.cockpit.voice.diagnostics/history"))
         assertTrue(allowsVoiceRead(2000, "r", uri))
         assertTrue(allowsVoiceRead(0, "r", uri))
+        val text = "$uri-with-text"
+        assertTrue(allowsVoiceRead(2000, "r", text))
+        assertFalse(allowsVoiceRead(10001, "r", text))
+        assertFalse(allowsVoiceRead(2000, "rw", text))
+        assertFalse(allowsVoiceRead(2000, "r", "$text/"))
+        assertFalse(allowsVoiceRead(2000, "r", "$text?all=1"))
         for (uid in listOf(1000, 10001, 102000)) assertFalse(allowsVoiceRead(uid, "r", uri))
         for (mode in listOf("w", "rw", "wt", "a")) assertFalse(allowsVoiceRead(2000, mode, uri))
         for (extra in listOf("/..", "?file=secret", "/1", "#test")) assertFalse(allowsVoiceRead(2000, "r", uri + extra))
+    }
+
+    @Test fun textHistoryIsBoundedSeparateAndAttachedToTheRightTurn() = runBlocking {
+        val metadata = VoiceJournal(temp.newFolder())
+        val text = VoiceJournal(temp.newFolder(), 1024)
+        var enabled = true
+        val trace = VoiceDiagnostics({ monitor, row -> metadata.append(monitor, row) },
+            { monitor, row -> text.append(monitor, row) }, { enabled }) { 555L }
+        trace.candidate(2f, 2f, 3f, false)
+        trace.verification(false, false, "믹스 커피")
+        trace.candidate(4f, 5f, 3f, true)
+        val direct = checkNotNull(trace.textSink(Stage.DIRECT))
+        listenAfterWake({}, { "미디어 볼륨" }, trace, askVolume = { "오십으로" })
+        trace.manualWake()
+        direct("픽쓰야")
+        listenAfterWake({}, { "한 줄\n더\t문장" + "가".repeat(200) }, trace)
+        val saved = export(text)
+        assertTrue(saved.contains("\t0\tTEXT_REJECTED\ttext=믹스 커피"))
+        assertTrue(saved.contains("\t1\tTEXT_DIRECT\ttext=픽쓰야"))
+        assertTrue(saved.contains("\t1\tTEXT_COMMAND\ttext=미디어 볼륨"))
+        assertTrue(saved.contains("\t1\tTEXT_PERCENT\ttext=오십으로"))
+        assertTrue(saved.contains("\t2\tTEXT_COMMAND\ttext=한 줄 더 문장"))
+        assertFalse(saved.contains("가".repeat(121)))
+        assertFalse(Regex("[가-힣]").containsMatchIn(export(metadata)))
+        val late = checkNotNull(trace.textSink(Stage.DIRECT))
+        enabled = false
+        late("제외")
+        listenAfterWake({}, { "다음 곡" }, trace)
+        assertEquals(saved, export(text))
+        text.clear()
+        assertEquals(VoiceJournal.HEADER + "# end\n", export(text))
+        assertTrue(export(metadata).contains("type=next"))
+    }
+
+    @Test fun clearingOrTogglingTextDiscardsLateResultsUntilTheNextWake() {
+        val saved = StringBuilder()
+        var enabled = true
+        val trace = VoiceDiagnostics({ _, _ -> }, { _, line -> saved.append(line) }, { enabled }) { 987L }
+        trace.candidate(4f, 5f, 2.5f, true)
+        val review = checkNotNull(trace.textSink(Stage.DIRECT))
+        VoiceDiagnostics.invalidatePendingText()
+        review("지우기 전")
+        trace.textSink(Stage.COMMAND)?.invoke("지우기 전 명령")
+        trace.manualWake()
+        val reply = checkNotNull(trace.textSink(Stage.PERCENT))
+        enabled = false
+        VoiceDiagnostics.invalidatePendingText()
+        trace.manualWake()
+        enabled = true
+        reply("오십")
+        trace.textSink(Stage.COMMAND)?.invoke("꺼진 동안 시작한 명령")
+        assertTrue(saved.isEmpty())
+        trace.manualWake()
+        checkNotNull(trace.textSink(Stage.COMMAND)).invoke("새 명령")
+        assertTrue(saved.toString().contains("\t4\tTEXT_COMMAND\ttext=새 명령"))
     }
 
     @Test

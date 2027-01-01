@@ -46,6 +46,25 @@ class VoiceGuideTest {
         assertFalse(index.guide.toString().contains("not for storage"))
     }
 
+    @Test fun tappingTheBadgeDoesNotCountAsAnAutomaticWakeOrDisplaceTheLastOne() {
+        command(VoiceCommand.GetVolume)
+        val saved = index.guide
+        repeat(3) {
+            trace.manualWake()
+            trace.event(Event.CUE_PLAYED)
+            trace.event(Event.VOLUME_QUESTION)
+            trace.command(VoiceCommand.SetVolume(56))
+            trace.result(VoiceCommandOutcome("not exported"))
+        }
+        assertEquals(saved, index.guide)
+        wake()
+        trace.event(Event.NO_VOLUME)
+        assertEquals("볼륨 변경 없음", index.guide.recent?.result)
+        wake()
+        trace.event(Event.CANCELLED)
+        assertEquals("취소함", index.guide.recent?.result)
+    }
+
     @Test fun onlyAcceptedCommandsDisplaceOldUsageFromTheWindow() {
         repeat(2) { command(VoiceCommand.NavigateHome, CommandStatus.REQUESTED) }
         repeat(VoiceGuideIndex.WINDOW - 2) { command(VoiceCommand.GetVolume) }
@@ -75,6 +94,19 @@ class VoiceGuideTest {
         assertEquals("안내음 재생 실패", index.guide.recent?.cue)
         assertEquals("중단됨", index.guide.recent?.result)
         assertTrue(index.guide.frequent.isEmpty())
+    }
+
+    @Test fun cueHistoryDistinguishesPlaybackFromFocusAndCallRestrictions() {
+        for ((event, label) in listOf(
+            Event.CUE_PLAYED to "안내음 재생 완료",
+            Event.CUE_NO_FOCUS to "오디오 포커스 거부",
+            Event.CUE_BUSY to "통화 등으로 안내음 생략",
+            Event.CUE_STARTED to "기본 안내음 재생 요청"
+        )) {
+            wake()
+            trace.event(event)
+            assertEquals(label, index.guide.recent?.cue)
+        }
     }
 
     private fun row(event: String, details: String = "", session: String = "abc", turn: Int = 1) =

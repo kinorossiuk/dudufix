@@ -7,60 +7,115 @@ internal sealed interface VoiceCommand {
     data object Wake : VoiceCommand
     data object NavigateHome : VoiceCommand
     data object UnsupportedDestination : VoiceCommand
+    data object AskVolume : VoiceCommand
     data object GetVolume : VoiceCommand
     data class SetVolume(val percent: Int) : VoiceCommand
     data class AdjustVolume(val up: Boolean) : VoiceCommand
     enum class Music : VoiceCommand { PLAY, PAUSE, NEXT, PREVIOUS }
 
     companion object {
-        const val WAKE_WORD = "픽스야"
-        private val wakeWord = Regex("^(?:$WAKE_WORD|픽쓰야)[,，>.!?。]*")
-        private val volumePrefix = Regex("^(?:음악|미디어)?(?:볼륨|소리)[을를]?(?:좀)?")
-        private val volumeSuffix = Regex("(?:퍼센트|프로|%)?(?:으?로)?(?:설정해줘|설정해주세요|설정해|맞춰줘|맞춰주세요|맞춰|해줘|해주세요|해|줘|주세요)?$")
+        const val WAKE_LABEL = "픽스 · 픽스야"
+        const val VOLUME_PROMPT = "몇 퍼센트로 바꿀까요?"
+        // Common substitutions can open the microphone only as a complete utterance.
+        // Never remove a sound-alike from the beginning of a command.
+        private val wakeWord = Regex("^(?:[픽빅피][스쓰]야?|믹스야)[,，>.!?。]*")
+        private val wakePrefix = Regex("^픽[스쓰]야?[,，>.!?。]*")
+        private const val TRACK = "(?:곡|노래|음악|트랙)"
+        private const val MUSIC = "(?:음악|노래|뮤직|유튜브뮤직|미디어)"
+        private const val PLEASE = "(?:좀|쫌|조금|쪼끔|살짝|약간|한번)?"
+        private const val REQUEST = "(?:줘|죠|져|조|주세요|주라|줄래요?|주실래요?|주겠어|주실수있나요|줄수있어|줄수있나요|봐|봐줘|요)?"
+        private const val DO = "(?:해)?$REQUEST"
+        private const val NOW = "(?:지금|현재)?"
+        private const val TRACK_ACTION = "(?:넘겨|바꿔|돌려|틀어|들어|재생해?|들려|가|돌아가|이동해?)"
+        private val lead = Regex("^(?:저기|있잖아|그러면|그럼|이제)?[,，]?$NOW")
+        private val play = Regex("^(?:(?:듣던|아까듣던|다시|계속)?$MUSIC(?:을|를|들)?$PLEASE)?(?:다시|계속|이어서)?(?:재생해?|틀어|재개해?)$REQUEST$")
+        private val playMusic = Regex("^$MUSIC[을를]?$PLEASE(?:(?:다시|계속)?들어(?:줘|주세요)|(?:들려|켜|시작해?)$REQUEST)$")
+        private val pause = Regex("^(?:(?:잠깐|잠시)?$MUSIC[을를]?$PLEASE)?(?:잠깐|잠시)?(?:일시정지해?|정지해?|멈춰|(?:재생)?중지해?)$REQUEST$")
+        private val stopMusic = Regex("^$MUSIC[을를]?$PLEASE(?:잠깐|잠시)?(?:꺼|그만틀어)$REQUEST$")
+        private fun track(direction: String) =
+            Regex("^$direction$TRACK(?:으로|로|을|를)?[.,]?$PLEASE(?:(?:다시)?$TRACK_ACTION$REQUEST)?$")
+        private val next = track("다음")
+        private val previous = track("(?:이전|전|앞|방금듣던|아까듣던)")
+        private val nextTrackAction = Regex("^다음(?:으로)?(?:틀어|넘겨|바꿔|재생해?)$REQUEST$")
+        private val skip = Regex("^(?:(?:이|지금듣는)?$TRACK[을를]?$PLEASE)?(?:넘겨|스킵해?)$REQUEST$")
+        private val home = Regex("^(?:우리)?집(?:으로|에|까지)(?:가는)?$PLEASE" +
+            "(?:(?:길)?(?:안내|찾기)$DO|길을?$PLEASE(?:찾아|알려)$REQUEST|알려줘|가자|가줘|데려다줘)$")
+        private val otherDestination = Regex("^.+(?:으로|로|에|까지)(?:안내|길안내|길찾기)$DO$")
+        private val volumePrefix = Regex("^(?:$MUSIC)?(?:볼?볼륨|소리(?:크기)?|음?음량)[을를]?(?:[,，])?")
+        private val query = Regex("^[이가은는]?$NOW(?:몇(?:퍼센트|프로|%|단계|정도)?|얼마(?:나)?|어느정도)" +
+            "(?:야|이야|에요|예요|인가요|니|지|이지|인지|인지좀|로돼있어|로되어있어)?(?:알려$REQUEST)?$")
+        private val readVolume = Regex("^(?:은|는)?$NOW$PLEASE(?:알려|말해|확인해|보여)$REQUEST$")
+        private const val STEP = "$PLEASE(?:만)?(?:더)?"
+        private val volumeUp = Regex("^$STEP(?:올려|높여|키워|크게해?|크게틀어|높게해)$REQUEST$")
+        private val volumeDown = Regex("^$STEP(?:내려|낮춰|줄여|작게해?|작게틀어|낮게해|조용히해)$REQUEST$")
+        private val musicLouder = Regex("^$MUSIC[을를]?$STEP(?:키워|크게해?|크게틀어|올려)$REQUEST$")
+        private val musicQuieter = Regex("^$MUSIC[을를]?$STEP(?:줄여|작게해?|작게틀어|낮춰|내려)$REQUEST$")
+        private val directionOnly = Regex("^$STEP(?:크게해?|작게해?|키워|줄여|낮춰|높여)$REQUEST$")
+        private val volumeRequest = Regex("^$PLEASE(?:바꿔|변경해?|설정해?|조절해?|맞춰)$REQUEST$")
+        // Missing particles in a longer request can hide a dropped syllable ("삼십으로" -> "35").
+        // Ask for a clean number instead of applying a guess.
+        private val unclearLevel = Regex("^[0-9]{1,3}(?:설정해?|맞춰|바꿔|변경해?)$REQUEST$")
+        private val level = Regex("^$PLEASE([0-9]{1,3}|[가-힣]{1,6}?)(퍼센트|프로|%)?(으?로)?" +
+            "(?:설정해?|맞춰|바꿔|변경해?|해)?$REQUEST$")
+        private val levelDirection = Regex("^$PLEASE([0-9]{1,3}|[가-힣]{1,6}?)(퍼센트|프로|%)?으?로" +
+            "(?:올려|내려|높여|낮춰|키워|줄여)$REQUEST$")
+        private val cancel = Regex("^(?:취소(?:해)?|됐어|아니(?:야)?|그냥둬|그대로둬|하지마|그만|괜찮아)$REQUEST$")
         private val sinoNumber = Regex("^([일이삼사오육칠팔구])?십([일이삼사오육칠팔구])?$")
         private val digits = listOf("일", "이", "삼", "사", "오", "육", "칠", "팔", "구")
         private val nativeDigits = listOf("하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉")
         private val shortenedDigits = listOf("한", "두", "세", "네")
         private val nativeTens = listOf("열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
-        private val musicPrefix = "(?:(?:음악|노래)[을를]?)?"
-        private val requestSuffix = "(?:해줘|해주세요|줘|주세요)?"
-        private val play = Regex("^$musicPrefix(?:재생|틀어|계속재생)$requestSuffix$")
-        private val pause = Regex("^$musicPrefix(?:일시정지|정지|멈춰)$requestSuffix$")
-        private val next = Regex("^다음곡(?:으로)?(?:(?:넘겨|틀어|재생)$requestSuffix)?$")
-        private val previous = Regex("^이전곡(?:으로)?(?:(?:넘겨|틀어|재생)$requestSuffix)?$")
-        private val home = Regex("^(?:우리)?집(?:으로|에|까지)(?:가는길)?(?:안내|길안내|길찾기)(?:해|해줘|해주세요|줘|주세요)?$")
-        private val otherDestination = Regex("^.+(?:으로|로|에|까지)(?:안내|길안내|길찾기)$requestSuffix$")
-        private val volumeUp = Regex("^(?:올려|높여|키워)(?:줘|주세요)?$")
-        private val volumeDown = Regex("^(?:내려|낮춰|줄여)(?:줘|주세요)?$")
 
-        fun isWakeWord(utterance: String): Boolean = parse(utterance) == Wake
+        private fun normalize(utterance: String): String = Normalizer.normalize(utterance, Normalizer.Form.NFKC)
+            .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。')
+
+        fun isWakeWord(utterance: String): Boolean = wakeWord.matches(normalize(utterance))
 
         fun parse(utterance: String): VoiceCommand? {
-            val text = Normalizer.normalize(utterance, Normalizer.Form.NFKC)
-                .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。')
-            val command = text.replaceFirst(wakeWord, "")
-            if (text.isNotEmpty() && command.isEmpty()) return Wake
-
+            val text = normalize(utterance)
+            if (wakeWord.matches(text)) return Wake
+            val command = text.replaceFirst(wakePrefix, "").replaceFirst(lead, "")
+            // Require a complete request. A verb inside a negation or a longer sentence cannot act.
             return when {
-                play.matches(command) -> Music.PLAY
-                pause.matches(command) -> Music.PAUSE
-                next.matches(command) -> Music.NEXT
+                play.matches(command) || playMusic.matches(command) -> Music.PLAY
+                pause.matches(command) || stopMusic.matches(command) -> Music.PAUSE
+                next.matches(command) || nextTrackAction.matches(command) || skip.matches(command) -> Music.NEXT
                 previous.matches(command) -> Music.PREVIOUS
                 home.matches(command) -> NavigateHome
                 otherDestination.matches(command) -> UnsupportedDestination
+                // In road noise the recognizer can return exactly "음악 올려" for "음악 볼륨".
+                // Ask once instead of raising playback volume from this ambiguous pair.
+                command == "음악올려" -> AskVolume
+                musicLouder.matches(command) -> AdjustVolume(up = true)
+                musicQuieter.matches(command) -> AdjustVolume(up = false)
+                directionOnly.matches(command) -> parseVolume(command)
                 volumePrefix.containsMatchIn(command) -> parseVolume(command.replaceFirst(volumePrefix, ""))
                 else -> null
             }
         }
 
-        private fun parseVolume(text: String): VoiceCommand? {
-            if (text.isEmpty()) return GetVolume
-            if (volumeUp.matches(text)) return AdjustVolume(up = true)
-            if (volumeDown.matches(text)) return AdjustVolume(up = false)
-            val amount = text.replace(volumeSuffix, "")
-            val percent = amount.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull()
-                ?: koreanNumber(amount)
-                ?: return null
+        private fun parseVolume(text: String): VoiceCommand? = when {
+            text == "이" -> null // A dangling subject particle is ambiguous.
+            text.isEmpty() || volumeRequest.matches(text) || unclearLevel.matches(text) -> AskVolume
+            query.matches(text) || readVolume.matches(text) -> GetVolume
+            volumeUp.matches(text) -> AdjustVolume(up = true)
+            volumeDown.matches(text) -> AdjustVolume(up = false)
+            else -> parseLevel(text)
+        }
+
+        fun isCancellation(text: String): Boolean = cancel.matches(normalize(text))
+
+        // Bare numbers are meaningful only for the one reply to the percentage question.
+        fun parseVolumeReply(utterance: String): SetVolume? =
+            parseLevel(normalize(utterance).replaceFirst(volumePrefix, ""))
+
+        private fun parseLevel(text: String): SetVolume? {
+            if (unclearLevel.matches(text)) return null
+            val match = levelDirection.matchEntire(text) ?: level.matchEntire(text) ?: return null
+            val amount = match.groupValues[1]
+            // "네" is also an acknowledgement. Only accept the short forms with an explicit unit.
+            if (amount in shortenedDigits && match.groupValues[2].isEmpty()) return null
+            val percent = amount.toIntOrNull() ?: koreanNumber(amount) ?: return null
             return percent.takeIf { it in 0..100 }?.let(::SetVolume)
         }
 

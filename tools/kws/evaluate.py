@@ -12,26 +12,30 @@ from audio import ASSETS
 from cases import load
 
 
-def zipformer(weighted):
-    bias = dict(decoding_method="modified_beam_search", max_active_paths=8, hotwords_score=2.) if weighted else {}
+def zipformer(weighted, *, stable=False):
+    bias = dict(decoding_method="modified_beam_search", max_active_paths=8, hotwords_score=1.1 if stable else 2.) if weighted else {}
     recognizer = sherpa.OfflineRecognizer.from_transducer(
         encoder=str(ASSETS / "encoder.onnx"), decoder=str(ASSETS / "decoder.onnx"),
         joiner=str(ASSETS / "joiner.onnx"), tokens=str(ASSETS / "tokens.txt"),
         num_threads=2, modeling_unit="cjkchar", **bias)
 
+    recheck = zipformer(True, stable=True) if stable and not weighted else None
+
     def decode(x):
         if len(x) > 40000:
             return False
-        stream = recognizer.create_stream(hotwords="▁ 픽 스 야" if weighted else "")
+        stream = recognizer.create_stream(hotwords="▁ 픽 스 야/▁ 픽 스" if weighted else "")
         stream.accept_waveform(16000, x)
         recognizer.decode_stream(stream)
         text = "".join(unicodedata.normalize("NFKC", stream.result.text).split())
-        return bool(re.fullmatch("(?:픽스야|픽쓰야)[,，>.!?。]*", text))
+        if recheck and text.rstrip(".!?。") in {"믹스", "픽6", "피엑스"}:
+            return recheck(x)
+        return bool(re.fullmatch("(?:[픽빅피][스쓰]야?|믹스야)[,，>.!?。]*", text))
     return decode
 
 
 def evaluate(root, name):
-    decode = zipformer(name == "weighted")
+    decode = zipformer(name == "weighted", stable=name == "stable")
     totals = {}
     with (root / (name + ".csv")).open("w") as out:
         writer = csv.writer(out)
@@ -54,6 +58,6 @@ def evaluate(root, name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
-    parser.add_argument("decoder", choices=["zipformer", "weighted"])
+    parser.add_argument("decoder", choices=["zipformer", "weighted", "stable"])
     args = parser.parse_args()
     evaluate(args.data, args.decoder)

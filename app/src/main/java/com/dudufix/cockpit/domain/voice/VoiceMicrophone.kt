@@ -6,15 +6,64 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import java.io.Closeable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
+internal enum class MicrophoneProbe(val keep: Boolean) {
+    SIGNAL(true), SILENCED(true), QUIET(false), UNREADABLE(false)
+}
+
+/**
+ * An open recorder returning digital silence may just be in a quiet cabin. Voice standby
+ * compares the default input in this case. Prefer a live default input, but keep the
+ * speech route on a tie. Some Android 10 devices mute the default input on Home.
+ * Never switch inputs in response to Android silencing a client.
+ */
+internal suspend fun <T : Closeable> selectVoiceMicrophone(
+    compareQuietInputs: Boolean,
+    openRecognition: suspend () -> T?,
+    openDefault: suspend () -> T?,
+    probe: suspend (T) -> MicrophoneProbe
+): T {
+    suspend fun checkInput(input: T): MicrophoneProbe {
+        var keep = false
+        try {
+            val result = probe(input)
+            keep = result.keep
+            return result
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IllegalStateException) {
+            return MicrophoneProbe.UNREADABLE
+        } finally {
+            if (!keep) input.close()
+        }
+    }
+
+    val first = openRecognition()?.let { input ->
+        val result = checkInput(input)
+        if (result.keep) return input
+        result
+    }
+
+    val fallback = openDefault()
+    if (fallback != null) {
+        if (!compareQuietInputs || first != MicrophoneProbe.QUIET) return fallback
+        if (checkInput(fallback).keep) return fallback
+    }
+    // Release each probe before opening another recorder. A previously viable route
+    // can disappear between probes, e.g. when a USB microphone is disconnected.
+    return openRecognition() ?: (if (fallback != null) openDefault() else null)
+        ?: error("마이크를 열 수 없습니다.")
+}
+
 internal class VoiceMicrophone private constructor(
     private val recorder: AudioRecord,
     val isDefaultSource: Boolean
-) {
+) : Closeable {
     val sourceLabel: String get() = if (isDefaultSource) "기본 마이크" else "음성 인식"
     private val primed = ShortArray(VOICE_SAMPLE_RATE / 2)
     private var primedSize = 0
@@ -37,11 +86,11 @@ internal class VoiceMicrophone private constructor(
         runCatching { recorder.stop() }
     }
 
-    fun close() = recorder.release()
+    override fun close() = recorder.release()
 
     // Keep the probe frames so switching from the probe to wake detection
     // does not drop the start of an utterance.
-    private suspend fun prime(): Boolean {
+    private suspend fun prime(): MicrophoneProbe {
         val deadline = SystemClock.elapsedRealtime() + PROBE_MILLIS
         while (primedSize < primed.size && SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
@@ -55,9 +104,13 @@ internal class VoiceMicrophone private constructor(
                 continue
             }
             primedSize += count
-            if (hasMicrophoneSignal(primed, primedSize - count, count)) return true
+            if (hasMicrophoneSignal(primed, primedSize - count, count)) return MicrophoneProbe.SIGNAL
         }
-        return false
+        return when {
+            isSilenced() -> MicrophoneProbe.SILENCED
+            primedSize >= VOICE_WINDOW_SAMPLES -> MicrophoneProbe.QUIET
+            else -> MicrophoneProbe.UNREADABLE
+        }
     }
 
     companion object {
@@ -65,25 +118,12 @@ internal class VoiceMicrophone private constructor(
         private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
         private const val FORMAT = AudioFormat.ENCODING_PCM_16BIT
 
-        suspend fun open(): VoiceMicrophone {
-            val recognitionMic = tryOpen(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            if (recognitionMic != null) {
-                var keepRecognition = false
-                try {
-                    val hasSignal = recognitionMic.prime()
-                    keepRecognition = hasSignal || recognitionMic.isSilenced()
-                    if (keepRecognition) return recognitionMic
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: IllegalStateException) {
-                    // Try the normal mic when the voice-recognition route cannot read.
-                } finally {
-                    if (!keepRecognition) recognitionMic.close()
-                }
-            }
-            return tryOpen(MediaRecorder.AudioSource.MIC)
-                ?: openSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-        }
+        suspend fun open(compareQuietInputs: Boolean): VoiceMicrophone = selectVoiceMicrophone(
+            compareQuietInputs = compareQuietInputs,
+            openRecognition = { tryOpen(MediaRecorder.AudioSource.VOICE_RECOGNITION) },
+            openDefault = { tryOpen(MediaRecorder.AudioSource.MIC) },
+            probe = { it.prime() }
+        )
 
         private suspend fun tryOpen(source: Int): VoiceMicrophone? =
             try {

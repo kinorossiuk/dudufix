@@ -1,0 +1,3 @@
+The local Korean prompt in volume-question.pcm was synthesized with Supertonic 2
+by Supertone Inc. using sherpa-onnx. Only the output speech is included.
+https://huggingface.co/Supertone/supertonic-2

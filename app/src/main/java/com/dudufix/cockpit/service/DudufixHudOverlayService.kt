@@ -78,6 +78,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private const val SEAM_GUARD_WIDTH_DP = 40
+
 internal suspend fun refreshWeather(
     fetch: suspend () -> WeatherUiState,
     save: (WeatherUiState) -> Unit,
@@ -123,6 +125,7 @@ class DudufixHudOverlayService : Service() {
     private var fuelTripView: TextView? = null
     private var ecoBadge: EcoBadge? = null
     private var voiceBadge: VoiceWakeBadge? = null
+    private var freeformVoiceLayout: FreeformLayoutGeometry? = null
     private var tripDialog: AlertDialog? = null
 
     private var clockJob: Job? = null
@@ -718,6 +721,9 @@ class DudufixHudOverlayService : Service() {
             voiceBadge = badge
             val voiceSpace = FrameLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, barHeightPx, 1f)
+                addOnLayoutChangeListener { slot, _, _, _, _, _, _, _, _ ->
+                    updateVoiceSlotInsets(slot)
+                }
                 addView(badge, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
                 ))
@@ -884,6 +890,7 @@ class DudufixHudOverlayService : Service() {
             }
         }
         root.setOnTouchListener(dragListener)
+        badge.setOnTouchListener(dragListener)
         tvTrip.setOnTouchListener(dragListener)
 
         timeView = tvTime
@@ -1052,6 +1059,19 @@ class DudufixHudOverlayService : Service() {
         }
     }
 
+    private fun updateVoiceSlotInsets(slot: View) {
+        val layout = freeformVoiceLayout ?: return
+        if (slot.width <= 0) return
+        val insets = computeVoiceSlotInsets(
+            layout, slot.left, slot.width, slot.height, dp(SEAM_GUARD_WIDTH_DP)
+        )
+        if (slot.paddingLeft != insets.left || slot.paddingTop != insets.top ||
+            slot.paddingRight != insets.right
+        ) {
+            slot.setPadding(insets.left, insets.top, insets.right, 0)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrUpdateSeamGuard() {
         val cfg = cachedConfig
@@ -1066,13 +1086,15 @@ class DudufixHudOverlayService : Service() {
             context = uiContext(),
             leftWeight = SplitScreenOrchestrator.activeFreeformWeight(uiContext(), cfg)
         )
+        freeformVoiceLayout = layout
+        (voiceBadge?.parent as? FrameLayout)?.let(::updateVoiceSlotInsets)
         val guardRect = computeSeamGuardRect(
             leftBounds = layout.leftBounds,
             rightBounds = layout.rightBounds,
             topBarHeightPx = dp(FREEFORM_TOP_BAR_HEIGHT_DP),
             statusBarHeightPx = layout.statusBarHeightPx,
             focusedIsRight = focusedIsRight,
-            guardWidthPx = dp(40),
+            guardWidthPx = dp(SEAM_GUARD_WIDTH_DP),
             overlapPx = dp(4),
             screenWidthPx = layout.screenWidthPx,
             leftInsetPx = layout.leftInsetPx,
@@ -1198,6 +1220,7 @@ class DudufixHudOverlayService : Service() {
         fuelTripView = null
         ecoBadge = null
         voiceBadge = null
+        freeformVoiceLayout = null
         lastBgCol = null
         lastBorderCol = null
         lastPrimaryCol = null

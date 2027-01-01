@@ -24,15 +24,23 @@ class VoiceFeedbackTest {
     @Test fun hintsUseOnlyPackagedTokensAndKeepWakeSeparateFromActions() {
         val vocabulary = File("src/main/assets/voice/tokens.txt").readLines().map { it.substringBefore(' ') }.toSet()
         fun parseHint(hint: String): VoiceCommand? {
-            for (token in hint.split(' ')) assertTrue(token, token in vocabulary)
-            return VoiceCommand.parse(hint.replace(" ", "").replace("▁", " "))
+            val tokens = hint.substringBefore(" :")
+            for (token in tokens.split(' ')) assertTrue(token, token in vocabulary)
+            val intent = VoiceCommand.parse(tokens.replace(" ", "").replace("▁", " "))
+            if (tokens != hint) {
+                // A per-phrase score must never promote an action or a particular number.
+                assertEquals(VoiceCommand.AskVolume, intent)
+                assertEquals("4.0", hint.substringAfter(" :"))
+            }
+            return intent
         }
-        assertEquals(VoiceCommand.Wake, parseHint(WAKE_HINT))
+        assertEquals(listOf(VoiceCommand.Wake, VoiceCommand.Wake), WAKE_HINT.split('/').map(::parseHint))
         val allowed = VoiceCommand.Music.entries.toSet<VoiceCommand>() + listOf(
-            VoiceCommand.GetVolume, VoiceCommand.AdjustVolume(true), VoiceCommand.AdjustVolume(false)
+            VoiceCommand.GetVolume, VoiceCommand.AskVolume, VoiceCommand.AdjustVolume(true), VoiceCommand.AdjustVolume(false)
         )
         val commands = COMMAND_HINTS.split('/').map(::parseHint)
         assertEquals(allowed, commands.toSet())
+        assertTrue("▁음악 ▁볼 륨 :4.0" in COMMAND_HINTS.split('/'))
     }
 
     @Test fun everySpokenExampleParsesToItsIntendedOperation() {
@@ -43,7 +51,7 @@ class VoiceFeedbackTest {
             VoiceCommand.Music.PREVIOUS, VoiceCommand.NavigateHome
         )
         assertEquals(expected, VoiceExample.entries.map { VoiceCommand.parse(it.phrase) })
-        assertEquals(VoiceCommand.GetVolume, VoiceCommand.parse(VoiceGuide().suggestion))
+        assertEquals(VoiceCommand.AskVolume, VoiceCommand.parse(VoiceGuide().suggestion))
         assertTrue(VoiceGuide().frequent.isEmpty())
     }
 
@@ -66,7 +74,7 @@ class VoiceFeedbackTest {
             assertEquals(listOf(expected), missed)
             assertEquals(WakePhase.MISSED, missedCommand(missed.single()).phase)
         }
-        assertEquals(VoiceCommand.GetVolume, listenAfterWake({}, { "미디어 볼륨" }, onMiss = { fail() }))
+        assertEquals(VoiceCommand.GetVolume, listenAfterWake({}, { "미디어 볼륨 얼마야" }, onMiss = { fail() }))
     }
 
     @Test fun cueAndRecordingStagesAreDistinctFromStandbyAndTransientResults() {

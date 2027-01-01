@@ -12,11 +12,16 @@ import sherpa_onnx as sherpa
 
 SPEAKERS = {"train": [0, 1, 2, 5, 6, 7], "dev": [3, 8], "test": [4, 9]}
 HARD = """
-픽스|픽스!|두두|두두픽스|두두 픽스|두두픽스 실행|두두픽스 설정|픽스 실행|픽스 켜 줘|픽스 해 줘|픽스 좀 해
+두두|두두픽스|두두 픽스|두두픽스 실행|두두픽스 설정|픽스 실행|픽스 켜 줘|픽스 해 줘|픽스 좀 해
 픽스가|픽스는|픽스를|픽스요|픽스해|픽스야 볼륨 삼십|픽스야 다음 곡|픽스야 집으로|픽스야 픽스야
 픽스야말로|픽스에|픽스하고|픽스돼|고정해|서비스야|버스야|택시야|믹스야|럭스야|박스야|엑스야|포커스야|오피스야
 피자야|픽시야|키스야|빅스비|빅스비야|빅스|피스|피스야|픽업이야|택시|주파수야|실수야|티맵이야|플렉스야
 재미나이|제미나이|헤이 구글|하이 빅스비|아리아|시리야|지니야|누구야|재생해|음악 재생|미디어 볼륨|소리 줄여|다음 곡|집으로 가자
+"""
+# Keep the old examples reproducible. New short words and confusables use their own RNG.
+SHORT_CASES = """
+픽|픽!|픽시|피크|피스|피쓰|픽쑤리|피엑스|빅스|빅스비 켜 줘|빅스야|엑스|믹스|택스|식스|픽셀|픽사|픽서|픽업
+두두 픽스야|두두픽스야|듀듀 픽스|듣고 있어|픽스 픽스|픽스 다음 곡|픽스 미디어 볼륨|픽스 집으로|픽스 볼륨 삼십|픽스야 음악 재생|픽스 말고|픽스입니다
 """
 NORMAL = """
 오늘은|안녕하세요|감사합니다|여보세요|기다려|어디야|안녕|배고파|잘 가|네|아니요|그래|아니 잠깐만|왜 그래|여기요
@@ -31,7 +36,12 @@ EXTRA = {
 }
 
 
-def examples():
+# Common Korean transcriptions of the two wake words. Keep these out of the
+# negative corpus. Hold out the same speakers at all speeds and for all aliases.
+VARIANTS = ("빅스", "빅스야", "빅쓰", "빅쓰야", "피스", "피스야", "피쓰", "피쓰야", "믹스야")
+
+
+def _examples():
     for split, speakers in SPEAKERS.items():
         for sid in speakers:
             rng = random.Random(sid + 1201)
@@ -39,10 +49,44 @@ def examples():
                 for suffix in ("", ".", "?", "!"):
                     for speed in (0.82, 0.93, 1.0, 1.1, 1.2):
                         yield split, sid, "wake", word + suffix, round(speed + rng.uniform(-0.025, 0.025), 3)
+            # Advance past the two former short-word negatives in the 2026-12-27 corpus.
+            rng.random()
+            rng.random()
             for kind, texts in (("hard", HARD), ("normal", NORMAL), ("extra", EXTRA.get(split, ""))):
                 for text in texts.strip().replace("\n", "|").split("|"):
                     if text:
                         yield split, sid, kind, text, round(rng.uniform(0.85, 1.16), 3)
+            short_rng = random.Random(9531 + sid)
+            for word in ("픽스", "픽쓰"):
+                for suffix in ("", ".", "?", "!"):
+                    for speed in (.78, .9, 1., 1.1, 1.22):
+                        yield split, sid, "wake", word + suffix, round(speed + short_rng.uniform(-.025, .025), 3)
+            for text in SHORT_CASES.strip().replace("\n", "|").split("|"):
+                if text:
+                    yield split, sid, "hard", text, round(short_rng.uniform(.83, 1.18), 3)
+
+            if split == "train":
+                for word in ("픽스", "픽쓰", "픽스야", "픽쓰야"):
+                    for speed in (.87, 1.05, 1.23, 1.37):
+                        yield split, sid, "wake", word, round(speed + short_rng.uniform(-.03, .03), 3)
+                for text in ("두두픽스", "두두 픽스야", "두두 픽스", "두두픽스야", "듀듀 픽스",
+                             "픽스요", "픽시", "픽사", "픽셀", "픽업", "믹스", "빅스", "빅스야", "피스야",
+                             "픽스야말로", "엑스", "여기 픽스", "픽스 볼륨", "픽스야 재생", "픽스 다음 노래"):
+                    for speed in (.86, 1., 1.17):
+                        yield split, sid, "hard", text, round(speed + short_rng.uniform(-.035, .035), 3)
+            variant_rng = random.Random(20816 + sid)
+            for text in VARIANTS:
+                for speed in ((.89, 1., 1.13) if split == "train" else (1.,)):
+                    yield split, sid, "wake", text, round(speed + variant_rng.uniform(-.03, .03), 3)
+            if split == "train":
+                for text in ("믹스 커피", "두두 픽스 설정", "빅스비야", "빅스비", "피자", "피스톤", "서비스", "픽스해 줘",
+                             "택시야", "픽스해", "픽스에", "픽스가", "픽스됐어", "픽스야 음악", "픽스야말로", "피씨", "필수"):
+                    yield split, sid, "hard", text, round(variant_rng.uniform(.85, 1.18), 3)
+
+
+def examples():
+    for split, sid, kind, text, speed in _examples():
+        yield split, sid, "wake" if text in VARIANTS else kind, text, speed
 
 
 def setup(model):

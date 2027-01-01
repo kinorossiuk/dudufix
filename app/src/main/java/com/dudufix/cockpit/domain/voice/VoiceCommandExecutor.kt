@@ -33,6 +33,7 @@ internal class VoiceCommandExecutor(private val context: Context, private val pr
         VoiceCommand.Wake -> VoiceCommandOutcome("네, 말씀하세요.")
         VoiceCommand.NavigateHome -> navigateHome()
         VoiceCommand.UnsupportedDestination -> VoiceCommandOutcome("음성 길안내는 ‘집으로 안내’를 지원합니다.", status = CommandStatus.UNSUPPORTED)
+        VoiceCommand.AskVolume -> VoiceCommandOutcome(VoiceCommand.VOLUME_PROMPT, status = CommandStatus.PRECONDITION)
         VoiceCommand.GetVolume -> changeVolume { current, _, _ -> current }
         is VoiceCommand.SetVolume -> changeVolume { _, minimum, maximum ->
             minimum + ((maximum - minimum) * command.percent / 100f).roundToInt()

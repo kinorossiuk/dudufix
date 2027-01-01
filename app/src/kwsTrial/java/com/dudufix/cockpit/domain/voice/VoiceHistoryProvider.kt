@@ -17,7 +17,7 @@ class VoiceHistoryProvider : ContentProvider() {
         if (!allowsVoiceRead(Binder.getCallingUid(), mode, uri.toString())) throw SecurityException()
         val app = checkNotNull(context).applicationContext
         return openPipeHelper(uri, MIME, null, Unit) { pipe, _, _, _, _ ->
-            runCatching { FileOutputStream(pipe.fileDescriptor).use { VoiceHistory.export(app, it) } }
+            runCatching { FileOutputStream(pipe.fileDescriptor).use { VoiceHistory.export(app, it, includeText = uri.toString() == historyWithTextUri) } }
         }
     }
 
@@ -32,6 +32,8 @@ class VoiceHistoryProvider : ContentProvider() {
     private companion object { const val MIME = "text/tab-separated-values" }
 }
 
+internal val historyWithTextUri = "content://${BuildConfig.APPLICATION_ID}.diagnostics/history-with-text"
+
 internal fun allowsVoiceRead(uid: Int, mode: String, uri: String): Boolean =
     (uid == 2000 || uid == 0) && mode == "r" &&
-        uri == "content://${BuildConfig.APPLICATION_ID}.diagnostics/history"
+        (uri == "content://${BuildConfig.APPLICATION_ID}.diagnostics/history" || uri == historyWithTextUri)
